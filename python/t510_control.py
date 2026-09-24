@@ -15,7 +15,7 @@ from typing import Any, Iterable
 from .t510_fengine import T510FEngine
 
 
-EXPECTED_CORE_VERSION = 0x0001_0036
+EXPECTED_CORE_VERSION = 0x0001_0037
 TIME_DST_PORT_BASE = 4300
 SPEC_DST_PORT_BASE = 4308
 TIME_FLOW_COUNT = 8
@@ -355,6 +355,18 @@ class FEngineController:
         if self.core is None:
             raise RuntimeError("connect the current production controller first")
         return self.core
+
+    def read_gain_settings(self) -> dict[str, Any]:
+        """Read the committed per-ADC TIME/SPEC gain and input attenuation."""
+        return self.require_core().read_gain_settings()
+
+    def read_gain_counters(self) -> dict[str, Any]:
+        """Snapshot per-ADC clipped I/Q component counts."""
+        return self.require_core().read_gain_counters()
+
+    def apply_gain_settings(self, channels: list[dict[str, Any]]) -> dict[str, Any]:
+        """Apply a stopped-only partial update and return actual register values."""
+        return self.require_core().apply_gain_settings(channels)
 
     def _program_destinations(self, config: FEngineConfig) -> list[dict[str, Any]]:
         endpoints: list[dict[str, Any]] = []

@@ -27,6 +27,10 @@ module feng_ctrl_axi #(
     input  wire                         s_axi_rready,
     input  wire [3:0]                   fsm_state,
     input  wire                         streaming,
+    output logic [NINPUT*17-1:0] gain_time_bank, gain_spec_bank,
+    output logic gain_request, gain_snapshot_request,
+    input wire [1:0] gain_ack, gain_snapshot_ack,
+    input wire [NINPUT*32-1:0] gain_time_counts, gain_spec_counts,
     input  wire                         armed,
     input  wire [1:0]                   active_sync_mode,
     input  wire                         waiting_for_epoch,
@@ -215,7 +219,7 @@ module feng_ctrl_axi #(
     output wire [2:0]                   science_output_mode_cfg
 );
 
-    localparam [31:0] CORE_VERSION = 32'h0001_0036;
+    localparam [31:0] CORE_VERSION = 32'h0001_0037;
     localparam [31:0] PREVIEW_SAMPLE_RATE_HZ = 32'd320_000_000;
     localparam [31:0] PREVIEW_AXIS_BEAT_RATE_HZ = 32'd80_000_000;
     localparam [31:0] PREVIEW_MODE_FULLRATE_IQ = 32'd1;
@@ -289,6 +293,23 @@ module feng_ctrl_axi #(
         end
     endtask
 
+    logic [NINPUT*17-1:0] gain_time_shadow, gain_spec_shadow;
+    logic gain_dirty;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] gain_ack_meta, gain_ack_sync;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] gain_snap_meta, gain_snap_sync;
+    wire gain_busy = gain_ack_sync != {2{gain_request}};
+    wire gain_snapshot_busy = gain_snap_sync != {2{gain_snapshot_request}};
+    wire gain_ready = !gain_busy && !gain_dirty;
+    wire gain_writable = !streaming && !armed && !arm_latched && !gain_busy;
+    always_ff @(posedge s_axi_aclk or negedge s_axi_aresetn) begin
+        if (!s_axi_aresetn) begin
+            gain_ack_meta <= 0; gain_ack_sync <= 0;
+            gain_snap_meta <= 0; gain_snap_sync <= 0;
+        end else begin
+            gain_ack_meta <= gain_ack; gain_ack_sync <= gain_ack_meta;
+            gain_snap_meta <= gain_snapshot_ack; gain_snap_sync <= gain_snap_meta;
+        end
+    end
     integer lane_idx;
     integer write_idx;
     integer reset_idx;
@@ -315,6 +336,7 @@ module feng_ctrl_axi #(
     localparam [3:0] READ_BANK_PREVIEW_BUF   = 4'd8;
     localparam [3:0] READ_BANK_LANE_MON      = 4'd10;
     localparam [3:0] READ_BANK_SYNC   = 4'd12;
+    localparam [3:0] READ_BANK_GAIN = 4'd13;
     localparam [3:0] READ_BANK_ZERO          = 4'd15;
     logic [3:0]            read_bank_latched;
 
@@ -414,7 +436,9 @@ module feng_ctrl_axi #(
 
     function automatic [3:0] read_bank_for_addr(input logic [17:0] addr);
         begin
-            if (((addr >= 18'h00000) && (addr < 18'h00300)) ||
+            if ((addr >= 18'he400) && (addr < 18'he4e0)) begin
+                read_bank_for_addr = READ_BANK_GAIN;
+            end else if (((addr >= 18'h00000) && (addr < 18'h00300)) ||
                 ((addr >= 18'h0340) && (addr < 18'h0364))) begin
                 read_bank_for_addr = READ_BANK_CORE;
             end else if ((addr >= 18'h00300) && (addr < 18'h00380)) begin
@@ -654,6 +678,11 @@ module feng_ctrl_axi #(
             s_axi_awready      <= 1'b1;
             s_axi_wready       <= 1'b1;
             s_axi_bresp        <= 2'b00;
+            gain_time_shadow <= {NINPUT{17'd4096}};
+            gain_spec_shadow <= {NINPUT{17'd4096}};
+            gain_time_bank <= {NINPUT{17'd4096}};
+            gain_spec_bank <= {NINPUT{17'd4096}};
+            gain_request <= 0; gain_snapshot_request <= 0; gain_dirty <= 0;
             s_axi_bvalid       <= 1'b0;
             s_axi_arready      <= 1'b1;
             s_axi_rresp        <= 2'b00;
@@ -833,12 +862,13 @@ module feng_ctrl_axi #(
             end
 
             if (write_exec_valid && !s_axi_bvalid) begin
+                s_axi_bresp <= 2'b00;
                 if (!reserved_ctrl_addr(write_exec_addr)) begin
                     case (write_exec_addr)
                     16'h0004: board_id <= write_exec_data[15:0];
                     16'h0008: mode <= write_exec_data[1:0];
                     16'h000c: begin
-                        if (write_exec_data[0]) begin
+                        if (write_exec_data[0] && gain_ready) begin
                             arm_latched <= 1'b1;
                         end
                         if (write_exec_data[1]) begin
@@ -1231,7 +1261,7 @@ module feng_ctrl_axi #(
                         if (write_exec_data[0]) begin
                             scheduled_sync_prepare_pulse <= 1'b1;
                         end
-                        if (write_exec_data[1]) begin
+                        if (write_exec_data[1] && gain_ready) begin
                             scheduled_sync_arm_pulse <= 1'b1;
                         end
                         if (write_exec_data[2]) begin
@@ -1259,7 +1289,24 @@ module feng_ctrl_axi #(
                             qsfp_test_interval_cycles <= write_exec_data[31:0];
                         end
                     end
+                    16'he404: begin
+                        if (write_exec_strb == 4'hf && write_exec_data == 1 && gain_writable) begin
+                            gain_time_bank <= gain_time_shadow; gain_spec_bank <= gain_spec_shadow;
+                            gain_request <= ~gain_request; gain_dirty <= 0;
+                        end else if (write_exec_strb == 4'hf && write_exec_data == 2 && !gain_snapshot_busy)
+                            gain_snapshot_request <= ~gain_snapshot_request;
+                        else s_axi_bresp <= 2'b10;
+                    end
                     default: begin
+                        if ((write_exec_addr >= 18'he420) && (write_exec_addr < 18'he460)) begin
+                            if (gain_writable && write_exec_strb == 4'hf && write_exec_addr[1:0] == 0 &&
+                                write_exec_data >= 256 && write_exec_data <= 65536) begin
+                                if (write_exec_addr < 18'he440)
+                                    gain_time_shadow[((write_exec_addr-18'he420)>>2)*17+:17] <= write_exec_data[16:0];
+                                else gain_spec_shadow[((write_exec_addr-18'he440)>>2)*17+:17] <= write_exec_data[16:0];
+                                gain_dirty <= 1;
+                            end else s_axi_bresp <= 2'b10;
+                        end
                     end
                     endcase
                 end
@@ -1309,6 +1356,25 @@ module feng_ctrl_axi #(
         lane_idx       = 0;
 
             case (read_bank_latched)
+                READ_BANK_GAIN: begin
+                    case (read_addr)
+                        18'he400: read_data_next = {29'd0,gain_snapshot_busy,gain_dirty,gain_busy};
+                        default: begin
+                            if (read_addr >= 18'he420 && read_addr < 18'he440)
+                                read_data_next = {15'd0,gain_time_shadow[((read_addr-18'he420)>>2)*17+:17]};
+                            if (read_addr >= 18'he440 && read_addr < 18'he460)
+                                read_data_next = {15'd0,gain_spec_shadow[((read_addr-18'he440)>>2)*17+:17]};
+                            if (read_addr >= 18'he460 && read_addr < 18'he480)
+                                read_data_next = {15'd0,gain_time_bank[((read_addr-18'he460)>>2)*17+:17]};
+                            if (read_addr >= 18'he480 && read_addr < 18'he4a0)
+                                read_data_next = {15'd0,gain_spec_bank[((read_addr-18'he480)>>2)*17+:17]};
+                            if (read_addr >= 18'he4a0 && read_addr < 18'he4c0)
+                                read_data_next = gain_time_counts[((read_addr-18'he4a0)>>2)*32+:32];
+                            if (read_addr >= 18'he4c0 && read_addr < 18'he4e0)
+                                read_data_next = gain_spec_counts[((read_addr-18'he4c0)>>2)*32+:32];
+                        end
+                    endcase
+                end
                 READ_BANK_CORE: begin
                     case (read_addr)
                         16'h0000: read_data_next = CORE_VERSION;

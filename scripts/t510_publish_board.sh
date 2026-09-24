@@ -52,6 +52,7 @@ install -m 0644 "${ROOT}/python/packet.py" "${STAGE}/python/packet.py"
 install -m 0644 "${ROOT}/python/t510_control.py" "${STAGE}/python/t510_control.py"
 install -m 0644 "${ROOT}/python/t510_fengine.py" "${STAGE}/python/t510_fengine.py"
 install -m 0644 "${ROOT}/python/t510_scaling.py" "${STAGE}/python/t510_scaling.py"
+install -m 0644 "${ROOT}/python/t510_gain.py" "${STAGE}/python/t510_gain.py"
 install -m 0644 "${ROOT}/python/t510_mts_target.py" "${STAGE}/python/t510_mts_target.py"
 install -m 0644 "${ROOT}/python/t510_clock.py" "${STAGE}/python/t510_clock.py"
 install -m 0644 "${ROOT}/python/t510_ams.py" "${STAGE}/python/t510_ams.py"
@@ -65,7 +66,7 @@ install -m 0644 "${ROOT}/config/t510/qualification-template.json" "${STAGE}/conf
 install -m 0755 "${ROOT}/scripts/t510_current_release.py" "${STAGE}/scripts/t510_current_release.py"
 for helper in pynq_t510_mts_campaign.py t510_finalize_catalog.py \
   t510_board_host_gate.py t510_host_validate.py t510_multiboard_sync.py \
-  t510_scheduled_pps_gate.py t510_release_qualification.py; do
+  t510_scheduled_pps_gate.py t510_release_qualification.py t510_clock_bootstrap.py; do
   install -m 0755 "${ROOT}/scripts/${helper}" "${STAGE}/scripts/${helper}"
 done
 install -m 0644 "${ROOT}/deploy/t510/t510-agent.service" "${STAGE}/deploy/t510-agent.service"

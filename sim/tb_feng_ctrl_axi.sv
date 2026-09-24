@@ -176,10 +176,14 @@ module tb_feng_ctrl_axi;
     wire [TB_SPEC_ROUTES*32-1:0] tx_spec_route_hit_counts_tb =
         {{TB_SPEC_HIT_PAD{32'd0}}, 32'd22, 32'd11};
 
+    wire gain_request, gain_snapshot_request;
     feng_ctrl_axi #(
         .N_TX_ENDPOINTS(TB_TX_ENDPOINTS),
         .N_SPEC_ROUTES(TB_SPEC_ROUTES)
     ) dut (
+        .gain_request(gain_request), .gain_snapshot_request(gain_snapshot_request),
+        .gain_ack({2{gain_request}}), .gain_snapshot_ack({2{gain_snapshot_request}}),
+        .gain_time_counts(256'd0), .gain_spec_counts(256'd0),
         .s_axi_aclk(clk),
         .s_axi_aresetn(rst_n),
         .s_axi_awaddr(s_axi_awaddr),
@@ -526,7 +530,32 @@ module tb_feng_ctrl_axi;
         reset_dut();
 
         axi_read(16'h0000, rd);
-        `TB_CHECK_EQ(rd, 32'h0001_0036, "CORE_VERSION Stage 36")
+        `TB_CHECK_EQ(rd, 32'h0001_0037, "CORE_VERSION current")
+        axi_read(16'he460, rd);
+        `TB_CHECK_EQ(rd, 32'd4096, "default TIME gain")
+        axi_write(16'he420, 32'd4915);
+        axi_write(16'he440, 32'd8192);
+        axi_read(16'he400, rd);
+        `TB_CHECK_EQ(rd, 32'd2, "shadow changes require commit")
+        axi_write(16'h000c, 32'd1);
+        axi_read(16'h000c, rd);
+        `TB_CHECK_EQ(rd[0], 1'b0, "dirty gain blocks START")
+        axi_read(16'he460, rd);
+        `TB_CHECK_EQ(rd, 32'd4096, "shadow does not change active bank")
+        axi_write(16'he404, 32'd1);
+        repeat(6) @(posedge clk);
+        axi_read(16'he400, rd);
+        `TB_CHECK_EQ(rd, 32'd0, "both ACKs complete gain commit")
+        axi_read(16'he460, rd);
+        `TB_CHECK_EQ(rd, 32'd4915, "TIME committed gain")
+        axi_read(16'he480, rd);
+        `TB_CHECK_EQ(rd, 32'd8192, "independent SPEC committed gain")
+        axi_read(16'he464, rd);
+        `TB_CHECK_EQ(rd, 32'd4096, "other ADC unchanged")
+        axi_write(16'h000c, 32'd4);
+        axi_read(16'he460, rd);
+        `TB_CHECK_EQ(rd, 32'd4915, "STOP preserves gain")
+        reset_dut();
         axi_read(16'h0008, rd);
         `TB_CHECK_EQ(rd, 32'd0, "default MODE")
         axi_read(16'h0114, rd);

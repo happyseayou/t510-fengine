@@ -30,8 +30,11 @@ module t510_fengine_xfft_4096_sim_model (
     wire data_output_ready = !m_axis_data_tvalid || m_axis_data_tready;
     wire status_output_ready = !m_axis_status_tvalid || m_axis_status_tready;
 
+    // Simulation-only input readiness control. Delaying the input must not
+    // invent a downstream output stall or alter its diagnostic counters.
+    wire input_ready_enable = 1'b1;
     assign s_axis_config_tready = status_output_ready;
-    assign s_axis_data_tready = data_output_ready;
+    assign s_axis_data_tready = data_output_ready && input_ready_enable;
 
     initial begin
         m_axis_data_tdata = 256'd0;
@@ -119,7 +122,7 @@ module t510_fengine_xfft_4096_sim_model (
         if (data_output_ready) begin
             m_axis_data_tvalid <= 1'b0;
             m_axis_data_tlast <= 1'b0;
-            if (s_axis_data_tvalid) begin
+            if (s_axis_data_tvalid && s_axis_data_tready) begin
                 m_axis_data_tdata <= model_fft_word(s_axis_data_tdata, bin_idx);
                 m_axis_data_tuser <= {4'd0, 8'd0, bin_idx};
                 m_axis_data_tvalid <= 1'b1;
@@ -385,6 +388,8 @@ module feng_channelizer_4096_streaming #(
     input  wire                 clear,
     input  wire [15:0]          cfg_taps,
     input  wire [15:0]          cfg_fft_shift,
+    input wire [NINPUT*17-1:0] cfg_gain,
+    output logic [NINPUT*32-1:0] gain_clip_counts,
     input  wire [31:0]          cfg_chan0,
     input  wire [15:0]          cfg_chan_count,
     input  wire [15:0]          cfg_time_count,
@@ -505,6 +510,11 @@ module feng_channelizer_4096_streaming #(
     logic              pfb_s2_valid;
     logic              pfb_s3_valid;
     logic              pfb_s4_valid;
+    logic pfb_gain0_valid, pfb_gain1_valid;
+    logic [11:0] pfb_gain0_idx, pfb_gain1_idx;
+    logic              pfb_gain_valid;
+    logic [11:0]       pfb_gain_idx;
+    wire signed [56:0] pfb_gain_product [0:PFB_COMPONENTS-1];
     logic              pfb_s5_valid;
     logic              pfb_s6_valid;
     logic [11:0]       pfb_s0_idx;
@@ -521,7 +531,7 @@ module feng_channelizer_4096_streaming #(
     logic signed [36:0] pfb_s2_pair [0:PFB_COMPONENTS-1][0:3];
     logic signed [37:0] pfb_s3_quad [0:PFB_COMPONENTS-1][0:1];
     logic signed [38:0] pfb_s4_acc [0:PFB_COMPONENTS-1];
-    logic [23:0]       pfb_s5_magnitude [0:PFB_COMPONENTS-1];
+    logic [29:0]       pfb_s5_magnitude [0:PFB_COMPONENTS-1];
     logic              pfb_s5_negative [0:PFB_COMPONENTS-1];
     logic [CELL_W-1:0] pfb_s6_cell;
     logic [12:0]       reserved_output_beats;
@@ -529,6 +539,15 @@ module feng_channelizer_4096_streaming #(
 
     wire [CELL_W-1:0] fill_cell = fill_word[fill_subidx*CELL_W +: CELL_W];
     wire input_word_fire = s_axis_tvalid && s_axis_tready;
+    // The oldest RAM is reused while its previous frame is being read.  The
+    // real XFFT can hold TREADY low while the input pipeline fills; read issue
+    // then stalls, but ingress must not overwrite an unread RAM location.
+    // Count actual RAM read commands, not speculative feed addresses.  Waiting
+    // until the following clock also avoids same-address read/write collisions.
+    logic [12:0] frame_read_count;
+    wire fill_cell_allowed = (valid_frame_count < 4'd8) ||
+                             ({1'b0, fill_bin_idx} < frame_read_count);
+    wire fill_cell_fire = fill_word_valid && fill_cell_allowed;
     wire fill_last_cell = (fill_subidx == (CELLS_PER_BEAT - 1));
     wire fill_last_frame_cell = fill_word_valid && fill_last_cell && (fill_bin_idx == 12'd4095);
     // Do not prefetch across the 4096-cell frame boundary.  The next frame can
@@ -587,6 +606,7 @@ module feng_channelizer_4096_streaming #(
     // words without the former fifth (load-only) cycle.
     assign s_axis_tready = enable && config_valid && xfft_configured &&
                            !prefetch_word_valid && input_buffer_available &&
+                           (!fill_word_valid || fill_cell_allowed) &&
                            !new_frame_ready && !fill_last_word_of_frame;
 
     wire [255:0] xfft_m_axis_tdata;
@@ -650,7 +670,7 @@ module feng_channelizer_4096_streaming #(
                          pfb_s1_valid ||
                          pfb_s2_valid ||
                          pfb_s3_valid ||
-                         pfb_s4_valid ||
+                         pfb_s4_valid || pfb_gain0_valid || pfb_gain1_valid || pfb_gain_valid ||
                          pfb_s5_valid ||
                          pfb_s6_valid;
     wire start_feed = enable && config_valid && xfft_configured &&
@@ -689,7 +709,7 @@ module feng_channelizer_4096_streaming #(
         pfb_s1_valid ||
         pfb_s2_valid ||
         pfb_s3_valid ||
-        pfb_s4_valid ||
+        pfb_s4_valid || pfb_gain0_valid || pfb_gain1_valid || pfb_gain_valid ||
         pfb_s5_valid ||
         pfb_s6_valid ||
         xfft_data_valid ||
@@ -743,7 +763,7 @@ module feng_channelizer_4096_streaming #(
 
     function automatic signed [15:0] saturate_signed_magnitude(
         input logic negative,
-        input logic [23:0] magnitude
+        input logic [29:0] magnitude
     );
         logic signed [15:0] positive_value;
         begin
@@ -760,6 +780,15 @@ module feng_channelizer_4096_streaming #(
         end
     endfunction
 
+    // Multiply the full Q16 accumulator by unsigned Q5.12 before rounding.
+    function automatic [29:0] round_gain_product(input logic signed [56:0] value);
+        logic [57:0] magnitude;
+        begin
+            magnitude = value[56] ? -$signed({value[56],value}) : {1'b0,value};
+            round_gain_product = (magnitude + 58'd134217728) >> 28;
+        end
+    endfunction
+
     // Reference helper retained for directed simulation checks only.  The RTL
     // datapath uses the two registered functions above.
     function automatic signed [15:0] round_sat_q16_39(input logic signed [38:0] acc);
@@ -772,7 +801,7 @@ module feng_channelizer_4096_streaming #(
 
     function automatic logic magnitude_saturates(
         input logic negative,
-        input logic [23:0] magnitude
+        input logic [29:0] magnitude
     );
         begin
             magnitude_saturates = negative ? (magnitude >= 24'd32768)
@@ -851,10 +880,18 @@ module feng_channelizer_4096_streaming #(
         endcase
     end
 
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) frame_read_count <= 13'd0;
+        else if (clear || !enable || !config_valid || start_feed)
+            frame_read_count <= 13'd0;
+        else if (read_cmd_valid && pfb_pipe_advance)
+            frame_read_count <= {1'b0, read_cmd_idx} + 13'd1;
+    end
+
     genvar frame_mem_idx;
     generate
         for (frame_mem_idx = 0; frame_mem_idx < PFB_TAPS; frame_mem_idx = frame_mem_idx + 1) begin : gen_frame_mem
-            wire frame_we = fill_word_valid && (fill_buf == frame_mem_idx[2:0]);
+            wire frame_we = fill_cell_fire && (fill_buf == frame_mem_idx[2:0]);
             xpm_memory_sdpram #(
                 .ADDR_WIDTH_A(12),
                 .ADDR_WIDTH_B(12),
@@ -953,6 +990,14 @@ module feng_channelizer_4096_streaming #(
             end
         end
     endgenerate
+
+    genvar gain_comp;
+    generate for (gain_comp=0;gain_comp<PFB_COMPONENTS;gain_comp=gain_comp+1) begin : gen_spec_gain
+        adc_spec_gain_product u_gain (
+            .clk(clk), .ce(pfb_pipe_advance), .accumulator(pfb_s4_acc[gain_comp]),
+            .gain(cfg_gain[(gain_comp/2)*17+:17]), .product(pfb_gain_product[gain_comp])
+        );
+    end endgenerate
 
     genvar pfb_mul_comp_idx;
     genvar pfb_mul_tap_idx;
@@ -1115,6 +1160,7 @@ module feng_channelizer_4096_streaming #(
             pfb_s2_valid <= 1'b0;
             pfb_s3_valid <= 1'b0;
             pfb_s4_valid <= 1'b0;
+            pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0; gain_clip_counts <= 0;
             pfb_s5_valid <= 1'b0;
             pfb_s6_valid <= 1'b0;
             pfb_s0_idx <= 12'd0;
@@ -1123,6 +1169,7 @@ module feng_channelizer_4096_streaming #(
             pfb_s2_idx <= 12'd0;
             pfb_s3_idx <= 12'd0;
             pfb_s4_idx <= 12'd0;
+            pfb_gain_idx <= 0;
             pfb_s5_idx <= 12'd0;
             pfb_s6_idx <= 12'd0;
             for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS; pfb_tap_idx = pfb_tap_idx + 1) begin
@@ -1252,6 +1299,7 @@ module feng_channelizer_4096_streaming #(
                 pfb_s2_valid <= 1'b0;
                 pfb_s3_valid <= 1'b0;
                 pfb_s4_valid <= 1'b0;
+            pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0; gain_clip_counts <= 0;
                 pfb_s5_valid <= 1'b0;
                 pfb_s6_valid <= 1'b0;
                 xfft_q_count <= 2'd0;
@@ -1307,6 +1355,7 @@ module feng_channelizer_4096_streaming #(
                     pfb_s2_valid <= 1'b0;
                     pfb_s3_valid <= 1'b0;
                     pfb_s4_valid <= 1'b0;
+            pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0; gain_clip_counts <= 0;
                     pfb_s5_valid <= 1'b0;
                     pfb_s6_valid <= 1'b0;
                     xfft_q_count <= 2'd0;
@@ -1349,7 +1398,7 @@ module feng_channelizer_4096_streaming #(
                         output_valid <= 1'b0;
                     end
 
-                    if (fill_word_valid) begin
+                    if (fill_cell_fire) begin
                         if (fill_last_frame_cell) begin
                             frame_sample0_buf[fill_buf] <= fill_frame_sample0;
                             fill_bin_idx <= 12'd0;
@@ -1510,12 +1559,15 @@ module feng_channelizer_4096_streaming #(
 	                                $signed({pfb_s3_quad[pfb_comp_idx][1][37], pfb_s3_quad[pfb_comp_idx][1]});
 	                        end
 
-	                        pfb_s5_valid <= pfb_s4_valid;
-	                        pfb_s5_idx <= pfb_s4_idx;
+                            pfb_gain0_valid <= pfb_s4_valid; pfb_gain0_idx <= pfb_s4_idx;
+                            pfb_gain1_valid <= pfb_gain0_valid; pfb_gain1_idx <= pfb_gain0_idx;
+                            pfb_gain_valid <= pfb_gain1_valid; pfb_gain_idx <= pfb_gain1_idx;
+	                        pfb_s5_valid <= pfb_gain_valid;
+	                        pfb_s5_idx <= pfb_gain_idx;
 	                        for (pfb_comp_idx = 0; pfb_comp_idx < PFB_COMPONENTS; pfb_comp_idx = pfb_comp_idx + 1) begin
 	                            pfb_s5_magnitude[pfb_comp_idx] <=
-	                                round_magnitude_q16_39(pfb_s4_acc[pfb_comp_idx]);
-	                            pfb_s5_negative[pfb_comp_idx] <= pfb_s4_acc[pfb_comp_idx][38];
+	                                round_gain_product(pfb_gain_product[pfb_comp_idx]);
+	                            pfb_s5_negative[pfb_comp_idx] <= pfb_gain_product[pfb_comp_idx][56];
 	                        end
 
 	                        pfb_s6_valid <= pfb_s5_valid;
@@ -1532,6 +1584,17 @@ module feng_channelizer_4096_streaming #(
 	                                    pfb_s5_magnitude[pfb_lane_idx*2 + 1]
 	                                );
 	                        end
+                            if (pfb_s5_valid) begin
+                                for (integer ch=0;ch<NINPUT;ch=ch+1) begin
+                                    if (gain_clip_counts[ch*32+:32] < 32'hfffffffe)
+                                        gain_clip_counts[ch*32+:32] <= gain_clip_counts[ch*32+:32] +
+                                            {31'd0,(pfb_s5_magnitude[ch*2] > (pfb_s5_negative[ch*2] ? 30'd32768 : 30'd32767))} +
+                                            {31'd0,(pfb_s5_magnitude[ch*2+1] > (pfb_s5_negative[ch*2+1] ? 30'd32768 : 30'd32767))};
+                                    else if ((pfb_s5_magnitude[ch*2] > (pfb_s5_negative[ch*2] ? 30'd32768 : 30'd32767)) ||
+                                             (pfb_s5_magnitude[ch*2+1] > (pfb_s5_negative[ch*2+1] ? 30'd32768 : 30'd32767)))
+                                        gain_clip_counts[ch*32+:32] <= 32'hffffffff;
+                                end
+                            end
 	                        if (pfb_s5_valid && pfb_s5_any_saturation) begin
 	                            tile_overflow_count <= tile_overflow_count + 32'd1;
 	                        end
@@ -1656,6 +1719,8 @@ module pfb_channelizer #(
     input  wire                 clear,
     input  wire [15:0]          cfg_taps,
     input  wire [15:0]          cfg_fft_shift,
+    input wire [NINPUT*17-1:0] cfg_gain,
+    output logic [NINPUT*32-1:0] gain_clip_counts,
     input  wire [31:0]          cfg_chan0,
     input  wire [15:0]          cfg_chan_count,
     input  wire [15:0]          cfg_time_count,
@@ -1713,6 +1778,8 @@ module pfb_channelizer #(
         .clear(clear),
         .cfg_taps(cfg_taps),
         .cfg_fft_shift(cfg_fft_shift),
+        .cfg_gain(cfg_gain),
+        .gain_clip_counts(gain_clip_counts),
         .cfg_chan0(cfg_chan0),
         .cfg_chan_count(cfg_chan_count),
         .cfg_time_count(cfg_time_count),

@@ -286,6 +286,7 @@ def _compact_board(value: dict[str, Any]) -> dict[str, Any]:
             "captured_at_unix_ms",
             "core_version",
             "digital_scaling",
+            "gain",
             "board_id",
             "streaming",
             "error_flags",
@@ -643,6 +644,13 @@ def main() -> int:
                 "START_WARMUP_BOUNDARY_EVENTS_EXCLUDED="
                 + ", ".join(startup_boundary["receiver_boundary_events"])
             )
+        if expected_core == '0x00010037':
+            for snapshot in (board_before, board_after):
+                gain = snapshot.get('gain') or {}
+                if gain.get('valid') is not True:
+                    errors.append('GAIN_CONFIGURATION_INVALID')
+                for path, values in gain.get('saturation', {}).items():
+                    if any(values): errors.append('GAIN_SATURATION_'+path.upper())
         if board_before.get('digital_scaling') != board_after.get('digital_scaling'):
             errors.append('DIGITAL_SCALING_CHANGED_DURING_GATE')
         errors.extend(telemetry["errors"])

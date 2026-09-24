@@ -50,6 +50,8 @@ EXIT_BITSTREAM_PROOF = 5
 EXIT_INTERNAL = 6
 
 FPGA_MANAGER_STATE_PATH = Path("/sys/class/fpga_manager/fpga0/state")
+HARDWARE_LOCK_PATH = Path("/run/t510-hardware.lock")
+GAIN_STATE_PATH = Path("/run/t510-gain.json")
 MTS_STATE_PATH = Path("/run/t510-mts.json")
 REFERENCE_WATCHDOG_STATE_PATH = Path("/run/t510-ref-watchdog.json")
 CONFIGURE_LOCK_PATH = Path("/run/t510-configure.lock")
@@ -558,6 +560,21 @@ def _invalidate_rfdc_power_state(reason: str) -> dict[str, Any]:
             "invalid_reason": str(reason),
         }
     )
+
+
+@contextlib.contextmanager
+def _agent_hardware_guard():
+    # Separate from the watchdog's configure lock: ordinary reads/START must not
+    # prevent it refreshing the reference health while Python attaches to PYNQ.
+    descriptor = os.open(HARDWARE_LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o644)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise HelperError('HARDWARE_BUSY', 'another helper owns the hardware', exit_code=EXIT_STATE_CONFLICT)
+        yield
+    finally:
+        os.close(descriptor)
 
 
 @contextlib.contextmanager
@@ -1322,7 +1339,7 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
     status = core.read_status()
     core_version = f"0x{int(status.get('core_version', 0)):08x}"
     digital_scaling = None
-    if int(status.get("core_version", 0)) == 0x00010036:
+    if int(status.get("core_version", 0)) in (0x00010036, 0x00010037):
         try:
             digital_scaling = core.read_digital_scaling(require=False)
         except Exception as exc:
@@ -1400,6 +1417,7 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
         "captured_at_unix_ms": time.time_ns() // 1_000_000,
         "core_version": core_version,
         "digital_scaling": digital_scaling,
+        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) == 0x00010037 else None,
         "board_id": int(status.get("board_id", 0)),
         "streaming": streaming,
         "error_flags": int(status.get("error_flags", 0)),
@@ -1903,6 +1921,7 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
         path,
         expected_core_version=int(str(bitstream["core_version"]), 0),
     )
+    _write_json_atomic(GAIN_STATE_PATH, dict(state='CONFIGURING'))
     started = time.monotonic()
     try:
         if hot_update:
@@ -1975,6 +1994,9 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
     )
     output_load = _mark_output_load_production()
     rfdc_power = _mark_rfdc_power_normal()
+    if int(applied_core_status.get('core_version', 0)) == 0x00010037:
+        applied_core.read_digital_scaling(require=True)
+        _write_json_atomic(GAIN_STATE_PATH, dict(state='VALID', settings=applied_core.read_gain_settings()))
     status = _status_snapshot(controller)
     if hot_update and hot_update_state is not None:
         hot_update_state = _persist_hot_update_state(
@@ -2016,6 +2038,83 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
         "rfdc_power": rfdc_power,
         "status": status,
     }
+
+
+def _load_gain_state() -> dict[str, Any]:
+    try:
+        value = json.loads(GAIN_STATE_PATH.read_text())
+        return value if isinstance(value, dict) else {"state": "INVALID"}
+    except (OSError, ValueError):
+        return {"state": "UNCONFIGURED"}
+
+
+def _gain_validated(controller) -> dict[str, Any]:
+    core = controller.require_core()
+    actual = core.read_gain_settings()
+    journal = _load_gain_state()
+    if journal.get("state") != "VALID" or journal.get("settings") != actual or not actual['valid']:
+        raise HelperError("GAIN_RECONFIGURE_REQUIRED", "gain transaction incomplete or hardware drifted; full configure required",
+                          exit_code=EXIT_STATE_CONFLICT, details={"journal": journal, "actual": actual})
+    core.read_digital_scaling(require=True)
+    return actual
+
+
+def _require_gain_start(controller) -> None:
+    if int(controller.require_core().read_status().get('core_version', 0)) == 0x00010037:
+        _gain_validated(controller)
+
+
+def _gain_snapshot(controller) -> dict[str, Any]:
+    from python.t510_gain import adu_reference, configuration_hash
+    core = controller.require_core()
+    settings = core.read_gain_settings()
+    journal = _load_gain_state()
+    valid = journal.get('state') == 'VALID' and journal.get('settings') == settings and settings['valid']
+    scaling = core.read_digital_scaling(require=False)
+    channels = [dict(row, time_gain=row['time_code']/4096, spec_gain=row['spec_code']/4096,
+                     dsa_db=row['dsa']['Attenuation']) for row in settings['channels']]
+    return dict(valid=valid and scaling['ok'], state=journal.get('state'), channels=channels,
+                configuration_sha256=configuration_hash(settings), digital_scaling=scaling,
+                saturation=core.read_gain_counters(), reference=adu_reference())
+
+
+def _gain_status(request):
+    return _gain_snapshot(_controller(request))
+
+
+def _gain_apply(request):
+    from python.t510_gain import validate_channels
+    body = _body(request)
+    if set(body) != {'expected_board_id', 'receiver_stream_accepting', 'channels'}:
+        raise ValueError('gain request requires board, receiver state and channels only')
+    validate_channels(body['channels'])
+    if type(body['expected_board_id']) is not int or not 0 <= body['expected_board_id'] <= 65535:
+        raise ValueError('invalid board id')
+    controller = _controller(request)
+    _expected_board(controller, body)
+    core = controller.require_core()
+    live = core.read_status()
+    if body['receiver_stream_accepting'] is not False or live.get('streaming') or live.get('armed') or core.read_scheduled_sync_status().get('armed') or int(core.ctrl.read(core.regs.CONTROL)) & 1:
+        raise HelperError('GAIN_REQUIRES_QUIESCENCE', 'stop and disarm board and receiver before changing gain', exit_code=EXIT_STATE_CONFLICT)
+    if (_load_ocb1_state().get('ocb1_override_state') != OCB1_DYNAMIC or
+        _load_output_load_state().get('state') != OUTPUT_LOAD_PRODUCTION or
+        _load_rfdc_power_state().get('state') != RFDC_POWER_NORMAL or
+        _load_clock_diagnostic_state().get('state') != 'PRODUCTION'):
+        raise HelperError('GAIN_DIAGNOSTIC_CONFLICT', 'finish active diagnostic transactions before gain changes', exit_code=EXIT_STATE_CONFLICT)
+    before = _gain_validated(controller)
+    journal = dict(state='APPLYING', transaction_id=secrets.token_hex(16), before=before,
+                   requested=body['channels'], started_unix_ms=time.time_ns()//1_000_000)
+    # Written before the first hardware mutation. A killed/timed-out helper remains APPLYING.
+    _write_json_atomic(GAIN_STATE_PATH, journal)
+    try:
+        actual = core.apply_gain_settings(body['channels'])
+        core.read_digital_scaling(require=True)
+        _write_json_atomic(GAIN_STATE_PATH, dict(journal, state='VALID', settings=actual))
+    except Exception as exc:
+        _write_json_atomic(GAIN_STATE_PATH, dict(journal, state='FAULT', error=str(exc)))
+        core.stop()
+        raise
+    return dict(requested=body['channels'], **_gain_snapshot(controller))
 
 
 def _status(request: dict[str, Any]) -> dict[str, Any]:
@@ -3564,6 +3663,7 @@ def _start(request: dict[str, Any]) -> dict[str, Any]:
     hot_update = _require_hot_update_ready(_bitstream(request))
     controller = _controller(request)
     _expected_board(controller, body)
+    _require_gain_start(controller)
     ocb1 = _require_ocb1_start_authorization(controller, body)
     clock_diagnostic = _require_clock_start_authorization(controller, body)
     output_load = _require_output_load_start_authorization(controller, body)
@@ -3605,6 +3705,7 @@ def _sync_prepare(request: dict[str, Any]) -> dict[str, Any]:
     hot_update = _require_hot_update_ready(_bitstream(request))
     controller = _controller(request)
     _expected_board(controller, body)
+    _require_gain_start(controller)
     ocb1 = _require_ocb1_start_authorization(controller, body)
     clock_diagnostic = _require_clock_start_authorization(controller, body)
     output_load = _require_output_load_start_authorization(controller, body)
@@ -3639,6 +3740,7 @@ def _sync_arm(request: dict[str, Any]) -> dict[str, Any]:
     body = _body(request)
     controller = _controller(request)
     _expected_board(controller, body)
+    _require_gain_start(controller)
     ocb1 = _require_ocb1_start_authorization(controller, body)
     clock_diagnostic = _require_clock_start_authorization(controller, body)
     output_load = _load_output_load_state()
@@ -3732,6 +3834,8 @@ def _set_dac(request: dict[str, Any]) -> dict[str, Any]:
 
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "status": _status,
+    "gain-status": _gain_status,
+    "gain-apply": _gain_apply,
     "calibration-status": _calibration_status,
     "calibration-freeze": _calibration_freeze,
     "calibration-unfreeze": _calibration_unfreeze,
@@ -3769,7 +3873,7 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": False,
                 "error": {
                     "code": "UNKNOWN_COMMAND",
-                    "message": "command must be a supported status, calibration, configure, stream, sync, reset, or DAC operation",
+                    "message": "command must be a supported status, gain, calibration, configure, stream, sync, reset, or DAC operation",
                 },
             },
             sys.stdout,
@@ -3779,17 +3883,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         request = _read_request()
         with contextlib.redirect_stdout(sys.stderr):
-            with _configure_hardware_guard(
-                args[0]
-                in (
-                    "configure",
-                    "clock-diagnostic-prepare",
-                    "clock-diagnostic-restore",
-                    "rfdc-power-dac-shutdown",
-                    "rfdc-power-restore",
-                )
-            ):
-                result = COMMANDS[args[0]](request)
+            with _agent_hardware_guard():
+                with _configure_hardware_guard(args[0] in (
+                    "configure", "clock-diagnostic-prepare", "clock-diagnostic-restore",
+                    "rfdc-power-dac-shutdown", "rfdc-power-restore")):
+                    result = COMMANDS[args[0]](request)
     except HelperError as exc:
         payload: dict[str, Any] = {
             "ok": False,

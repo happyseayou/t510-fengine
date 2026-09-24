@@ -142,4 +142,25 @@ curl -sS http://192.168.100.117:8010/api/v2/sync/status | jq</pre>
 }</pre>
     <p>常见 HTTP 状态：400 schema/JSON，404 unknown bitstream，409 busy/board-state conflict，503 Python/PYNQ/hardware unavailable，504 Python timeout。configure 默认 180 秒，其余硬件请求默认 10 秒。</p>
   </section>
-</main></body></html>
+</main><section><h2>可调增益与 50 Ω ADU</h2>
+<p><code>GET /api/v2/gain</code> 回读八路实际倍率、DSA、配置有效状态和饱和计数。
+<code>POST /api/v2/gain</code> 在停流、未 armed、接收机停止接收时批量修改。
+TIME 与 SPEC 独立，倍率 1/16～16，步进 1/4096（就近量化，中点向上）；DSA 0～27 dB，整数步进。
+普通 STOP/START 保留；完整 configure 恢复 1 倍、0 dB。失败保持停流，必须 configure 修复。</p>
+<p>1 倍表示当前默认数字尺度，包含固定 QMC 16383/8192 和 PFB shift16。
+50 Ω 目标为 I、Q <strong>各分量标准差 8～12 ADU，中心约 10</strong>，并非均值、峰值或样点范围。
+SPEC 检查逐路全频标准差中位数及 bins 3134/3182/3328。</p>
+<table><tr><th>倍率</th><th>TIME 标准差 ADU</th><th>SPEC 全频中位数 ADU</th></tr>
+<tr><td>0.5（预测）</td><td>4.11～4.60</td><td>4.00～4.36</td></tr>
+<tr><td>1（历史实测）</td><td>8.211～9.195</td><td>8.005～8.720</td></tr>
+<tr><td>1.2（预测）</td><td>9.85～11.03</td><td>9.61～10.46</td></tr>
+<tr><td>2（预测）</td><td>16.42～18.39</td><td>16.01～17.44</td></tr>
+<tr><td>4（预测）</td><td>32.84～36.78</td><td>32.02～34.88</td></tr></table>
+<p>历史条件：独立八路 50 Ω、320 MS/s、中心 200 MHz、板载 TCXO、DAC 静音。
+非当前实时测量；预测要求相同 DSA 和链路且无削顶，低倍率受舍入影响。
+建议新倍率 = 当前倍率 × 10 / 当前标准差，TIME/SPEC 分别计算并重采核验 I、Q。
+DSA 改变后重新测量噪声，不按衰减倍数直接推算接收链底噪。数字读数放大不代表 ADC 灵敏度提高。</p>
+<pre>{"expected_board_id":0,"receiver_stream_accepting":false,"channels":[{"adc":0,"time_gain":1.2,"spec_gain":1.2,"dsa_db":0}]}</pre>
+<p>流程：停止接收机与板卡 → POST gain → GET gain 确认 valid → 准备接收机 → POST start。
+每次采集记录实际 digital_scaling、DSA 及采集前后饱和计数。</p></section>
+</body></html>

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import traceback
+import urllib.error
 import urllib.request
 
 
@@ -78,6 +79,7 @@ class QualificationQueue:
             result = subprocess.run(
                 argv, input=(os.environ["PYNQ_SUDO_PASSWORD"] + "\n") if sudo else None,
                 text=True, stdout=log, stderr=subprocess.STDOUT, timeout=timeout,
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
             )
         if result.returncode:
             raise RuntimeError(f"{name} returned {result.returncode}; see {name}.log")
@@ -100,6 +102,18 @@ class QualificationQueue:
             value = json.load(response)
         return dict(value.get("result", value))
 
+    def stopped_board_preflight(self) -> dict:
+        try:
+            return self.http("/api/v2/status")
+        except urllib.error.HTTPError as exc:
+            payload = json.loads(exc.read())
+            if exc.code != 409 or payload.get("code") != "PL_NOT_CONFIGURED":
+                raise
+            # No configured PL can emit RFDC/DAC samples. Preserve the exact
+            # Agent error as evidence before the campaign downloads this bit.
+            return {"streaming": False, "dac": {"enable_mask": 0},
+                    "pl_unconfigured": True, "agent_error": payload}
+
     def validate_package(self) -> dict:
         required = [
             "bin/t510-board-agent", "overlay/t510_fengine.bit", "overlay/t510_fengine.hwh",
@@ -108,6 +122,7 @@ class QualificationQueue:
             "scripts/pynq_t510_mts_campaign.py", "scripts/t510_finalize_catalog.py",
             "scripts/t510_board_host_gate.py", "scripts/t510_host_validate.py",
             "scripts/t510_multiboard_sync.py", "scripts/t510_scheduled_pps_gate.py",
+            "scripts/t510_clock_bootstrap.py",
         ]
         missing = [name for name in required if not (self.package / name).is_file()]
         if missing:
@@ -118,6 +133,7 @@ class QualificationQueue:
              "--catalog", str(self.package / "config/config.example.json"),
              "--bitstream", str(self.package / "overlay/t510_fengine.bit"),
              "--allow-unqualified"], capture_output=True, text=True,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
         )
         if completed.returncode:
             raise RuntimeError(completed.stderr.strip() or "current release validation failed")
@@ -246,7 +262,7 @@ class QualificationQueue:
                 reused = self.validated_reuse_discovery()
                 reused_fixed = self.validated_reuse_fixed(reused)
                 reused_matrix = self.validated_reuse_matrix()
-                before = self.http("/api/v2/status")
+                before = self.stopped_board_preflight()
                 atomic_json(self.evidence / "board-before.json", before)
                 if before.get("streaming") or int(before.get("dac", {}).get("enable_mask", -1)) != 0:
                     raise RuntimeError("board must be stopped with DAC muted")
@@ -262,6 +278,20 @@ class QualificationQueue:
                 self.remote("services_stop", ["systemctl", "stop", "t510-agent.service",
                             "t510-ref-watchdog.service"], sudo=True, timeout=60)
                 self.state["hardware_owned"] = True
+                if before.get("pl_unconfigured") and self.args.reference == "onboard_tcxo":
+                    self.save(phase="clock_bootstrap")
+                    remote_clock = f"{self.remote_evidence}/clock_bootstrap.json"
+                    self.remote("clock_bootstrap", ["env", "XILINX_XRT=/usr", "PYTHONDONTWRITEBYTECODE=1",
+                        f"PYTHONPATH={self.remote_package}", BOARD_PYTHON,
+                        f"{self.remote_package}/scripts/t510_clock_bootstrap.py",
+                        "--output", remote_clock], sudo=True, timeout=180)
+                    self.command("copy_clock_bootstrap", ["scp",
+                        f"{self.board_host}:{remote_clock}",
+                        str(self.evidence / "clock_bootstrap.json")], timeout=60)
+                    result = json.loads((self.evidence / "clock_bootstrap.json").read_text())
+                    if result.get("status") != "PASS":
+                        raise RuntimeError("cold-board TCXO clock bootstrap failed")
+                    self.state["completed"].append("clock_bootstrap"); self.save()
                 self.state["completed"].append("preflight"); self.save()
 
                 phases = ("discovery", "fixed")

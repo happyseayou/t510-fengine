@@ -127,7 +127,7 @@ class QualificationTests(unittest.TestCase):
                 core=Mock();core.clock.set_sysref.return_value={'enabled':True};core.read_status.return_value={'core_version':0x10036}
                 ctrl=Mock();ctrl.require_core.return_value=core
                 args=['mts','--phase','discovery','--bitfile',str(bit),'--output',str(root/'out.json'),'--settle-seconds','0']
-                with patch.object(sys,'argv',args),patch('python.t510_control.FEngineController',return_value=ctrl),\
+                with patch.object(sys,'argv',args),patch('python.t510_control.EXPECTED_CORE_VERSION',0x10036),patch('python.t510_control.FEngineController',return_value=ctrl),\
                      patch.object(mts,'_acquire_configure_lock'),patch.object(mts,'_condition_initial_hardware',return_value={'ok':True}),\
                      patch.object(mts,'_reset_rfdc_tiles',return_value=[]),patch.object(mts,'_run_mts',return_value={'digital_scaling':scale}) as run,\
                      patch.object(mts,'_assess_cycle',return_value=[] if invalid_scale else ['injected MTS failure']),\

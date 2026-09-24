@@ -451,6 +451,13 @@ module t510_fengine_top (
     wire [63:0]  time_sample0_sideband;
     wire         time_tvalid;
     wire         time_tlast;
+    wire [135:0] gain_time_bank, gain_spec_bank, time_gain_active, spec_gain_active;
+    wire gain_request, gain_snapshot_request;
+    wire [1:0] gain_ack, gain_snapshot_ack;
+    wire [255:0] gain_time_counts, gain_spec_counts, time_clip_counts, spec_clip_counts;
+    wire [SCIENCE_DATA_W-1:0] gained_time_data;
+    wire [63:0] gained_time_sample0;
+    wire gained_time_valid, gain_time_input_ready;
     wire         time_tready;
     wire         inactive_time_tready;
     wire         wide_time_tready;
@@ -1328,7 +1335,7 @@ module t510_fengine_top (
     assign dac_phase_epoch = ctrl_dac_phase_epoch;
     assign spec_input_sample0 = spec_sample0;
     assign time_input_sample0 = time_sample0_sideband;
-    assign time_tready = time_live_full_rate_data ? wide_time_tready : inactive_time_tready;
+    assign time_tready = time_live_full_rate_data ? gain_time_input_ready : inactive_time_tready;
     assign pfb_spec_tready = spec_live_requested_data ? wide_pfb_spec_tready : 1'b0;
     assign spec_decimator_selected_count = spec_tvalid && spec_tready ? 32'd1 : 32'd0;
     assign spec_decimator_discarded_count = 32'd0;
@@ -2288,6 +2295,26 @@ module t510_fengine_top (
 
 
 
+    adc_gain_cdc u_time_gain_cdc (
+        .clk(clk), .rst_n(rst_n), .request(gain_request), .bank(gain_time_bank),
+        .snapshot_request(gain_snapshot_request), .clip_counts(time_clip_counts),
+        .ack(gain_ack[0]), .snapshot_ack(gain_snapshot_ack[0]),
+        .active_gain(time_gain_active), .snapshot_counts(gain_time_counts)
+    );
+    adc_gain_cdc u_spec_gain_cdc (
+        .clk(cmac_tx_clk), .rst_n(cmac_tx_rst_n), .request(gain_request), .bank(gain_spec_bank),
+        .snapshot_request(gain_snapshot_request), .clip_counts(spec_clip_counts),
+        .ack(gain_ack[1]), .snapshot_ack(gain_snapshot_ack[1]),
+        .active_gain(spec_gain_active), .snapshot_counts(gain_spec_counts)
+    );
+    adc_time_gain #(.DATA_W(SCIENCE_DATA_W)) u_time_gain (
+        .clk(clk), .rst_n(rst_n), .clear(packet_stream_reset_pulse || tx_clear_pulse),
+        .gain(time_gain_active), .s_data(time_tdata), .s_sample0(time_input_sample0),
+        .s_valid(time_tvalid && time_live_full_rate_data), .s_ready(gain_time_input_ready),
+        .m_data(gained_time_data), .m_sample0(gained_time_sample0),
+        .m_valid(gained_time_valid), .m_ready(wide_time_tready), .clip_counts(time_clip_counts)
+    );
+
     axis_stream_duplicator #(
         .DATA_W(SCIENCE_DATA_W),
         .USER_W(32),
@@ -2426,6 +2453,7 @@ module t510_fengine_top (
         .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .cfg_taps(16'd8),
         .cfg_fft_shift(pfb_fft_shift_cmac),
+        .cfg_gain(spec_gain_active), .gain_clip_counts(spec_clip_counts),
         .cfg_chan0(32'd0),
         .cfg_chan_count(16'd256),
         .cfg_time_count(16'd1),
@@ -2651,9 +2679,9 @@ module t510_fengine_top (
         .time_multiflow_enable(time_multiflow_enable),
         .time_multiflow_base_endpoint(time_multiflow_base_endpoint),
         .time_multiflow_count(time_multiflow_count),
-        .s_axis_tdata(time_tdata),
-        .s_axis_sample0(time_input_sample0),
-        .s_axis_tvalid(time_tvalid && time_live_full_rate_data),
+        .s_axis_tdata(gained_time_data),
+        .s_axis_sample0(gained_time_sample0),
+        .s_axis_tvalid(gained_time_valid),
         .s_axis_tready(wide_time_tready),
         .m_clk(cmac_tx_clk),
         .m_rst_n(cmac_tx_rst_n),
@@ -2811,6 +2839,10 @@ module t510_fengine_top (
         .N_SPEC_ROUTES(TX_SPEC_ROUTES),
         .N_TIME_ROUTES(TX_TIME_ROUTES)
     ) u_feng_ctrl_axi (
+        .gain_time_bank(gain_time_bank), .gain_spec_bank(gain_spec_bank),
+        .gain_request(gain_request), .gain_snapshot_request(gain_snapshot_request),
+        .gain_ack(gain_ack), .gain_snapshot_ack(gain_snapshot_ack),
+        .gain_time_counts(gain_time_counts), .gain_spec_counts(gain_spec_counts),
         .s_axi_aclk(ctrl_clk),
         .s_axi_aresetn(ctrl_rst_n),
         .s_axi_awaddr(s_axi_awaddr),

@@ -19,6 +19,7 @@ set rtl_files [list \
     [file join $repo_root rtl axis_stream_duplicator.sv] \
     [file join $repo_root rtl science_decim2_halfband_aa.sv] \
     [file join $repo_root rtl science_rate_selector.sv] \
+    [file join $repo_root rtl adc_gain.sv] \
     [file join $repo_root rtl requantizer.sv] \
     [file join $repo_root rtl monitor_counters.sv] \
     [file join $repo_root rtl pfb_channelizer.sv] \
@@ -46,6 +47,7 @@ set xdc_files [list \
 ]
 
 set sim_files [list \
+    [file join $repo_root sim tb_adc_gain.sv] \
     [file join $repo_root sim tb_common.svh] \
     [file join $repo_root sim tb_feng_ctrl_axi.sv] \
     [file join $repo_root sim tb_axi4_to_axil_bridge.sv] \

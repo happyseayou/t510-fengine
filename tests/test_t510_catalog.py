@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from python.t510_scaling import qmc_settings, scaling_identity
+from python.t510_scaling import qmc_settings, scaling_identity, CURRENT_CORE_VERSION, CURRENT_SCALING_PROFILE
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,8 +45,9 @@ def _cycles(*, phase: str) -> list[dict[str, object]]:
                     }
                 }
             row.setdefault('evidence', {})['digital_scaling'] = scaling_identity(
-                0x00010036, 0x556,
-                [dict(tile=t, block=b, qmc=qmc_settings()) for t in range(4) for b in range(2)])
+                CURRENT_CORE_VERSION, 0x556,
+                [dict(tile=t, block=b, qmc=qmc_settings()) for t in range(4) for b in range(2)],
+                dict(valid=True, channels=[dict(adc=a,time_code=4096,spec_code=4096,dsa=dict(Attenuation=0.0,DisableRTS=1)) for a in range(8)]))
             rows.append(row)
             cycle += 1
     return rows
@@ -56,7 +57,7 @@ def _report(*, phase: str, bitstream_sha256: str) -> dict[str, object]:
     value: dict[str, object] = {
         "phase": phase,
         "clock_ref": "tcxo_10mhz",
-        "core_version": "0x00010036",
+        "core_version": f"0x{CURRENT_CORE_VERSION:08x}",
         "bitstream_sha256": bitstream_sha256,
         "ok": True,
         "required_cycles": EXPECTED_ACTIONS,
@@ -91,8 +92,8 @@ def _catalog() -> dict[str, object]:
                 "id": "fengine-current",
                 "path": "/overlay/t510_fengine.bit",
                 "sha256": "0" * 64,
-                "core_version": "0x00010036",
-                "scaling_profile": "qmc16383of8192-pfb16-fft0556",
+                "core_version": f"0x{CURRENT_CORE_VERSION:08x}",
+                "scaling_profile": CURRENT_SCALING_PROFILE,
                 "pfb_output_shift": 16,
                 "coefficient_fraction_bits": 17,
                 "fft_shift": "0x0556",

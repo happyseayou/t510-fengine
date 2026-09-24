@@ -216,17 +216,18 @@ currentd的正式任务使用100 ms或1 s的`sample0`分桶，一次累计八路
 
 ## 当前数值身份
 
-`CORE_VERSION=0x00010036` 保持本文 IQ16、UDP header 和 payload 布局。`fft_shift`
+`CORE_VERSION=0x00010037` 保持本文 IQ16、UDP header 和 payload 布局。`fft_shift`
 仍是实际 XFFT 缩放调度 `0x0556`，不能用它编码 PFB 增益。新 core 的 8-tap 系数仍为
 Q1.17，FIR 累加器在 IQ16 对称舍入前右移 16 位；相对 v34，此处电压尺度增加 2 倍。
 RFDC 八路 QMC 使用增益 `16383/8192`、禁用相位校正、零偏置，并通过 TILE 事件更新。
 
 仅凭 UDP 包不能确定 RFDC QMC 设置。新采集 manifest 必须保存配置时及采集前后实际回读
-的 `digital_scaling`，包括 core、profile、八路 QMC、PFB 输出移位和 FFT 调度；身份缺失、
+的 `digital_scaling`，包括 core、profile、八路 QMC、TIME/SPEC 实际增益、完整 DSA、PFB 输出移位和 FFT 调度；身份缺失、
 前后变化或不匹配时不得按 current 数值身份解释。`python/t510_scaling.py` 提供严格校验及
 receiver 现有字符串 metadata 字段的序列化，不改变线上数据包版本。
 
-和历史基线比较时，TIME 电压增益为 `g=16383/8192`，SPEC 电压增益为 `2g`。
+和历史基线比较时，TIME 电压增益为 `g*time_gain`，SPEC 电压增益为 `2g*spec_gain`，其中 `g=16383/8192`。
+1 倍基准及 50 Ω ADU 对照见[增益说明](GAIN_CONTROL.md)，新身份为 T510_DIGITAL_SCALING_V2，历史 V1 原样解释。
 电压除以对应增益，功率除以增益平方，ADC 对复可见度除以两路增益乘积；功率的 Allan
 方差除以增益四次方。已除以均值平方的归一化 Allan 方差不再次缩放。保留原始 count
 与统一尺度两套结果，尺度变化本身不构成科学性能改善。

@@ -518,6 +518,10 @@ class T510HelperTests(unittest.TestCase):
         )
         self.output_load_state.start()
         self.rfdc_power_state.start()
+        for name in ('GAIN_STATE_PATH', 'CONFIGURE_LOCK_PATH', 'HARDWARE_LOCK_PATH'):
+            patcher = mock.patch.object(t510_hw, name, Path(self.temp.name) / name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self._write_watchdog_state()
 
     def tearDown(self) -> None:

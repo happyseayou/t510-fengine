@@ -11,8 +11,8 @@
     {
       "id": "fengine-current",
       "path": "/opt/t510-agent/current/overlay/t510_fengine.bit",
-      "sha256": "e00c586a1d862d7c7af113361832a30093334493e49f943e3dd22bf44f950665",
-      "core_version": "0x00010036",
+      "sha256": "df290a2bc1cb1ec2bbd486c2f5364e31c11b907b48e46e9926f6abdffc464e12",
+      "core_version": "0x00010037",
       "mts_qualifications": {
         "onboard_tcxo": {
           "status": "qualified",
@@ -31,7 +31,7 @@
               "lmk_reload": 10,
               "passed": 40
             },
-            "observed_adc_max": 456,
+            "observed_adc_max": 432,
             "observed_dac_max": 768,
             "adc_margin": 20,
             "dac_margin": 16,
@@ -65,13 +65,13 @@
               "adc": 492,
               "dac": -1
             },
-            "evidence_sha256": "9294f58b93d05e5b5ea108e1ed2ae4ad4f2009b46cba4c9a652d3422b82a4007"
+            "evidence_sha256": "7e741d2065fee8a83317ab291dfac1b5a4576660eaa9bfcad883f5641c2fcfee"
           }
         },
         "external_10mhz": {
           "status": "qualified",
-          "mts_adc_target_latency": 468,
-          "mts_dac_target_latency": 108,
+          "mts_adc_target_latency": 432,
+          "mts_dac_target_latency": 132,
           "campaign": {
             "discovery": {
               "rfdc_reset": 20,
@@ -85,12 +85,12 @@
               "lmk_reload": 10,
               "passed": 40
             },
-            "observed_adc_max": 432,
-            "observed_dac_max": 72,
+            "observed_adc_max": 396,
+            "observed_dac_max": 96,
             "adc_margin": 20,
             "dac_margin": 16,
-            "dac_nominal_target": 108,
-            "dac_period_branch_ceiling": 72,
+            "dac_nominal_target": 132,
+            "dac_period_branch_ceiling": 96,
             "dac_alignment_mode": "deterministic_target",
             "dac_deterministic_target_feasible": true,
             "dac_deterministic_infeasible_witness": [],
@@ -104,18 +104,18 @@
             "frozen_evidence_bounds": {
               "adc": {
                 "min": 372,
-                "max": 432
+                "max": 396
               },
               "dac": {
-                "min": 32,
-                "max": 72
+                "min": 48,
+                "max": 96
               }
             },
             "frozen_fixed_targets": {
-              "adc": 468,
-              "dac": 108
+              "adc": 432,
+              "dac": 132
             },
-            "evidence_sha256": "afb0298861bfc42fd203ca39fadf8b3ad01353df333d163c1da471befe8b7846"
+            "evidence_sha256": "b5bd15e66ee37d4b142f180354fbc3ae2819a4e2da924f580a115b6eb93ce9ff"
           }
         }
       },
@@ -136,7 +136,7 @@
           ]
         }
       ],
-      "scaling_profile": "qmc16383of8192-pfb16-fft0556",
+      "scaling_profile": "qmc16383of8192-pfb16-fft0556-gainq12",
       "pfb_output_shift": 16,
       "coefficient_fraction_bits": 17,
       "fft_shift": "0x0556",

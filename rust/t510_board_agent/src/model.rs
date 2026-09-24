@@ -513,3 +513,52 @@ impl ClockDiagnosticPrepareRequest {
         Ok(())
     }
 }
+
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GainChannel {
+    pub adc: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_gain: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_gain: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dsa_db: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GainRequest {
+    pub expected_board_id: u16,
+    pub receiver_stream_accepting: bool,
+    pub channels: Vec<GainChannel>,
+}
+
+impl GainRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.channels.is_empty() || self.channels.len() > 8 {
+            return Err("channels must contain 1..8 updates".into());
+        }
+        let mut seen = HashSet::new();
+        for row in &self.channels {
+            if row.adc > 7 || !seen.insert(row.adc) {
+                return Err("ADC must be unique and in 0..7".into());
+            }
+            if row.time_gain.is_none() && row.spec_gain.is_none() && row.dsa_db.is_none() {
+                return Err("empty channel update".into());
+            }
+            for value in [row.time_gain, row.spec_gain].into_iter().flatten() {
+                if !value.is_finite() || !(0.0625..=16.0).contains(&value) {
+                    return Err("gain must be finite and in [1/16, 16]".into());
+                }
+            }
+            if let Some(value) = row.dsa_db {
+                if !value.is_finite() || !(0.0..=27.0).contains(&value) || value.fract() != 0.0 {
+                    return Err("DSA must be integer dB in 0..27".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}

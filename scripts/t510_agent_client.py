@@ -56,7 +56,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://192.168.100.117:8010")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("live", "ready", "info", "capabilities", "bitstreams", "status", "stop"):
+    for name in ("live", "ready", "info", "capabilities", "bitstreams", "status", "stop", "gain"):
         sub.add_parser(name)
     configure = sub.add_parser("configure")
     configure.add_argument("path")
@@ -80,6 +80,8 @@ def main() -> int:
     start.add_argument("--board-id", type=int, required=True)
     reset = sub.add_parser("reset")
     reset.add_argument("--board-id", type=int, required=True)
+    gain_set = sub.add_parser("gain-set", help="Stopped update; 1x is current default, 50-ohm I/Q std target 8..12 ADU")
+    gain_set.add_argument("path", help="JSON request with expected_board_id, receiver_stream_accepting=false and channels")
     dac = sub.add_parser("dac")
     dac.add_argument("path")
     args = parser.parse_args()
@@ -91,6 +93,7 @@ def main() -> int:
         "capabilities": "/api/v2/capabilities",
         "bitstreams": "/api/v2/bitstreams",
         "status": "/api/v2/status",
+        "gain": "/api/v2/gain",
     }
     if args.command in simple_get:
         result = request(args.base_url, "GET", simple_get[args.command], timeout=15.0)
@@ -137,6 +140,8 @@ def main() -> int:
         )
     elif args.command == "stop":
         result = request(args.base_url, "POST", "/api/v2/stop", timeout=15.0)
+    elif args.command == "gain-set":
+        result = request(args.base_url, "POST", "/api/v2/gain", body=load_json(args.path))
     elif args.command == "dac":
         result = request(
             args.base_url,

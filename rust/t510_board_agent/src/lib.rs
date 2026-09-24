@@ -13,7 +13,7 @@ use config::{HelperBitstream, RuntimeConfig};
 use model::{
     CalibrationRequest, ClockDiagnosticPrepareRequest, ClockDiagnosticRestoreRequest,
     ClockReference, ConfigureRequest, DacRequest, DiagnosticMutationRequest,
-    ExpectedBoardRequest, Ocb1Request, OutputLoadRequest, ScheduledSyncPrepareRequest,
+    ExpectedBoardRequest, GainRequest, Ocb1Request, OutputLoadRequest, ScheduledSyncPrepareRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -382,6 +382,12 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
             },
             "operations": {
                 "configure": true,
+                "gain": {"per_adc": true, "independent_time_spec": true,
+                    "digital_range": [0.0625, 16.0], "digital_step": 0.000244140625,
+                    "dsa_db_range": [0, 27], "dsa_db_step": 1,
+                    "requires_stopped_unarmed": true, "configure_resets_defaults": true,
+                    "baseline": "current-default-qmc16383of8192-pfb16-fft0556",
+                    "adu_target_std": 10, "adu_std_acceptance": [8, 12]},
                 "clock_preserving_hot_update": {
                     "supported": true,
                     "hitless": false,
@@ -755,6 +761,23 @@ async fn power_thermal_telemetry(
             "records": rows,
         }),
     ))
+}
+
+async fn gain_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    run_hardware(&state, "gain-status", &state.runtime.default_bitstream().helper,
+                 json!({}), state.runtime.config.operation_timeout_seconds).await
+}
+
+async fn gain_apply(
+    State(state): State<AppState>,
+    payload: Result<Json<GainRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(request) = payload.map_err(|e| json_rejection(&state, e))?;
+    request.validate().map_err(|message| ApiError::new(&state, StatusCode::BAD_REQUEST,
+        "SCHEMA_VALIDATION_FAILED", message, None))?;
+    run_hardware(&state, "gain-apply", &state.runtime.default_bitstream().helper,
+        serde_json::to_value(request).expect("serializable gain request"),
+        state.runtime.config.operation_timeout_seconds).await
 }
 
 async fn output_load_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -1275,6 +1298,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/capabilities", get(capabilities))
         .route("/api/v2/bitstreams", get(bitstreams))
         .route("/api/v2/status", get(status))
+        .route("/api/v2/gain", get(gain_status).post(gain_apply))
         .route("/api/v2/rfdc/calibration", get(calibration_status))
         .route("/api/v2/rfdc/calibration/monitor", get(calibration_monitor))
         .route(
@@ -1839,6 +1863,42 @@ mod tests {
         .unwrap_err();
         assert_eq!(response.status, StatusCode::GATEWAY_TIMEOUT);
         assert_eq!(response.body.code, "PYTHON_TIMEOUT");
+    }
+
+    #[test]
+    fn gain_request_contract() {
+        let good = json!({"expected_board_id":0,"receiver_stream_accepting":false,
+            "channels":[{"adc":0,"time_gain":1.2},{"adc":7,"spec_gain":16,"dsa_db":27}]});
+        let request: GainRequest = serde_json::from_value(good.clone()).unwrap();
+        request.validate().unwrap();
+        for channels in [json!([]), json!([{"adc":0}]), json!([{"adc":8,"time_gain":1}]),
+            json!([{"adc":0,"time_gain":0}]), json!([{"adc":0,"dsa_db":0.5}]),
+            json!([{"adc":0,"time_gain":1},{"adc":0,"spec_gain":1}])] {
+            let mut body=good.clone();body["channels"]=channels;
+            let invalid:GainRequest=serde_json::from_value(body).unwrap();
+            assert!(invalid.validate().is_err());
+        }
+        let mut bad=good;bad["channels"][0]["extra"]=json!(1);
+        assert!(serde_json::from_value::<GainRequest>(bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn gain_routes_dispatch_and_reject_invalid_requests() {
+        let (_temp, state)=fixture("#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"result\":{\"command\":\"%s\"}}' \"$1\"\n", 2);
+        for (method,body,command) in [("GET",None,"gain-status"),
+            ("POST",Some(json!({"expected_board_id":0,"receiver_stream_accepting":false,
+                "channels":[{"adc":0,"time_gain":1.2}]})),"gain-apply")] {
+            let response=app(state.clone()).oneshot(axum::http::Request::builder()
+                .method(method).uri("/api/v2/gain").header("content-type","application/json")
+                .body(Body::from(body.map(|b|b.to_string()).unwrap_or_default())).unwrap()).await.unwrap();
+            assert_eq!(response.status(),StatusCode::OK);
+            let bytes=response.into_body().collect().await.unwrap().to_bytes();
+            assert!(String::from_utf8_lossy(&bytes).contains(command));
+        }
+        let response=app(state).oneshot(axum::http::Request::builder().method("POST")
+            .uri("/api/v2/gain").header("content-type","application/json")
+            .body(Body::from(r#"{"expected_board_id":0,"receiver_stream_accepting":false,"channels":[]}"#)).unwrap()).await.unwrap();
+        assert_eq!(response.status(),StatusCode::BAD_REQUEST);
     }
 
     #[test]

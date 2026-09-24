@@ -226,6 +226,14 @@ class ObservationSpectrumStabilizer:
 
 @dataclass(frozen=True)
 class RegisterMap:
+    GAIN_STATUS: int = 0xE400
+    GAIN_COMMAND: int = 0xE404
+    GAIN_TIME_SHADOW: int = 0xE420
+    GAIN_SPEC_SHADOW: int = 0xE440
+    GAIN_TIME_ACTIVE: int = 0xE460
+    GAIN_SPEC_ACTIVE: int = 0xE480
+    GAIN_TIME_CLIPS: int = 0xE4A0
+    GAIN_SPEC_CLIPS: int = 0xE4C0
     CORE_VERSION: int = 0x0000
     BOARD_ID: int = 0x0004
     MODE: int = 0x0008
@@ -3000,6 +3008,66 @@ class T510FEngine:
                 self.start()
         return config
 
+    def _wait_gain(self, mask: int, timeout_s: float = 1.0) -> None:
+        deadline = time.monotonic() + timeout_s
+        while int(self.ctrl.read(self.regs.GAIN_STATUS)) & mask:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("GAIN_COMMIT_TIMEOUT")
+            time.sleep(0.001)
+
+    def read_gain_settings(self) -> dict[str, Any]:
+        if int(self.ctrl.read(self.regs.CORE_VERSION)) != CURRENT_CORE_VERSION:
+            raise RuntimeError("GAIN_UNSUPPORTED_CORE")
+        status = int(self.ctrl.read(self.regs.GAIN_STATUS))
+        channels = []
+        for adc in range(8):
+            channels.append(dict(adc=adc,
+                time_code=int(self.ctrl.read(self.regs.GAIN_TIME_ACTIVE + 4*adc)),
+                spec_code=int(self.ctrl.read(self.regs.GAIN_SPEC_ACTIVE + 4*adc)),
+                dsa=dict(self.rfdc.adc_tiles[adc//2].blocks[adc%2].DSA)))
+        return dict(valid=(status & 3) == 0, channels=channels)
+
+    def read_gain_counters(self) -> dict[str, Any]:
+        self._wait_gain(4)
+        self.ctrl.write(self.regs.GAIN_COMMAND, 2)
+        self._wait_gain(4)
+        return dict(time=[int(self.ctrl.read(self.regs.GAIN_TIME_CLIPS+4*a)) for a in range(8)],
+                    spec=[int(self.ctrl.read(self.regs.GAIN_SPEC_CLIPS+4*a)) for a in range(8)])
+
+    def apply_gain_settings(self, channels: list[dict]) -> dict[str, Any]:
+        from .t510_gain import validate_channels, gain_code
+        validate_channels(channels)
+        status = self.read_status()
+        if status['streaming'] or status.get('armed') or int(self.ctrl.read(self.regs.CONTROL)) & 1 or self.read_scheduled_sync_status().get('armed'):
+            raise RuntimeError("GAIN_REQUIRES_STOPPED_UNARMED")
+        before = self.read_gain_settings()
+        expected = [dict(row, dsa=dict(row['dsa'])) for row in before['channels']]
+        for update in channels:
+            row = expected[update['adc']]
+            for field in ('time', 'spec'):
+                if field+'_gain' in update:
+                    row[field+'_code'] = gain_code(update[field+'_gain'])
+            if 'dsa_db' in update:
+                row['dsa'].update(Attenuation=float(update['dsa_db']), DisableRTS=1)
+        # Every shadow word is written, including preserved channels, before commit.
+        for row in expected:
+            adc = row['adc']
+            self.ctrl.write(self.regs.GAIN_TIME_SHADOW+4*adc, row['time_code'])
+            self.ctrl.write(self.regs.GAIN_SPEC_SHADOW+4*adc, row['spec_code'])
+        for update in channels:
+            if 'dsa_db' in update:
+                adc = update['adc']
+                self.rfdc.adc_tiles[adc//2].blocks[adc%2].DSA = expected[adc]['dsa']
+        self.ctrl.write(self.regs.GAIN_COMMAND, 1)
+        self._wait_gain(3)
+        actual = self.read_gain_settings()
+        if actual != dict(valid=True, channels=expected):
+            raise RuntimeError(f"GAIN_READBACK_MISMATCH: {actual}")
+        return actual
+
+    def configure_gain_defaults(self) -> dict[str, Any]:
+        return self.apply_gain_settings([dict(adc=a,time_gain=1,spec_gain=1,dsa_db=0) for a in range(8)])
+
     def read_digital_scaling(self, *, require: bool = False) -> dict[str, Any]:
         rows = []
         for tile in range(4):
@@ -3007,7 +3075,8 @@ class T510FEngine:
                 rows.append(dict(tile=tile, block=block,
                                  qmc=dict(self.rfdc.adc_tiles[tile].blocks[block].QMCSettings)))
         result = scaling_identity(int(self.ctrl.read(self.regs.CORE_VERSION)),
-                                  int(self.ctrl.read(self.regs.PFB_FFT_SHIFT)), rows)
+                                  int(self.ctrl.read(self.regs.PFB_FFT_SHIFT)), rows,
+                                  self.read_gain_settings() if int(self.ctrl.read(self.regs.CORE_VERSION)) == CURRENT_CORE_VERSION else None)
         if require and not result["ok"]:
             raise RuntimeError(f"DIGITAL_SCALING_MISMATCH: {result['errors']}")
         return result
@@ -3015,7 +3084,7 @@ class T510FEngine:
     def configure_digital_scaling(self) -> dict[str, Any]:
         """Reapply the version-bound QMC profile after stopped RFDC/MTS setup."""
         if int(self.ctrl.read(self.regs.CORE_VERSION)) != CURRENT_CORE_VERSION:
-            raise RuntimeError("current QMC profile requires core 0x00010036")
+            raise RuntimeError("current QMC profile requires core 0x00010037")
         if self.read_status()["streaming"]:
             raise RuntimeError("QMC configuration requires stopped streaming")
         import xrfdc
@@ -3025,6 +3094,7 @@ class T510FEngine:
                     self.rfdc.adc_tiles[tile].blocks[block].QMCSettings = qmc_settings()
                 for block in range(2):
                     self.rfdc.adc_tiles[tile].blocks[block].UpdateEvent(xrfdc.EVENT_QMC)
+            self.configure_gain_defaults()
             return self.read_digital_scaling(require=True)
         except Exception:
             self.stop()

@@ -14,6 +14,10 @@ module tb_pfb_channelizer;
     logic rst_n = 1'b0;
     logic enable = 1'b0;
     logic clear = 1'b0;
+    logic [135:0] cfg_gain = {8{17'd4096}};
+    wire [255:0] gain_clips;
+    integer gain_case=0, dump_input=0, dump_output=0;
+    string dump_prefix;
     logic [15:0] cfg_taps = 16'd8;
     logic [15:0] cfg_fft_shift = 16'h0556;
     logic [31:0] cfg_chan0 = 32'd0;
@@ -71,6 +75,8 @@ module tb_pfb_channelizer;
     logic        first_active_bank = 1'b0;
     integer      xfft_frame_gap_count = 0;
     integer signed production_coeff [0:32767];
+    integer model_ready_delay = 0;
+    integer overwrite_stall_cycles = 0;
     integer rejection_tap;
     integer rejection_phase;
 
@@ -89,6 +95,7 @@ module tb_pfb_channelizer;
             for (lane = 0; lane < 8; lane = lane + 1) begin
                 i_value = phase + lane + frame_idx * 128;
                 q_value = phase + lane + 16 + frame_idx * 128;
+                if (gain_case != 0) begin i_value=i_value/256; q_value=q_value/256; end
                 value[lane*32 +: 16] = i_value;
                 value[lane*32 + 16 +: 16] = q_value;
             end
@@ -134,8 +141,9 @@ module tb_pfb_channelizer;
                     sample_value = $signed(frame_cell[comp*16 +: 16]);
                     acc = acc + sample_value * production_coeff[tap*4096 + phase];
                 end
+                acc = acc * $unsigned(cfg_gain[(comp/2)*17+:17]);
                 magnitude = (acc < 0) ? -acc : acc;
-                rounded = (magnitude + 32768) >>> 16;
+                rounded = (magnitude + 134217728) >>> 28;
                 if (acc < 0) begin
                     output_value = (rounded >= 32768) ? -16'sd32768 : -rounded;
                 end else begin
@@ -245,6 +253,7 @@ module tb_pfb_channelizer;
         .clear(clear),
         .cfg_taps(cfg_taps),
         .cfg_fft_shift(cfg_fft_shift),
+        .cfg_gain(cfg_gain), .gain_clip_counts(gain_clips),
         .cfg_chan0(cfg_chan0),
         .cfg_chan_count(cfg_chan_count),
         .cfg_time_count(cfg_time_count),
@@ -327,6 +336,8 @@ module tb_pfb_channelizer;
         if (!rst_n) begin
             out_count <= 0;
         end else if (m_axis_tvalid && m_axis_tready) begin
+            if (dump_output) for (integer c=0;c<4;c=c+1)
+                $fdisplay(dump_output,"%064h",m_axis_tdata[c*256+:256]);
             out_packet_idx = out_count / BEATS_PER_SPEC_PACKET;
             out_packet_beat = out_count % BEATS_PER_SPEC_PACKET;
             if (test_case == 1) begin
@@ -403,6 +414,8 @@ module tb_pfb_channelizer;
                 "current PFB XFFT input index remains ordered across backpressure"
             )
             if (!zero_input_mode && !saturation_input_mode) begin
+                if (dut.u_feng_channelizer_4096.xfft_data !== golden_pfb_cell(pfb_input_cell_count % 4096, pfb_input_cell_count / 4096))
+                    $display("PFB mismatch cell=%0d fill=%0d read=%0d",pfb_input_cell_count,dut.u_feng_channelizer_4096.fill_bin_idx,dut.u_feng_channelizer_4096.frame_read_count);
                 `TB_CHECK_EQ(
                     dut.u_feng_channelizer_4096.xfft_data,
                     golden_pfb_cell(
@@ -412,6 +425,7 @@ module tb_pfb_channelizer;
                     "fixed 8-tap PFB output is bit-exact across frame history and backpressure"
                 )
             end
+            if (dump_input) $fdisplay(dump_input,"%064h",dut.u_feng_channelizer_4096.xfft_data);
             pfb_input_cell_count <= pfb_input_cell_count + 1;
         end
         if (rst_n && enable) begin
@@ -529,7 +543,32 @@ module tb_pfb_channelizer;
         end
     endtask
 
+`ifdef T510_SIM_FFT_MODEL
     initial begin
+        if ($value$plusargs("MODEL_READY_DELAY=%d", model_ready_delay) && model_ready_delay > 0) begin
+            wait (enable);
+            @(negedge clk);
+            force dut.u_feng_channelizer_4096.u_fengine_xfft_4096.input_ready_enable = 1'b0;
+            wait (dut.u_feng_channelizer_4096.start_feed);
+            repeat (model_ready_delay) @(negedge clk);
+            release dut.u_feng_channelizer_4096.u_fengine_xfft_4096.input_ready_enable;
+        end
+    end
+`endif
+    always @(posedge clk) if (rst_n && enable &&
+        dut.u_feng_channelizer_4096.fill_word_valid &&
+        !dut.u_feng_channelizer_4096.fill_cell_allowed)
+        overwrite_stall_cycles <= overwrite_stall_cycles + 1;
+
+    initial begin
+        if ($value$plusargs("GAIN_CASE=%d",gain_case)) begin
+            if (gain_case==2) cfg_gain={17'd65536,17'd32768,17'd16384,17'd8192,17'd4915,17'd4096,17'd2048,17'd256};
+        end
+        if ($value$plusargs("DUMP=%s",dump_prefix)) begin
+            dump_input=$fopen({dump_prefix,"-input.txt"},"w");
+            dump_output=$fopen({dump_prefix,"-output.txt"},"w");
+            if (!dump_input || !dump_output) $fatal(1,"cannot open gain fixtures");
+        end
         generate_production_pfb_coefficients();
         `TB_CHECK_EQ($signed(dut.u_feng_channelizer_4096.round_sat_q16_39(39'sd32767)), 16'sd0, "PFB positive sub-half-LSB rounds to zero")
         `TB_CHECK_EQ($signed(dut.u_feng_channelizer_4096.round_sat_q16_39(-39'sd32767)), 16'sd0, "PFB negative sub-half-LSB rounds to zero")
@@ -537,6 +576,7 @@ module tb_pfb_channelizer;
         `TB_CHECK_EQ($signed(dut.u_feng_channelizer_4096.round_sat_q16_39(-39'sd32768)), -16'sd1, "PFB negative half-LSB rounds away from zero")
         reset_dut();
 
+        if (gain_case == 0) begin
         @(negedge clk);
         coeff_requested_taps = 4'd4;
         coeff_load_start = 1'b1;
@@ -581,14 +621,17 @@ module tb_pfb_channelizer;
         `TB_CHECK(!coeff_status[0], "poisoned coefficient sequence cannot commit")
         `TB_CHECK_EQ(coeff_error_count, 32'd2, "poisoned commit increments command errors")
 
+        end
         reset_dut();
         load_production_pfb_coefficients();
+        if (gain_case == 0) begin
         first_active_bank = dut.u_feng_channelizer_4096.active_bank;
         load_production_pfb_coefficients();
         `TB_CHECK(
             dut.u_feng_channelizer_4096.active_bank != first_active_bank,
             "fixed 8-tap active/shadow commit atomically switches banks while idle"
         )
+        end
         // The XFFT aresetn stays low for 15 clocks after reset/epoch clear.
         // current deliberately waits for SPEC enable before configuring its
         // realtime lanes, matching the scheduled first-sample release path.
@@ -655,6 +698,16 @@ module tb_pfb_channelizer;
         `TB_CHECK_EQ(dut.u_feng_channelizer_4096.capture_backpressure_count, 32'd0, "current PFB sustained-ready capture backpressure count")
         `TB_CHECK(peak_chan < 32'd4096, "PFB peak channel stays inside full F-engine band")
         `TB_CHECK_EQ(peak_power, 32'd0, "production FFT-only removes high-speed peak scan")
+        if (gain_case != 0) begin
+            if (model_ready_delay > 0)
+                `TB_CHECK(overwrite_stall_cycles > 0,"delayed FFT ready exercises unread-history write protection")
+            `TB_CHECK_EQ(gain_clips,256'd0,"gain directed input does not clip")
+            `TB_CHECK_EQ(dut.u_feng_channelizer_4096.xfft_fft_overflow_count,32'd0,"gain directed XFFT does not overflow")
+            if (dump_input) $fclose(dump_input);
+            if (dump_output) $fclose(dump_output);
+            `TB_PASS("tb_pfb_channelizer")
+        end
+
 
         @(negedge clk);
         clear = 1'b1;

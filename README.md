@@ -1,10 +1,11 @@
 # T510 F-engine
 
-本仓库维护 T510 的唯一 current 产品。当前正式固件为 `CORE_VERSION=0x00010036`，
-bitstream SHA-256 为
-`e00c586a1d862d7c7af113361832a30093334493e49f943e3dd22bf44f950665`。它使用
-3.84 GS/s RFDC、12×抽取/插值、160/320 MS/s 复基带、4096 通道 8-tap PFB，并在
-RFDC QMC 与 PFB 舍入前应用已记录的数字尺度。
+本仓库维护 T510 的唯一 current 产品。当前正式版本为 `CORE_VERSION=0x00010037`，
+支持逐 ADC 独立 TIME/SPEC 数字增益与 DSA API；bitstream 已构建上板，板载 TCXO 与
+外部 10 MHz＋PPS 的标准资格均通过。八路 50 Ω 增益—ADU 实测见
+[Stage 37 报告](reports/stages/37_01_adu_measurement.md)。
+它使用 3.84 GS/s RFDC、12×抽取/插值、160/320 MS/s 复基带和 4096 通道 8-tap PFB。
+增益的 1 倍基准、50 Ω 下 8～12 ADU 标准差目标和调用示例见[增益说明](docs/GAIN_CONTROL.md)。
 
 current 身份的唯一机器可读来源是
 [`config/t510/current_release.json`](config/t510/current_release.json)。catalog 只有

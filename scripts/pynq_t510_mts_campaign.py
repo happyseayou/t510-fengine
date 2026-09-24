@@ -548,6 +548,7 @@ def main() -> int:
             "ok": False,
             "counted_as_campaign_cycle": False,
             "error": error,
+            "details": getattr(exc, "details", None),
         }
         result["errors"].append({"initial_conditioning": error})
         result["classification"] = f"T510_MTS_{args.phase.upper()}_FAIL"

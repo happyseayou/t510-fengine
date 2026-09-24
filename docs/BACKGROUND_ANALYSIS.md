@@ -25,7 +25,7 @@ context必需字段：
 
 - initialization_epoch：由采集控制者管理的初始化会话标识；reset/重载后必须更换，不能从相同core版本推断相同初始化。
 - wiring_id：确认的接线身份，参考负载与天线不可混用。
-- configuration_sha256：配置规范JSON的SHA，须覆盖实际时钟/MTS、采样率/频段、DSA/QMC/PFB/FFT尺度及相关校准状态。
+- configuration_sha256：配置规范JSON的SHA，须覆盖实际时钟/MTS、采样率/频段、DSA/QMC/PFB/FFT尺度、逐路TIME/SPEC增益及相关校准状态。
 - core_version、bitstream_sha256：实际固件身份。
 - pair_order、frequency_bins：精确数组顺序。
 - source_id、source_manifest_sha256：已经验签的采集来源。

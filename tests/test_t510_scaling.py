@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from python.t510_fengine import RegisterMap, T510FEngine
-from python.t510_scaling import (CURRENT_CORE_VERSION, CURRENT_QMC_GAIN, qmc_settings,
+from python.t510_scaling import (CURRENT_CORE_VERSION, FIXED_CORE_VERSION, CURRENT_QMC_GAIN, qmc_settings,
                                  scaling_identity, manifest_metadata, historical_unit_divisor)
 
 
@@ -13,7 +13,7 @@ def rows():
 
 class ScalingTests(unittest.TestCase):
     def test_actual_units_and_schedule(self):
-        result = scaling_identity(CURRENT_CORE_VERSION, 0x556, rows())
+        result = scaling_identity(FIXED_CORE_VERSION, 0x556, rows())
         self.assertTrue(result['ok'])
         self.assertEqual(result['time_voltage_gain_by_adc'], [CURRENT_QMC_GAIN]*8)
         self.assertEqual(result['spec_voltage_gain_by_adc'], [2*CURRENT_QMC_GAIN]*8)
@@ -26,12 +26,12 @@ class ScalingTests(unittest.TestCase):
                            ('EventSource', 3)]:
             actual = rows()
             actual[7]['qmc'][key] = value
-            self.assertFalse(scaling_identity(CURRENT_CORE_VERSION, 0x556, actual)['ok'])
-        self.assertFalse(scaling_identity(CURRENT_CORE_VERSION, 0x556, rows()[:-1])['ok'])
-        self.assertFalse(scaling_identity(CURRENT_CORE_VERSION, 0x555, rows())['ok'])
+            self.assertFalse(scaling_identity(FIXED_CORE_VERSION, 0x556, actual)['ok'])
+        self.assertFalse(scaling_identity(FIXED_CORE_VERSION, 0x556, rows()[:-1])['ok'])
+        self.assertFalse(scaling_identity(FIXED_CORE_VERSION, 0x555, rows())['ok'])
 
     def test_manifest_and_scientific_gain_powers(self):
-        result = scaling_identity(CURRENT_CORE_VERSION, 0x556, rows())
+        result = scaling_identity(FIXED_CORE_VERSION, 0x556, rows())
         self.assertEqual(manifest_metadata(result)['fft_shift'], '0x0556')
         gain = 2*CURRENT_QMC_GAIN
         for product, factor in [('power', gain**2), ('allan_power_variance', gain**4),
@@ -56,7 +56,12 @@ class ScalingTests(unittest.TestCase):
         core = object.__new__(T510FEngine)
         core.regs = RegisterMap()
         core.ctrl = Mock()
-        core.ctrl.read.side_effect = lambda address: CURRENT_CORE_VERSION if address == core.regs.CORE_VERSION else 0x556
+        values = {core.regs.CORE_VERSION: CURRENT_CORE_VERSION, core.regs.PFB_FFT_SHIFT: 0x556}
+        core.ctrl.read.side_effect = lambda address: values.get(address, 0)
+        core.read_scheduled_sync_status = Mock(return_value={'armed':False})
+        core.configure_gain_defaults = Mock()
+        core.read_gain_settings = Mock(return_value={'valid':True, 'channels':[
+            dict(adc=a,time_code=4096,spec_code=4096,dsa={'Attenuation':0.0,'DisableRTS':1}) for a in range(8)]})
         core.rfdc = SimpleNamespace(adc_tiles=[SimpleNamespace(blocks=[
             SimpleNamespace(QMCSettings={}, UpdateEvent=Mock()) for _ in range(2)]) for _ in range(4)])
         core.read_status = Mock(return_value={'streaming': False})

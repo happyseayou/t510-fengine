@@ -1,14 +1,15 @@
 # T510 阶段报告
 
-这里仅索引仍在活动维护范围内的 Stage 35 有效报告和 Stage 36 报告。
+这里索引仍在活动维护范围内的 Stage 35 有效报告、Stage 36 报告和 Stage 37 实施证据。
 Stage 00–33 已移入 [`archive/00-33/`](archive/00-33/)，Stage 34 已移入
 [`archive/34/`](archive/34/)，Stage 35 的 09–11 与原总研究计划已移入
 [`archive/35/`](archive/35/)。`reports/arch/` 是硬件架构资料，不属于 Stage 报告归档。
 
-当前正式产品为 `CORE_VERSION=0x00010036`，bitstream SHA-256 为
-`e00c586a1d862d7c7af113361832a30093334493e49f943e3dd22bf44f950665`。Stage 36 R10 的
-板载 TCXO MTS 40/40、固定目标 40/40、五个全速模式和短幅值门禁均为 PASS；900 秒科学
-采集、独立复算与 `8036` 技术验收均已完成。外部 10 MHz＋PPS 标准资格也已通过。
+当前正式产品为 `CORE_VERSION=0x00010037`，bitstream SHA-256 为
+`df290a2bc1cb1ec2bbd486c2f5364e31c11b907b48e46e9926f6abdffc464e12`。板载 TCXO 与外部
+10 MHz 各自 MTS 40+40、五个全速模式以及外部 scheduled PPS 均 PASS；Stage 37 八路独立
+50 Ω 的 TIME/SPEC 倍率扫描与逐路目标复测已完成。DSA 受控单音响应仍待实验。Stage 36 的
+900 秒科学采集和分析报告保留为历史基线。
 
 ## Stage 35
 
@@ -44,3 +45,11 @@ Stage 00–33 已移入 [`archive/00-33/`](archive/00-33/)，Stage 34 已移入
 - [Stage 35 的 09–11 与研究计划](archive/35/)
 
 强制长任务和 Vivado 规则见 [AGENTS.md](../../AGENTS.md)。
+
+## Stage 37
+
+- [37-05 验收与交接](37_05_acceptance.md)
+- [37-00 实施与资格执行索引](37_00_execution_index.md)
+- [37-01 八路 50 Ω 倍率—ADU 实测](37_01_adu_measurement.md)
+- [37-02 DSA 各档 50 Ω 噪声基准](37_02_dsa_noise_baseline.md)
+- [37-04 八路 DSA 受控单音](37_04_dsa_tone_per_adc.md)
