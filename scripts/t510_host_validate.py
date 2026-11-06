@@ -139,7 +139,7 @@ def main() -> int:
     spec_flows = 16 if needs_spec else 0
     flow_count = time_flows + spec_flows
     # Require at least 95% of the frozen nominal packet rate.  The measured
-    # application data rate includes the 128-byte T510 header plus 8192-byte
+    # application data rate includes each actual T510 header plus the 8192-byte
     # payload; Ethernet framing overhead is checked independently by NIC stats.
     pps_min = 593_750.0 if args.sample_rate_msps == 160 else 1_187_500.0
     payload_min = (
@@ -167,7 +167,7 @@ def main() -> int:
     rates = {
         "time_pps": time_packets / elapsed,
         "spec_pps": spec_packets / elapsed,
-        "combined_t510_udp_payload_mbps": (time_packets + spec_packets) * 8320.0 * 8.0 / elapsed / 1_000_000.0,
+        "combined_t510_udp_payload_mbps": (_delta(stats_after, stats_before, "time_bytes") + _delta(stats_after, stats_before, "spec_bytes")) * 8.0 / elapsed / 1_000_000.0,
     }
     errors: list[str] = []
     if int(stats_after.get("active_time_flow_count", -1)) != time_flows:

@@ -29,6 +29,7 @@ done
 test -d "${SOURCE}"
 test -x "${SOURCE}/bin/t510-board-agent"
 test -f "${SOURCE}/python/t510_hw.py"
+test -f "${SOURCE}/python/t510_correction.py"
 test -f "${SOURCE}/python/t510_ref_watchdog.py"
 test -f "${SOURCE}/python/t510_ams.py"
 test -f "${CATALOG}"

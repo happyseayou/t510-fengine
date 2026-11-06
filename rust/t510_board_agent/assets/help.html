@@ -163,4 +163,12 @@ DSA 改变后重新测量噪声，不按衰减倍数直接推算接收链底噪�
 <pre>{"expected_board_id":0,"receiver_stream_accepting":false,"channels":[{"adc":0,"time_gain":1.2,"spec_gain":1.2,"dsa_db":0}]}</pre>
 <p>流程：停止接收机与板卡 → POST gain → GET gain 确认 valid → 准备接收机 → POST start。
 每次采集记录实际 digital_scaling、DSA 及采集前后饱和计数。</p></section>
+<section><h2>固定延迟与相位补偿</h2>
+<p><code>GET /api/v2/correction</code> 回读硬件实际状态；<code>POST /api/v2/correction</code> 运行中原子应用。
+八路独立，总延迟为有效样本 Q16.16，范围 ±4095 样本。正延迟读取更早样本；正相位增加目标输入相位，参考频率为 RF 中心。
+<code>PENDING</code> 表示已提交，<code>output_applied=true</code> 表示有效 FFT 输出已确认；接收面板还显示实际收到的模型身份。
+编号与 tag 使用十进制字符串。部分更新保留其余输入，下一次提交必须等待本次输出确认。</p>
+<pre>{"expected_board_id":1,"expected_correction_id":"0","model_tag":"1","channels":[{"adc":1,"delay_ns":0,"phase_deg":90}]}</pre>
+<p>完整 CONFIGURE 恢复零补偿，普通 STOP/START 保留补偿。调参不改变 RFDC、LMK、MTS 和 DAC 相位。
+本接口只接受固定参数及下一有效边界应用，不接受变化率或预约生效。状态或事务记录无法对账时需重新 CONFIGURE。</p></section>
 </body></html>

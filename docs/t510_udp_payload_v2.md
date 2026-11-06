@@ -1,4 +1,4 @@
-# T510 TIME/SPEC UDP Payload v2
+# T510 TIME/SPEC UDP Payload（TIME v2/v3、SPEC v4）
 
 本文是当前 T510 F-engine 的 TIME 与 SPEC UDP 线格式合同。RTL 发送端、Python
 诊断代码、Rust 接收机和下游程序都应按本文解释 UDP payload；`sample0` 始终属于
@@ -6,23 +6,23 @@ RFDC 的 `320 MS/s` 复基带时基，不能按 `3.84 GS/s` 模拟采样时钟�
 
 ## 帧与报文长度
 
-TIME 和 SPEC 使用相同的定长外层结构：
+TIME 保持 128-byte 头；current SPEC v4 使用 160-byte 头。历史 SPEC v2/v3 的 128-byte 头仍可读取：
 
 | 层次 | 字节数 | 内容 |
 | --- | ---: | --- |
 | Ethernet II header | 14 | 无 VLAN tag |
 | IPv4 header | 20 | IHL=5，protocol=UDP |
 | UDP header | 8 | checksum 当前为0 |
-| T510 header | 128 | 16个64-bit word |
+| T510 header | TIME 128 / SPEC v4 160 | 16 / 20 个64-bit word |
 | TIME 或 SPEC payload | 8192 | IQ16 数据 |
 
-因此两类产品均满足：
+TIME 与历史 SPEC v2/v3 满足：
 
 - UDP payload（T510 header + 产品 payload）：`8320 B`
 - UDP datagram（含 UDP header）：`8328 B`
 - Ethernet frame（不含 FCS）：`8362 B`
 
-接收机必须启用足以容纳该帧的 jumbo MTU。TIME 默认使用 UDP 端口
+current SPEC v4：UDP payload 为 `8352 B`，UDP datagram 为 `8360 B`，Ethernet frame 不含 FCS 为 `8394 B`。接收机必须启用足以容纳该帧的 jumbo MTU。TIME 默认使用 UDP 端口
 `4300..4307`，SPEC 默认使用 `4308..4323`；端口属于部署路由配置，不改变下面的
 payload 布局。
 
@@ -52,7 +52,7 @@ payload 布局。
 | 15 | `sync_status[63:0]` | `{mts_result_id, scheduled_sync_status}` | 同 TIME |
 
 基础头版本为2；当 `sync_generation != 0` 时，RTL 把 `version` 置为3，并启用
-word 12..15 的调度同步扩展。当前接收机接受版本2和3。早期解析器曾把 word 15 的
+word 12..15 的调度同步扩展。当前接收机接受历史版本2和3，以及下面的 SPEC v4。早期解析器曾把 word 15 的
 低32 bit称为 `header_crc`；当前线上没有独立 header CRC，该位置属于
 `sync_status`，不能再单独做 CRC 校验。
 
@@ -216,7 +216,7 @@ currentd的正式任务使用100 ms或1 s的`sample0`分桶，一次累计八路
 
 ## 当前数值身份
 
-`CORE_VERSION=0x00010037` 保持本文 IQ16、UDP header 和 payload 布局。`fft_shift`
+历史 `CORE_VERSION=0x00010037` 使用 v2/v3 头。current `0x00010038` 保持 IQ16 payload 和默认数字尺度，SPEC 头增加到 v4 的 160 byte。`fft_shift`
 仍是实际 XFFT 缩放调度 `0x0556`，不能用它编码 PFB 增益。新 core 的 8-tap 系数仍为
 Q1.17，FIR 累加器在 IQ16 对称舍入前右移 16 位；相对 v34，此处电压尺度增加 2 倍。
 RFDC 八路 QMC 使用增益 `16383/8192`、禁用相位校正、零偏置，并通过 TILE 事件更新。
@@ -231,3 +231,28 @@ receiver 现有字符串 metadata 字段的序列化，不改变线上数据包�
 电压除以对应增益，功率除以增益平方，ADC 对复可见度除以两路增益乘积；功率的 Allan
 方差除以增益四次方。已除以均值平方的归一化 Allan 方差不再次缩放。保留原始 count
 与统一尺度两套结果，尺度变化本身不构成科学性能改善。
+
+## SPEC v4 固定补偿扩展
+
+公共 word 0..15 的字段位置保留；SPEC 的 word 0 固定 `version=4, header_bytes=160`。
+调度同步字段仍在 word 12..15；TIME 的版本选择与布局保持不变。
+
+| Word | 内容 |
+| ---: | --- |
+| 16 | `correction_id`，uint64，板内单调递增 |
+| 17 | `model_tag`，uint64，全局模型标签 |
+| 18 | `effective_sample0`，uint64，首次完整使用该模型的 PFB 逻辑参考时间 |
+| 19 | 高32位 `configuration_crc32`，低32位 `correction_flags` |
+
+所有扩展按 little-endian 发送。CRC 为 `zlib.crc32(LE32(Fs_Hz) + 8 × (LE_i32(delay_Q16.16), LE_u32(phase_turns_Q0.32)))`。
+复位模型0使用硬件精确 unity，其配置 CRC 字段为0；后续模型采用上述计算。
+flags：`1=VALID`、`2=TRANSITION`、`4=HISTORY_SHORT`、`8=SATURATED`、`16=FAULT`。
+只有 flags 恰好为1才进入有效统计。历史 v2/v3 映射为模型0、tag0、CRC0、有效。
+16块必须共享板号、模型编号、tag、CRC、effective_sample0、sample0；不得跨模型拼谱。
+不同块的饱和标志可不同，接收机排除对应无效数据；正式测量遇到无效帧或身份变化则报告失败。
+
+SPEC 数据偏移始终由实际 `header_bytes` 计算，v4 为160，v2/v3 为128：
+`byte_offset = header_bytes + (local_bin * 8 + adc) * 4`。
+PFB 跨模型窗口仍发送，包号与时间连续；公共4100有效样本等待只增加处理延迟，
+`sample0` 仍表示补偿后共同逻辑参考时间，单位为320 MS/s原始 tick。
+数值符号和手动实验见[固定补偿说明](CORRECTION.md)。

@@ -216,6 +216,31 @@ module t510_fengine_xfft_4096_8lane_streaming (
         end
     end
 
+`ifdef T510_SIM_FAST_IP_CLOCK
+    // Testbench-only: omit redundant vendor-model clocks while its reset is
+    // held low during coefficient writes. Hardware always uses the real aclk.
+    // The bench changes this only at a falling edge and supplies >=16 reset
+    // clocks both before pausing and after resuming.
+    logic sim_clock_enable = 1'b1;
+    wire lane_aclk = aclk && sim_clock_enable;
+    integer sim_reset_edges=0;
+    always @(posedge lane_aclk)
+        if (!aresetn) sim_reset_edges=sim_reset_edges+1;
+        else sim_reset_edges=0;
+    always @(negedge sim_clock_enable)
+        if (aclk !== 1'b0 || aresetn !== 1'b0 || sim_reset_edges < 16)
+            $fatal(1,"XFFT simulation pause requires a falling edge and 16 reset clocks");
+    always @(posedge sim_clock_enable) begin
+        if (aclk !== 1'b0) $fatal(1,"XFFT simulation resume must occur at a falling edge");
+        sim_reset_edges=0;
+    end
+    always @(posedge aresetn)
+        if (!sim_clock_enable || sim_reset_edges < 16)
+            $fatal(1,"XFFT reset release requires a running clock and 16 reset edges");
+    always @(negedge aclk)
+        if (!sim_clock_enable && aresetn !== 1'b0)
+            $fatal(1,"real XFFT simulation clock may pause only in reset");
+`endif
     genvar lane;
     generate
         for (lane = 0; lane < 8; lane = lane + 1) begin : gen_lane_xfft
@@ -229,7 +254,11 @@ module t510_fengine_xfft_4096_8lane_streaming (
             wire [23:0] lane_tuser;
 
             t510_fengine_xfft_4096_lane u_lane_xfft (
+`ifdef T510_SIM_FAST_IP_CLOCK
+                .aclk(lane_aclk),
+`else
                 .aclk(aclk),
+`endif
                 .aresetn(aresetn),
                 .s_axis_config_tdata(lane_config_tdata),
                 .s_axis_config_tvalid(lane_cfg_tvalid[lane]),
@@ -406,6 +435,16 @@ module feng_channelizer_4096_streaming #(
     output logic [31:0]         coeff_active_id,
     output logic [31:0]         coeff_active_checksum,
     output logic [31:0]         coeff_error_count,
+    input wire [255:0] s_axis_extra,
+    output wire [255:0] m_axis_extra,
+    input wire correction_cfg_clk, correction_coeff_write, correction_coeff_bank,
+    input wire [15:0] correction_coeff_index,
+    input wire [17:0] correction_coeff_data,
+    input wire correction_request,
+    input wire [63:0] correction_id,
+    output wire correction_ack,
+    output wire [63:0] correction_effective_sample0,
+    output wire [255:0] correction_clip_counts,
     input  wire [DATA_W-1:0]    s_axis_tdata,
     input  wire [63:0]          s_axis_sample0,
     input  wire                 s_axis_tvalid,
@@ -470,6 +509,13 @@ module feng_channelizer_4096_streaming #(
     end
 
     logic [DATA_W-1:0] fill_word;
+    logic [255:0] fill_frame_extra, prefetch_extra;
+    logic [255:0] frame_extra_buf [0:PFB_TAPS-1];
+    logic [255:0] feed_extra;
+    logic [255:0] output_extra;
+    logic [255:0] frame_extra_fifo [0:FRAME_FIFO_DEPTH-1];
+    logic [255:0] next_feed_extra;
+    logic [31:0] next_feed_flags;
     logic [63:0]       fill_frame_sample0;
     logic [PACK_IDX_W-1:0] fill_subidx;
     logic              fill_word_valid;
@@ -478,12 +524,22 @@ module feng_channelizer_4096_streaming #(
     logic              prefetch_word_valid;
     logic [2:0]        fill_buf;
     logic [11:0]       fill_bin_idx;
+    logic fill_final_cell, fill_final_word, fill_first_cell;
     logic [3:0]        valid_frame_count;
     logic [2:0]        win_buf [0:PFB_TAPS-1];
     logic [2:0]        new_frame_buf;
     logic              new_frame_ready;
     logic              shift_pending;
     logic [63:0]       frame_sample0_buf [0:PFB_TAPS-1];
+    always_comb begin
+        next_feed_extra=frame_extra_buf[win_buf[0]];
+        next_feed_flags=0;
+        for (integer x=0;x<PFB_TAPS;x=x+1) begin
+            next_feed_flags=next_feed_flags | (frame_extra_buf[win_buf[x]][255:224] & ~32'd1);
+            if (frame_extra_buf[win_buf[x]][63:0] != frame_extra_buf[win_buf[0]][63:0]) next_feed_flags=next_feed_flags | 32'd2;
+        end
+        next_feed_extra[255:224]=(next_feed_flags == 0) ? 32'd1 : next_feed_flags;
+    end
 
     logic              feed_active;
     logic [12:0]       feed_read_addr;
@@ -545,16 +601,17 @@ module feng_channelizer_4096_streaming #(
     // Count actual RAM read commands, not speculative feed addresses.  Waiting
     // until the following clock also avoids same-address read/write collisions.
     logic [12:0] frame_read_count;
+    logic [12:0] fill_read_credit;
     wire fill_cell_allowed = (valid_frame_count < 4'd8) ||
-                             ({1'b0, fill_bin_idx} < frame_read_count);
+                             (fill_read_credit != 0);
     wire fill_cell_fire = fill_word_valid && fill_cell_allowed;
     wire fill_last_cell = (fill_subidx == (CELLS_PER_BEAT - 1));
-    wire fill_last_frame_cell = fill_word_valid && fill_last_cell && (fill_bin_idx == 12'd4095);
+    wire fill_last_frame_cell = fill_word_valid && fill_final_cell;
     // Do not prefetch across the 4096-cell frame boundary.  The next frame can
     // require a different backing buffer, and that ownership change is made
     // only when the current frame's final cell is committed.
     wire fill_last_word_of_frame =
-        fill_word_valid && (fill_bin_idx >= (NCHAN - CELLS_PER_BEAT));
+        fill_word_valid && fill_final_word;
     wire input_buffer_available =
         (valid_frame_count < 4'd8) ||
         feed_active ||
@@ -609,6 +666,11 @@ module feng_channelizer_4096_streaming #(
                            (!fill_word_valid || fill_cell_allowed) &&
                            !new_frame_ready && !fill_last_word_of_frame;
 
+    wire [255:0] xfft_raw_data;
+    wire [15:0] xfft_raw_user;
+    wire xfft_raw_valid, xfft_raw_last;
+    wire [319:0] rotated_side;
+    wire [11:0] rotated_bin;
     wire [255:0] xfft_m_axis_tdata;
     wire [23:0]  xfft_m_axis_tuser;
     wire         xfft_m_axis_tvalid;
@@ -630,6 +692,7 @@ module feng_channelizer_4096_streaming #(
     wire [7:0]   xfft_config_done_debug;
     wire [7:0]   xfft_config_ready_debug;
 
+    logic [31:0] pack_correction_flags;
     logic [DATA_W-1:0] pack_word;
     logic [DATA_W-1:0] pack_word_next;
     logic [PACK_IDX_W-1:0] pack_subidx;
@@ -689,11 +752,12 @@ module feng_channelizer_4096_streaming #(
     wire frame_fifo_empty = (frame_fifo_count == FRAME_FIFO_ZERO_COUNT);
     wire frame_fifo_full = (frame_fifo_count == FRAME_FIFO_DEPTH_COUNT);
     wire frame_sample0_enqueue = xfft_input_fire && (xfft_data_idx == 12'd0);
-    wire frame_sample0_dequeue = xfft_output_fire && xfft_m_axis_tlast;
+    wire frame_sample0_dequeue = xfft_raw_valid && xfft_raw_last;
     wire frame_sample0_push = frame_sample0_enqueue && (!frame_fifo_full || frame_sample0_dequeue);
     wire frame_sample0_pop = frame_sample0_dequeue && !frame_fifo_empty;
     wire [63:0] current_output_frame_sample0 =
         !frame_fifo_empty ? frame_sample0_fifo[frame_fifo_rd_ptr] : feed_sample0;
+    wire [255:0] current_output_frame_extra = !frame_fifo_empty ? frame_extra_fifo[frame_fifo_rd_ptr] : feed_extra;
 
     wire feng_busy =
         fill_word_valid ||
@@ -718,6 +782,7 @@ module feng_channelizer_4096_streaming #(
         (pack_subidx != {PACK_IDX_W{1'b0}}) ||
         xfft_config_tvalid;
 
+    assign m_axis_extra = output_extra;
     assign m_axis_tdata = output_word;
     assign m_axis_sample0 = output_sample0;
     assign m_axis_tvalid = output_valid;
@@ -888,10 +953,59 @@ module feng_channelizer_4096_streaming #(
             frame_read_count <= {1'b0, read_cmd_idx} + 13'd1;
     end
 
+    // Cache frame-position decisions and the count of safely read locations.
+    // Wide ingress registers then depend on narrow registered flags rather
+    // than a fresh bin-index comparison on every accepted word. During the
+    // initial eight frames credit is ignored; start_feed establishes zero.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            fill_final_cell<=0; fill_final_word<=0; fill_first_cell<=1; fill_read_credit<=0;
+        end else if (clear || !enable || !config_valid) begin
+            fill_final_cell<=0; fill_final_word<=0; fill_first_cell<=1; fill_read_credit<=0;
+        end else begin
+            if (fill_cell_fire) begin
+                fill_final_cell<=fill_bin_idx==12'd4094;
+                fill_first_cell<=fill_final_cell;
+                if (fill_final_cell) fill_final_word<=0;
+                else if (fill_bin_idx==NCHAN-CELLS_PER_BEAT-1) fill_final_word<=1;
+            end
+            if (start_feed) fill_read_credit<=0;
+            else if (fill_cell_fire && fill_final_cell)
+                fill_read_credit<=frame_read_count+{12'd0,read_cmd_valid && pfb_pipe_advance};
+            else case ({read_cmd_valid && pfb_pipe_advance,fill_cell_fire})
+                2'b10:fill_read_credit<=fill_read_credit+13'd1;
+                2'b01:fill_read_credit<=fill_read_credit-13'd1;
+                default:begin end
+            endcase
+        end
+    end
+
     genvar frame_mem_idx;
     generate
         for (frame_mem_idx = 0; frame_mem_idx < PFB_TAPS; frame_mem_idx = frame_mem_idx + 1) begin : gen_frame_mem
-            wire frame_we = fill_cell_fire && (fill_buf == frame_mem_idx[2:0]);
+            // Keep the unread-history comparison off BRAM write-control pins.
+            // Each bank owns its address/data/enable register. The first read
+            // command starts after this final pending write has committed.
+            (* max_fanout = 32 *) logic frame_we;
+            logic [11:0] frame_write_address;
+            logic [CELL_W-1:0] frame_write_data;
+            // Preserve a control/address register per RAM bank so the tools
+            // can place it near that bank instead of sharing one global net.
+            (* DONT_TOUCH="true" *) logic frame_read_valid;
+            (* DONT_TOUCH="true" *) logic [11:0] frame_read_address;
+            always_ff @(posedge clk) begin
+                if (!rst_n || clear || !enable || !config_valid) frame_read_valid<=0;
+                else if (pfb_pipe_advance) frame_read_valid<=read_issue;
+                if (pfb_pipe_advance && read_issue) frame_read_address<=feed_read_addr[11:0];
+            end
+            always_ff @(posedge clk) begin
+                if (!rst_n || clear || !enable) frame_we<=1'b0;
+                else frame_we<=fill_cell_fire && (fill_buf == frame_mem_idx[2:0]);
+                if (fill_cell_fire && (fill_buf == frame_mem_idx[2:0])) begin
+                    frame_write_address<=fill_bin_idx;
+                    frame_write_data<=fill_cell;
+                end
+            end
             xpm_memory_sdpram #(
                 .ADDR_WIDTH_A(12),
                 .ADDR_WIDTH_B(12),
@@ -920,17 +1034,17 @@ module feng_channelizer_4096_streaming #(
                 .dbiterrb(),
                 .doutb(frame_dout[frame_mem_idx]),
                 .sbiterrb(),
-                .addra(fill_bin_idx),
-                .addrb(read_cmd_idx),
+                .addra(frame_write_address),
+                .addrb(frame_read_address),
                 .clka(clk),
                 .clkb(clk),
-                .dina(fill_cell),
+                .dina(frame_write_data),
                 .ena(1'b1),
-                .enb(read_cmd_valid && pfb_pipe_advance),
+                .enb(frame_read_valid && pfb_pipe_advance),
                 .injectdbiterra(1'b0),
                 .injectsbiterra(1'b0),
                 .regceb(pfb_pipe_advance),
-                .rstb(!rst_n),
+                .rstb(1'b0),
                 .sleep(1'b0),
                 .wea(frame_we)
             );
@@ -974,16 +1088,16 @@ module feng_channelizer_4096_streaming #(
                     .doutb(coeff_dout[coeff_bank_idx][coeff_tap_idx]),
                     .sbiterrb(),
                     .addra(coeff_write_phase),
-                    .addrb(read_cmd_idx),
+                    .addrb(gen_frame_mem[coeff_tap_idx].frame_read_address),
                     .clka(clk),
                     .clkb(clk),
                     .dina(coeff_data),
                     .ena(1'b1),
-                    .enb(read_cmd_valid && pfb_pipe_advance),
+                    .enb(gen_frame_mem[coeff_tap_idx].frame_read_valid && pfb_pipe_advance),
                     .injectdbiterra(1'b0),
                     .injectsbiterra(1'b0),
                     .regceb(pfb_pipe_advance),
-                    .rstb(!rst_n),
+                    .rstb(1'b0),
                     .sleep(1'b0),
                     .wea(coeff_we)
                 );
@@ -1037,11 +1151,11 @@ module feng_channelizer_4096_streaming #(
         .s_axis_data_tvalid(xfft_s_axis_tvalid),
         .s_axis_data_tready(xfft_s_axis_tready),
         .s_axis_data_tlast(xfft_s_axis_tlast),
-        .m_axis_data_tdata(xfft_m_axis_tdata),
-        .m_axis_data_tuser(xfft_m_axis_tuser),
-        .m_axis_data_tvalid(xfft_m_axis_tvalid),
+        .m_axis_data_tdata(xfft_raw_data),
+        .m_axis_data_tuser(xfft_raw_user),
+        .m_axis_data_tvalid(xfft_raw_valid),
         .m_axis_data_tready(xfft_m_axis_tready),
-        .m_axis_data_tlast(xfft_m_axis_tlast),
+        .m_axis_data_tlast(xfft_raw_last),
         .m_axis_status_tdata(xfft_m_axis_status_tdata),
         .m_axis_status_tvalid(xfft_m_axis_status_tvalid),
         .m_axis_status_tready(xfft_m_axis_status_tready),
@@ -1066,11 +1180,11 @@ module feng_channelizer_4096_streaming #(
         .s_axis_data_tvalid(xfft_s_axis_tvalid),
         .s_axis_data_tready(xfft_s_axis_tready),
         .s_axis_data_tlast(xfft_s_axis_tlast),
-        .m_axis_data_tdata(xfft_m_axis_tdata),
-        .m_axis_data_tuser(xfft_m_axis_tuser),
-        .m_axis_data_tvalid(xfft_m_axis_tvalid),
+        .m_axis_data_tdata(xfft_raw_data),
+        .m_axis_data_tuser(xfft_raw_user),
+        .m_axis_data_tvalid(xfft_raw_valid),
         .m_axis_data_tready(xfft_m_axis_tready),
-        .m_axis_data_tlast(xfft_m_axis_tlast),
+        .m_axis_data_tlast(xfft_raw_last),
         .m_axis_status_tdata(xfft_m_axis_status_tdata),
         .m_axis_status_tvalid(xfft_m_axis_status_tvalid),
         .m_axis_status_tready(xfft_m_axis_status_tready),
@@ -1086,9 +1200,23 @@ module feng_channelizer_4096_streaming #(
     );
 `endif
 
+    assign xfft_m_axis_tuser = {4'd0,rotated_bin};
+    feng_spectral_rotate u_correction_rotate (
+        .cfg_clk(correction_cfg_clk), .coeff_write(correction_coeff_write),
+        .coeff_bank(correction_coeff_bank), .coeff_index(correction_coeff_index),
+        .coeff_data(correction_coeff_data), .clk(clk), .rst_n(rst_n), .clear(clear || !enable),
+        .request(correction_request), .cfg_id(correction_id), .ack(correction_ack),
+        .effective_sample0(correction_effective_sample0), .clip_counts(correction_clip_counts),
+        .s_data(xfft_raw_data), .s_bin(xfft_raw_user[11:0]),
+        .s_side({current_output_frame_extra,current_output_frame_sample0}),
+        .s_valid(xfft_raw_valid), .s_last(xfft_raw_last),
+        .m_data(xfft_m_axis_tdata), .m_bin(rotated_bin), .m_side(rotated_side),
+        .m_valid(xfft_m_axis_tvalid), .m_last(xfft_m_axis_tlast)
+    );
     always_ff @(posedge clk) begin
         if (frame_sample0_push) begin
             frame_sample0_fifo[frame_fifo_wr_ptr] <= feed_sample0;
+            frame_extra_fifo[frame_fifo_wr_ptr] <= feed_extra;
         end
     end
 
@@ -1121,6 +1249,7 @@ module feng_channelizer_4096_streaming #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             fill_word <= {DATA_W{1'b0}};
+            fill_frame_extra<=256'd0; prefetch_extra<=256'd0; feed_extra<=256'd0; output_extra<=256'd0;
             fill_frame_sample0 <= 64'd0;
             fill_subidx <= {PACK_IDX_W{1'b0}};
             fill_word_valid <= 1'b0;
@@ -1138,6 +1267,7 @@ module feng_channelizer_4096_streaming #(
             shift_pending <= 1'b0;
             for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS; pfb_tap_idx = pfb_tap_idx + 1) begin
                 frame_sample0_buf[pfb_tap_idx] <= 64'd0;
+                frame_extra_buf[pfb_tap_idx] <= 256'd0;
             end
             feed_active <= 1'b0;
             feed_read_addr <= 13'd0;
@@ -1184,6 +1314,7 @@ module feng_channelizer_4096_streaming #(
             xfft_q_count <= 2'd0;
             xfft_config_tvalid <= 1'b0;
             xfft_configured <= 1'b0;
+            pack_correction_flags <= 0;
             pack_word <= {DATA_W{1'b0}};
             pack_subidx <= {PACK_IDX_W{1'b0}};
             output_word <= {DATA_W{1'b0}};
@@ -1385,6 +1516,7 @@ module feng_channelizer_4096_streaming #(
                     if (start_feed) begin
                         feed_active <= 1'b1;
                         feed_sample0 <= frame_sample0_buf[win_buf[0]];
+                        feed_extra <= next_feed_extra;
                         feed_read_addr <= 13'd0;
                         fill_buf <= win_buf[0];
                     end else if (read_issue) begin
@@ -1401,6 +1533,7 @@ module feng_channelizer_4096_streaming #(
                     if (fill_cell_fire) begin
                         if (fill_last_frame_cell) begin
                             frame_sample0_buf[fill_buf] <= fill_frame_sample0;
+                            frame_extra_buf[fill_buf] <= fill_frame_extra;
                             fill_bin_idx <= 12'd0;
                             fill_subidx <= {PACK_IDX_W{1'b0}};
                             fill_word_valid <= 1'b0;
@@ -1430,6 +1563,7 @@ module feng_channelizer_4096_streaming #(
                                     prefetch_word_valid <= 1'b0;
                                     if ((fill_bin_idx + 12'd1) == 12'd0) begin
                                         fill_frame_sample0 <= prefetch_sample0;
+                                        fill_frame_extra <= prefetch_extra;
                                     end
                                 end else if (input_word_fire) begin
                                     // Simultaneous consume/replace is the
@@ -1438,6 +1572,7 @@ module feng_channelizer_4096_streaming #(
                                     fill_word_valid <= 1'b1;
                                     if ((fill_bin_idx + 12'd1) == 12'd0) begin
                                         fill_frame_sample0 <= s_axis_sample0;
+                            fill_frame_extra <= s_axis_extra;
                                     end
                                 end else begin
                                     fill_word_valid <= 1'b0;
@@ -1447,6 +1582,7 @@ module feng_channelizer_4096_streaming #(
                                 if (input_word_fire) begin
                                     prefetch_word <= s_axis_tdata;
                                     prefetch_sample0 <= s_axis_sample0;
+                                    prefetch_extra <= s_axis_extra;
                                     prefetch_word_valid <= 1'b1;
                                 end
                             end
@@ -1455,8 +1591,9 @@ module feng_channelizer_4096_streaming #(
                         fill_word <= s_axis_tdata;
                         fill_word_valid <= 1'b1;
                         fill_subidx <= {PACK_IDX_W{1'b0}};
-                        if (fill_bin_idx == 12'd0) begin
+                        if (fill_first_cell) begin
                             fill_frame_sample0 <= s_axis_sample0;
+                            fill_frame_extra <= s_axis_extra;
                         end
                     end
 
@@ -1615,10 +1752,13 @@ module feng_channelizer_4096_streaming #(
                     end
 
                     if (xfft_output_fire) begin
+                        pack_correction_flags <= pack_first_cell ? rotated_side[319:288] : (pack_correction_flags | rotated_side[319:288]);
                         pack_word <= pack_word_next;
                         if (pack_last_cell) begin
                             output_word <= pack_word_next;
-                            output_sample0 <= current_output_frame_sample0;
+                            output_sample0 <= rotated_side[63:0];
+                            output_extra <= rotated_side[319:64];
+                            output_extra[255:224] <= pack_correction_flags | rotated_side[319:288];
                             output_valid <= 1'b1;
                             packet_chan0_reg <= {20'd0, xfft_bin[11:8], 8'd0};
                             pack_subidx <= {PACK_IDX_W{1'b0}};
@@ -1737,6 +1877,16 @@ module pfb_channelizer #(
     output wire [31:0]          coeff_active_id,
     output wire [31:0]          coeff_active_checksum,
     output wire [31:0]          coeff_error_count,
+    input wire [255:0] s_axis_extra,
+    output wire [255:0] m_axis_extra,
+    input wire correction_cfg_clk, correction_coeff_write, correction_coeff_bank,
+    input wire [15:0] correction_coeff_index,
+    input wire [17:0] correction_coeff_data,
+    input wire correction_request,
+    input wire [63:0] correction_id,
+    output wire correction_ack,
+    output wire [63:0] correction_effective_sample0,
+    output wire [255:0] correction_clip_counts,
     input  wire [DATA_W-1:0]    s_axis_tdata,
     input  wire [63:0]          s_axis_sample0,
     input  wire                 s_axis_tvalid,
@@ -1796,6 +1946,12 @@ module pfb_channelizer #(
         .coeff_active_id(coeff_active_id),
         .coeff_active_checksum(coeff_active_checksum),
         .coeff_error_count(coeff_error_count),
+        .s_axis_extra(s_axis_extra), .m_axis_extra(m_axis_extra),
+        .correction_cfg_clk(correction_cfg_clk), .correction_coeff_write(correction_coeff_write),
+        .correction_coeff_bank(correction_coeff_bank), .correction_coeff_index(correction_coeff_index),
+        .correction_coeff_data(correction_coeff_data), .correction_request(correction_request),
+        .correction_id(correction_id), .correction_ack(correction_ack),
+        .correction_effective_sample0(correction_effective_sample0), .correction_clip_counts(correction_clip_counts),
         .s_axis_tdata(s_axis_tdata),
         .s_axis_sample0(s_axis_sample0),
         .s_axis_tvalid(s_axis_tvalid),

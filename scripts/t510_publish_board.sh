@@ -53,6 +53,7 @@ install -m 0644 "${ROOT}/python/t510_control.py" "${STAGE}/python/t510_control.p
 install -m 0644 "${ROOT}/python/t510_fengine.py" "${STAGE}/python/t510_fengine.py"
 install -m 0644 "${ROOT}/python/t510_scaling.py" "${STAGE}/python/t510_scaling.py"
 install -m 0644 "${ROOT}/python/t510_gain.py" "${STAGE}/python/t510_gain.py"
+install -m 0644 "${ROOT}/python/t510_correction.py" "${STAGE}/python/t510_correction.py"
 install -m 0644 "${ROOT}/python/t510_mts_target.py" "${STAGE}/python/t510_mts_target.py"
 install -m 0644 "${ROOT}/python/t510_clock.py" "${STAGE}/python/t510_clock.py"
 install -m 0644 "${ROOT}/python/t510_ams.py" "${STAGE}/python/t510_ams.py"

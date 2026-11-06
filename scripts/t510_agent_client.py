@@ -56,7 +56,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://192.168.100.117:8010")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("live", "ready", "info", "capabilities", "bitstreams", "status", "stop", "gain"):
+    for name in ("live", "ready", "info", "capabilities", "bitstreams", "status", "stop", "gain", "correction"):
         sub.add_parser(name)
     configure = sub.add_parser("configure")
     configure.add_argument("path")
@@ -80,6 +80,8 @@ def main() -> int:
     start.add_argument("--board-id", type=int, required=True)
     reset = sub.add_parser("reset")
     reset.add_argument("--board-id", type=int, required=True)
+    correction_set = sub.add_parser("correction-set", help="Atomic live fixed delay/phase update")
+    correction_set.add_argument("path")
     gain_set = sub.add_parser("gain-set", help="Stopped update; 1x is current default, 50-ohm I/Q std target 8..12 ADU")
     gain_set.add_argument("path", help="JSON request with expected_board_id, receiver_stream_accepting=false and channels")
     dac = sub.add_parser("dac")
@@ -94,6 +96,7 @@ def main() -> int:
         "bitstreams": "/api/v2/bitstreams",
         "status": "/api/v2/status",
         "gain": "/api/v2/gain",
+        "correction": "/api/v2/correction",
     }
     if args.command in simple_get:
         result = request(args.base_url, "GET", simple_get[args.command], timeout=15.0)
@@ -140,6 +143,8 @@ def main() -> int:
         )
     elif args.command == "stop":
         result = request(args.base_url, "POST", "/api/v2/stop", timeout=15.0)
+    elif args.command == "correction-set":
+        result = request(args.base_url, "POST", "/api/v2/correction", body=load_json(args.path))
     elif args.command == "gain-set":
         result = request(args.base_url, "POST", "/api/v2/gain", body=load_json(args.path))
     elif args.command == "dac":

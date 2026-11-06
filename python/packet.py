@@ -8,6 +8,7 @@ from typing import Iterable
 
 MAGIC = 0x54353130
 HEADER_BYTES = 128
+SPEC_HEADER_BYTES_V4 = 160
 TIME_PAYLOAD_BYTES = 8192
 TIME_UDP_PAYLOAD_BYTES = HEADER_BYTES + TIME_PAYLOAD_BYTES
 TIME_NINPUT = 8
@@ -71,6 +72,12 @@ class T510PacketHeader:
     sync_metadata: int = 0
     sync_status: int = 0
 
+    correction_id: int = 0
+    correction_model_tag: int = 0
+    correction_effective_sample0: int = 0
+    correction_crc32: int = 0
+    correction_flags: int = 1
+
     def to_bytes(self) -> bytes:
         packed = STRUCT_V2.pack(
             self.magic,
@@ -105,6 +112,12 @@ class T510PacketHeader:
                 self.sync_metadata,
                 self.sync_status,
             )
+        if self.version == 4:
+            if self.header_bytes != SPEC_HEADER_BYTES_V4 or self.stream_type != STREAM_SPEC:
+                raise ValueError('v4 requires SPEC with a 160-byte header')
+            struct.pack_into('<QQQQ', raw, 128, self.correction_id, self.correction_model_tag,
+                             self.correction_effective_sample0,
+                             (self.correction_crc32 << 32) | self.correction_flags)
         return bytes(raw)
 
     def to_dict(self) -> dict[str, int]:
@@ -133,6 +146,11 @@ class T510PacketHeader:
             "sync_observation_tag": self.sync_observation_tag,
             "sync_metadata": self.sync_metadata,
             "sync_status": self.sync_status,
+            "correction_id": self.correction_id,
+            "correction_model_tag": self.correction_model_tag,
+            "correction_effective_sample0": self.correction_effective_sample0,
+            "correction_crc32": self.correction_crc32,
+            "correction_flags": self.correction_flags,
         }
 
     @classmethod
@@ -184,9 +202,17 @@ class T510PacketHeader:
         )
         if header.magic != MAGIC:
             raise ValueError(f"bad T510 packet magic in AXIS words: 0x{header.magic:08x}")
-        if header.version not in (2, 3):
+        if header.version not in (2, 3, 4):
             raise ValueError(f"unsupported AXIS packet header version: {header.version}")
-        if header.header_bytes != HEADER_BYTES:
+        if header.version == 4:
+            if len(axis_words) < 20 or header.stream_type != STREAM_SPEC:
+                raise ValueError('v4 requires 20 SPEC header words')
+            header.correction_id = axis_words[16]
+            header.correction_model_tag = axis_words[17]
+            header.correction_effective_sample0 = axis_words[18]
+            header.correction_crc32 = axis_words[19] >> 32
+            header.correction_flags = axis_words[19] & 0xffffffff
+        if header.header_bytes != (SPEC_HEADER_BYTES_V4 if header.version == 4 else HEADER_BYTES):
             raise ValueError(f"unexpected AXIS packet header size: {header.header_bytes}")
         return header
 
@@ -197,11 +223,11 @@ class T510PacketHeader:
         magic, version = struct.unpack_from("<IH", raw, 0)
         if magic != MAGIC:
             raise ValueError(f"bad T510 packet magic: 0x{magic:08x}")
-        if version in (2, 3):
+        if version in (2, 3, 4):
             if len(raw) < STRUCT_V2.size:
                 raise ValueError(f"header too short: need at least {STRUCT_V2.size} bytes")
             header = cls(*STRUCT_V2.unpack(raw[: STRUCT_V2.size]))
-            if version == 3:
+            if version >= 3:
                 if len(raw) < HEADER_BYTES:
                     raise ValueError(f"v3 header too short: need at least {HEADER_BYTES} bytes")
                 (
@@ -211,6 +237,12 @@ class T510PacketHeader:
                     header.sync_status,
                 ) = struct.unpack_from("<QQQQ", raw, 12 * 8)
                 header.header_crc = header.sync_status & 0xFFFF_FFFF
+            if version == 4:
+                if header.header_bytes != SPEC_HEADER_BYTES_V4 or header.stream_type != STREAM_SPEC or len(raw) < SPEC_HEADER_BYTES_V4:
+                    raise ValueError('invalid or truncated v4 SPEC header')
+                header.correction_id, header.correction_model_tag, header.correction_effective_sample0, tail = struct.unpack_from('<QQQQ', raw, 128)
+                header.correction_crc32 = tail >> 32
+                header.correction_flags = tail & 0xffffffff
             return header
         if version == 1:
             if len(raw) < STRUCT_V1.size:
@@ -343,7 +375,10 @@ class EthernetIPv4UDPFrame:
         payload = raw[42:min(len(raw), payload_end)]
         t510_header = None
         if len(payload) >= HEADER_BYTES:
-            axis_words = struct.unpack("<16Q", payload[:HEADER_BYTES])
+            header_size = int.from_bytes(payload[:2], 'little')
+            if header_size not in (128,160) or len(payload)<header_size:
+                raise ValueError('invalid or truncated T510 AXIS header')
+            axis_words = struct.unpack('<' + str(header_size//8) + 'Q', payload[:header_size])
             t510_header = T510PacketHeader.from_axis_words(axis_words)
         return cls(
             dst_mac=dst_mac,

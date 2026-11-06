@@ -1,0 +1,259 @@
+"""Build gates must preserve old runs on numeric failure and arm every stage."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from unittest.mock import patch
+from scripts.t510_correction_real_ip_check import (ROOT, PROOF_CHECKS, check_proof, sha, run,
+    case_plan, verify_clock_audit, compare_fixtures, read_status)
+
+
+class DigitalProofTests(unittest.TestCase):
+    def test_profile_worker_runs_the_required_cases_and_marks_release_scope(self):
+        for profile in ('iteration','qualification'):
+            with self.subTest(profile=profile),tempfile.TemporaryDirectory() as directory:
+                base=Path(directory);vivado=base/'vivado';output=base/'queue'
+                archive=vivado/'data/ip/xilinx/xfft_v9_1/cmodel/xfft_v9_1_bitacc_cmodel_lin64.zip'
+                archive.parent.mkdir(parents=True)
+                with zipfile.ZipFile(archive,'w') as z:
+                    for name in ('libgmp.so.11','libIp_xfft_v9_1_bitacc_cmodel.so'):z.writestr(name,b'model')
+                simulated=[]
+                def execute(args,**kwargs):
+                    args=[str(a) for a in args]
+                    if args[0].endswith('/xsim'):
+                        simulated.append(args)
+                        (output/'tb_pfb_channelizer.pass').write_text('PASS')
+                        kwargs['stdout'].write('PASS: tb_pfb_channelizer\nFAST_IP_CLOCK paused_cycles=98304 active_cycles=45000 restored=1\n')
+                    return subprocess.CompletedProcess(args,0)
+                def verified(*args):return dict(status='PASS',mismatches=0,frames=2,lanes=8,complex_cells=65536)
+                with patch('scripts.t510_correction_real_ip_check.preflight',return_value={'status':'READY'}), \
+                     patch('scripts.t510_correction_real_ip_check.fingerprint',return_value={}), \
+                     patch('scripts.t510_correction_real_ip_check.subprocess.run',side_effect=execute), \
+                     patch('scripts.t510_correction_real_ip_check.verify',side_effect=verified):
+                    run(vivado,base/'proof',output,profile=profile)
+                result=json.loads((output/'results.json').read_text())
+                self.assertEqual(len(simulated),1 if profile=='iteration' else 2)
+                self.assertEqual(result['release_qualified'],profile=='qualification')
+                self.assertEqual(read_status(output,profile),'PASS')
+                self.assertTrue(all('IP_RESET_CLOCK_PAUSE=1' in args for args in simulated))
+    def test_profiles_keep_all_lanes_and_frames_but_remove_duplicate_case(self):
+        self.assertEqual(case_plan('iteration'),(('mixed-gain-phase-switch',2,1),))
+        self.assertEqual(len(case_plan('qualification')),2)
+        with self.assertRaises(ValueError):case_plan('skip')
+
+    def test_real_ip_clock_audit_requires_pause_reset_restore_and_processing(self):
+        self.assertEqual(verify_clock_audit('FAST_IP_CLOCK paused_cycles=98304 active_cycles=45000 restored=1',True)['paused_cycles'],98304)
+        for text in ('','FAST_IP_CLOCK paused_cycles=0 active_cycles=45000 restored=1',
+                     'FAST_IP_CLOCK paused_cycles=98304 active_cycles=12 restored=1',
+                     'FAST_IP_CLOCK paused_cycles=98304 active_cycles=45000 restored=0'):
+            with self.assertRaises(ValueError):verify_clock_audit(text,True)
+        verify_clock_audit('FAST_IP_CLOCK paused_cycles=0 active_cycles=45000 restored=1',False)
+
+    def test_iteration_proof_cannot_satisfy_qualification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out=Path(directory);(out/'queue-state.json').write_text('{"status":"PASS"}')
+            result=dict(profile='iteration',release_qualified=False,cases={'mixed-gain-phase-switch':dict(
+                status='PASS',frames=2,lanes=8,complex_cells=65536,mismatches=0)})
+            (out/'results.json').write_text(json.dumps(result))
+            self.assertEqual(read_status(out,'iteration'),'PASS')
+            with self.assertRaisesRegex(ValueError,'scope'):read_status(out,'qualification')
+            result['cases']['mixed-gain-phase-switch']['lanes']=1
+            (out/'results.json').write_text(json.dumps(result))
+            with self.assertRaisesRegex(ValueError,'incomplete'):read_status(out,'iteration')
+
+    def test_fixture_comparison_rejects_stimulus_or_output_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory)/'reference';base.mkdir();prefix=Path(directory)/'case'
+            for suffix in ('-input.txt','-output.txt'):
+                Path(str(prefix)+suffix).write_text('123\n');(base/('case'+suffix)).write_text('123\n')
+            self.assertEqual(len(compare_fixtures(prefix,base)),2)
+            Path(str(prefix)+'-output.txt').write_text('456\n')
+            with self.assertRaisesRegex(ValueError,'changed fixture'):compare_fixtures(prefix,base)
+    def test_current_hashes_all_gates_and_clean_logs_are_required(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proof=Path(directory)
+            results={name:'PASS' for name in PROOF_CHECKS}
+            (proof/'results.json').write_text(json.dumps(results))
+            (proof/'queue-state.json').write_text('{"status":"PASS"}')
+            (proof/'sources.json').write_text(json.dumps({'rtl/pfb_channelizer.sv':sha(ROOT/'rtl/pfb_channelizer.sv')}))
+            for name in PROOF_CHECKS:
+                (proof/(name+'.log' if name=='pfb-live-correction' else name+'-simulate.log')).write_text('PASS\n')
+            self.assertEqual(check_proof(proof),results)
+            (proof/'sources.json').write_text('{"rtl/pfb_channelizer.sv":"stale"}')
+            with self.assertRaisesRegex(ValueError,'does not match'):check_proof(proof)
+            (proof/'sources.json').write_text('{}')
+            results.pop('pfb-live-correction')
+            (proof/'results.json').write_text(json.dumps(results))
+            with self.assertRaisesRegex(ValueError,'required digital gates'):check_proof(proof)
+
+
+    def test_failed_fresh_digital_gate_prevents_real_ip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output=Path(directory)/'new-queue'
+            def failed_digital(args,**kwargs):
+                return subprocess.CompletedProcess(args,1 if any(str(a).endswith('t510_correction_rtl_check.py') for a in args) else 0)
+            with patch('scripts.t510_correction_real_ip_check.preflight',return_value={'status':'READY'}) as ready, \
+                 patch('scripts.t510_correction_real_ip_check.fingerprint',return_value={}), \
+                 patch('scripts.t510_correction_real_ip_check.subprocess.run',side_effect=failed_digital), \
+                 patch('scripts.t510_correction_real_ip_check.verify') as model:
+                with self.assertRaisesRegex(RuntimeError,'digital RTL gate failed'):
+                    run(Path('/unused/vivado'),Path('/unused/stale-proof'),output,run_digital=True)
+                self.assertIsNone(ready.call_args.args[1])
+                model.assert_not_called()
+                state=json.loads((output/'queue-state.json').read_text())
+                self.assertEqual(state['status'],'FAIL')
+                self.assertEqual(state['results'],{})
+
+    def test_real_macro_compile_failure_prevents_the_digital_queue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output=Path(directory)/'new-queue';calls=[]
+            def failed_compile(args,**kwargs):
+                calls.append([str(a) for a in args])
+                return subprocess.CompletedProcess(args,1 if str(args[0]).endswith('/xvlog') else 0)
+            with patch('scripts.t510_correction_real_ip_check.preflight',return_value={'status':'READY'}), \
+                 patch('scripts.t510_correction_real_ip_check.fingerprint',return_value={}), \
+                 patch('scripts.t510_correction_real_ip_check.subprocess.run',side_effect=failed_compile):
+                with self.assertRaisesRegex(RuntimeError,'compile-verilog'):
+                    run(Path('/unused/vivado'),Path('/unused/proof'),output,run_digital=True)
+                self.assertFalse(any(any(a.endswith('t510_correction_rtl_check.py') for a in args) for args in calls))
+                self.assertFalse(any(args[0].endswith('/xsim') for args in calls))
+
+
+class GuiQueueTests(unittest.TestCase):
+    def run_tcl(self, body, run_digital=0,profile='iteration'):
+        with tempfile.TemporaryDirectory() as directory:
+            temp=Path(directory)
+            proof=temp/'proof';proof.mkdir();(proof/'results.json').write_text('{}')
+            bootstrap=r'''
+source {%s/scripts/t510_correction_verified_build.tcl}
+set mock_root {%s}
+set mock_fingerprint frozen
+set mock_worker_status RUNNING
+set mock_dead 0
+set launches {}
+set resets {}
+set spawned {}
+array set run_status {synth_1 {synth_design Complete!} impl_1 {write_bitstream Complete!}}
+proc check {value message} {if {!$value} {error $message}}
+proc current_project {} {return project}
+proc get_runs {name} {return $name}
+proc get_property {key object} {
+    if {$key eq "NAME"} {return demo-ant}
+    if {$key eq "DIRECTORY"} {return $::mock_root}
+    if {$key eq "STATUS"} {return $::run_status($object)}
+    error "unexpected property $key"
+}
+proc reset_run {name} {lappend ::resets $name;set ::run_status($name) Not-started}
+proc launch_runs {args} {lappend ::launches $args;set ::run_status([lindex $args 0]) Running}
+proc after {args} {return mock-timer}
+proc ::t510_correction_build::prepare_project {} {}
+proc ::t510_correction_build::python {args} {
+    if {[lindex $args 0] eq "--fingerprint"} {return $::mock_fingerprint}
+    if {[lindex $args 0] eq "--status"} {return $::mock_worker_status}
+    return READY
+}
+rename exec native_exec
+proc exec {args} {
+    if {[lsearch -exact $args --fingerprint]>=0} {return $::mock_fingerprint}
+    if {[lsearch -exact $args --status]>=0} {return $::mock_worker_status}
+    if {[lsearch -exact $args --output]>=0} {
+        set ::spawned $args
+        set d [lindex $args [expr {[lsearch -exact $args --output]+1}]]
+        file mkdir $d
+        set f [open [file join $d queue-state.json] w];puts $f {};close $f
+        return 424242
+    }
+    if {[lindex $args 0] eq "kill"} {
+        if {$::mock_dead} {set ::mock_worker_status PASS;error "worker exited"}
+        return
+    }
+    error "unexpected external command $args"
+}
+::t510_correction_build::start {%s/queue} {%s/proof} /unused/vivado 8 %s %s
+check $::t510_correction_build::armed "complete queue must be armed"
+check [expr {$::t510_correction_build::phase eq "prepare" && [llength $spawned]==0}] "submission blocked on GUI source preparation"
+::t510_correction_build::prepare_and_launch
+check [expr {[llength $launches]==0 && [llength $resets]==0}] "numeric gates must precede run resets"
+''' % (ROOT,ROOT,temp,temp,run_digital,profile)
+            result=subprocess.run(['tclsh'],input=bootstrap+body+'\nputs TEST_OK\n',text=True,
+                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            self.assertEqual(result.returncode,0,result.stderr+result.stdout)
+            self.assertFalse(result.stderr,result.stderr+result.stdout)
+            self.assertIn('TEST_OK',result.stdout)
+
+    def test_full_success_is_automatic_and_stops_before_export(self):
+        self.run_tcl(r'''
+check [expr {[lsearch -exact $spawned --profile]>=0 && [lsearch -exact $spawned iteration]>=0}] "iteration profile missing"
+check [expr {[string first real-XFFT-unity $::t510_correction_build::plan]<0}] "iteration still repeats the unity case"
+::t510_correction_build::poll
+check [expr {[llength $launches]==0}] "running numeric gate cannot launch synth"
+# Re-sourcing must preserve an active queue's phase and protection.
+source [file join $mock_root scripts t510_correction_verified_build.tcl]
+check [expr {$::t510_correction_build::phase eq "real_ip"}] "re-source changed queue phase"
+set mock_worker_status PASS
+::t510_correction_build::poll
+check [expr {[lindex $launches 0] eq {synth_1 -jobs 8}}] "synth continuation missing"
+set run_status(synth_1) {synth_design Complete!}
+::t510_correction_build::poll
+check [expr {[lindex $launches 1] eq {impl_1 -to_step write_bitstream -jobs 8}}] "implementation/bitstream continuation missing"
+set run_status(impl_1) {write_bitstream Complete!}
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "BUILT_PENDING_REVIEW"}] "build must stop for final report review"
+''')
+
+    def test_fresh_digital_gate_is_part_of_the_same_armed_queue(self):
+        self.run_tcl(r'''
+check [expr {[lsearch -exact $spawned --run-digital]>=0}] "fresh digital gate was not submitted"
+check [expr {[string first complete-digital-RTL-gates $::t510_correction_build::plan]>=0}] "digital continuation is not recorded"
+check [expr {![file exists [file join $::t510_correction_build::out digital-results.json]]}] "stale proof copied into fresh queue"
+set mock_worker_status PASS
+::t510_correction_build::poll
+check [expr {[lindex $launches 0] eq {synth_1 -jobs 8}}] "fresh verification did not continue to synthesis"
+''',run_digital=1)
+
+    def test_numeric_failure_preserves_existing_runs(self):
+        self.run_tcl(r'''
+set mock_worker_status FAIL
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "FAILED"}] "numeric failure not terminal"
+check [expr {[llength $launches]==0 && [llength $resets]==0}] "numeric failure modified existing runs"
+''')
+
+    def test_qualification_keeps_both_cases_and_passes_scope_to_worker(self):
+        self.run_tcl(r'''
+check [expr {$::t510_correction_build::verification_profile eq "qualification"}] "qualification scope lost"
+check [expr {[lsearch -exact $spawned qualification]>=0}] "worker did not receive qualification scope"
+check [expr {[string first real-XFFT-unity $::t510_correction_build::plan]>=0}] "qualification omitted unity case"
+check [expr {[string first zero-to-phase-switch $::t510_correction_build::plan]>=0}] "qualification omitted phase transition"
+''',profile='qualification')
+
+    def test_synthesis_failure_prevents_implementation(self):
+        self.run_tcl(r'''
+set mock_worker_status PASS
+::t510_correction_build::poll
+set run_status(synth_1) {synth_design ERROR}
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && [llength $launches]==1}] "failed synth launched implementation"
+''')
+
+    def test_source_drift_prevents_the_next_stage(self):
+        self.run_tcl(r'''
+set mock_worker_status PASS
+::t510_correction_build::poll
+set mock_fingerprint changed
+set run_status(synth_1) {synth_design Complete!}
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && [llength $launches]==1}] "source drift launched implementation"
+''')
+
+    def test_worker_exit_race_rechecks_its_terminal_state(self):
+        self.run_tcl(r'''
+set mock_dead 1
+::t510_correction_build::poll
+check [expr {$::t510_correction_build::phase eq "synth"}] "missed PASS published just before worker exit"
+''')
+
+
+if __name__=='__main__':unittest.main()

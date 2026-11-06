@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>调 CH1，到底调了什么？</title>
+<style>
+:root{color-scheme:light;--ink:#172e42;--muted:#587084;--blue:#1765be;--orange:#bd510e;--line:#d8e2eb;--paper:#f2f6fa}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.65 "Noto Sans CJK SC","Microsoft YaHei",sans-serif}main{max-width:1400px;margin:auto;padding:36px 40px}h1{margin:4px 0 6px;font-size:38px;line-height:1.35}h2{font-size:21px;margin:0 0 12px}.eyebrow{color:var(--blue);font-size:14px;letter-spacing:2px;font-weight:700}.lead{margin:0 0 20px;font-size:20px}.muted{color:var(--muted)}.card{background:white;border:1px solid var(--line);border-radius:16px;padding:22px;margin-bottom:18px}.flow{width:100%;height:auto;display:block}.flow text,svg text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif}.row{display:grid;grid-template-columns:1fr 1fr;gap:18px}.control{background:#fff8ef;border-color:#efcba9}.field{display:flex;align-items:center;flex-wrap:wrap;gap:12px}.field label{font-weight:700}input{width:110px;padding:8px 10px;border:1px solid #c2cfda;border-radius:8px;color:var(--ink);background:white;font:inherit}button{border:1px solid #cbd7e0;border-radius:8px;padding:8px 14px;background:white;color:var(--ink);font:inherit;cursor:pointer}button:hover{background:#eaf3fb;border-color:#1765be}button.active{background:#fff0db;border-color:var(--orange);color:var(--orange)}.buttons{display:flex;flex-wrap:wrap;gap:9px;margin-top:12px}.explain{font-size:16px;margin:10px 0 0}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 0}.metric{background:#f4f7fb;border-radius:10px;padding:12px 16px}.metric b{display:block;font-size:30px;line-height:1.5;font-variant-numeric:tabular-nums}.metric small{color:var(--muted)}.metric:last-child{background:#fff0db}.charts{display:grid;grid-template-columns:1.9fr 1fr;gap:24px}.plot{width:100%;height:auto;display:block}.legend{display:flex;flex-wrap:wrap;gap:18px;font-size:15px;color:var(--muted)}.legend span:before{content:"";display:inline-block;width:22px;border-top:3px solid var(--c);vertical-align:middle;margin-right:6px}.guide{display:grid;grid-template-columns:1fr 1fr;gap:24px}.guide p{margin:5px 0 0}.equation{font-size:21px;color:var(--blue);font-weight:700}.note{margin:12px 0 0;padding-top:12px;border-top:1px solid var(--line);font-size:15px}.caption{font-size:14px;color:var(--muted);margin:12px 0 0}a{color:var(--blue)}.scenario{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px;font-size:16px}.scenario input{width:90px}.steps{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px;font-size:16px}.steps b{padding:6px 10px;background:#edf4fb;border-radius:7px}.flow .label{fill:#587084;font-size:17px}.flow .title{fill:#172e42;font-weight:700;font-size:19px}.flow .sub{fill:#587084;font-size:16px}
+@media(max-width:850px){main{padding:22px 16px}h1{font-size:29px}.row,.charts,.guide{grid-template-columns:1fr}.card{padding:16px}.metrics{grid-template-columns:1fr}.lead{font-size:18px}.flow{min-width:850px}.flow-wrap{overflow-x:auto}.metric b{font-size:26px}}
+@media print{body{background:white}main{padding:12px}button,input{print-color-adjust:exact}.card{break-inside:avoid}}
+</style>
+<main>
+<div class="eyebrow">T510 · 单板回环补偿实验 · 可交互教学图</div>
+<h1>调 CH1，到底调了什么？</h1>
+<p class="lead">给 CH1 <strong>已经采到的数字信号</strong>加延迟、转相位，再看它相对 CH0 改变了多少。</p>
+
+<section class="card">
+<h2>1　真实接线与数字处理的位置</h2>
+<div class="flow-wrap">
+<svg class="flow" viewBox="0 0 1280 275" role="img" aria-label="DAC0接ADC0作为CH0参考；DAC1接ADC1作为CH1目标。CH1数字延迟与相位设置位于ADC之后，只影响SPEC。">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10" fill="#587084"/></marker></defs>
+<text x="16" y="24" class="label">模拟信号 / 物理电缆</text><text x="242" y="24" class="label">FPGA 数字处理（示意）</text><text x="1060" y="24" class="label">t510_time_rx</text>
+<rect x="405" y="41" width="608" height="199" rx="12" fill="#fff8ef" stroke="#e9b780" stroke-dasharray="6 5"/>
+<text x="426" y="64" fill="#9c420c" font-size="15">SPEC 支路：你修改的是 CH1 的橙色模块</text>
+<g fill="none" stroke="#587084" stroke-width="2" marker-end="url(#arrow)">
+<path d="M122 112H226"/><path d="M122 202H226"/>
+<path d="M382 112H423"/><path d="M382 202H423"/>
+<path d="M549 112H579"/><path d="M549 202H579"/>
+<path d="M727 112H757"/><path d="M727 202H757"/>
+<path d="M992 112H1047"/><path d="M992 202H1047"/>
+</g>
+<g fill="#f1f6fb" stroke="#c9d7e4">
+<rect x="14" y="78" width="108" height="66" rx="8"/><rect x="14" y="168" width="108" height="66" rx="8"/>
+<rect x="230" y="78" width="152" height="66" rx="8"/><rect x="230" y="168" width="152" height="66" rx="8"/>
+<rect x="427" y="80" width="122" height="64" rx="8"/><rect x="583" y="80" width="144" height="64" rx="8"/><rect x="761" y="80" width="231" height="64" rx="8"/>
+<rect x="583" y="170" width="144" height="64" rx="8"/>
+</g>
+<g fill="#ffead2" stroke="#d7863c" stroke-width="2"><rect x="427" y="170" width="122" height="64" rx="8"/><rect x="761" y="170" width="231" height="64" rx="8"/></g>
+<g text-anchor="middle">
+<text x="68" y="105" class="title">DAC0</text><text x="68" y="129" class="sub">220 MHz</text>
+<text x="68" y="195" class="title">DAC1</text><text x="68" y="219" class="sub">220 MHz</text>
+<text x="174" y="99" class="sub">电缆</text><text x="174" y="189" class="sub">电缆</text>
+<text x="306" y="105" class="title">ADC0 → CH0</text><text x="306" y="129" class="sub">变到 20 MHz 基带</text>
+<text x="306" y="195" class="title">ADC1 → CH1</text><text x="306" y="219" class="sub">变到 20 MHz 基带</text>
+<text x="488" y="107" class="title">粗延迟</text><text x="488" y="132" class="sub">参考：0</text>
+<text x="655" y="107" class="title">PFB / FFT</text><text x="655" y="132" class="sub">分成频率通道</text>
+<text x="876" y="107" class="title">细延迟 + 相位</text><text x="876" y="132" class="sub">参考：0</text>
+<text x="488" y="197" class="title">粗延迟</text><text x="488" y="222" class="sub">整样本移动</text>
+<text x="655" y="197" class="title">PFB / FFT</text><text x="655" y="222" class="sub">分成频率通道</text>
+<text x="876" y="197" class="title">细延迟 + 相位</text><text x="876" y="222" class="sub">不足一采样点 / 转角度</text>
+<rect x="1051" y="78" width="215" height="156" rx="10" fill="#edf5ff" stroke="#9cbfe6"/>
+<text x="1158" y="113" class="title">比较 CH1 与 CH0</text><text x="1158" y="149" fill="#1765be" font-size="19">相对相位</text><text x="1158" y="179" class="sub">≈ CH1 相位 − CH0 相位</text><text x="1158" y="209" class="sub">看补偿前后变化</text>
+</g>
+<text x="14" y="267" class="sub">两路独立电缆，不是把同一根线重复画了两次。TIME 作为输入参考，不经过这组 SPEC 补偿。</text>
+</svg></div>
+</section>
+
+<section class="card control">
+<h2>2　两个旋钮分别在做什么？ <span class="muted" style="font-size:15px;font-weight:400">这里可以试调；只改变示意图，不操作板子</span></h2>
+<div class="row">
+<div><div class="field"><label for="phase">CH1 相位</label><input id="phase" type="number" min="-180" max="180" step="1" value="90"> °</div>
+<p class="explain"><strong>像转动相量指针。</strong>+90° 就逆时针转四分之一圈；理想情况下功率不变。各频率都加同一个角度。</p></div>
+<div><div class="field"><label for="delay">CH1 总延迟</label><input id="delay" type="number" min="-100" max="100" step="0.125" value="0"> ns</div>
+<p class="explain"><strong>像给数字信号加一段延时线。</strong>正值让基带波形更晚；由粗、细延迟合起来实现。不同频率产生不同角度。</p></div>
+</div>
+<div class="buttons"><button type="button" data-p="90" data-d="0">相位 +90°</button><button type="button" data-p="-90" data-d="0">相位 −90°</button><button type="button" data-p="0" data-d="1">延迟 +1 ns</button><button type="button" data-p="0" data-d="3.125">延迟 +3.125 ns</button><button type="button" data-p="0" data-d="0">归零</button></div>
+<div class="scenario"><label for="path">假设补偿前 CH1 比 CH0 多出的相位：</label><input id="path" type="number" min="-180" max="180" step="1" value="0"> ° <button type="button" id="align">演示抵消原有 +30° 偏差</button></div>
+<div class="metrics"><div class="metric"><small>设置使相位改变多少</small><b id="change">+90.0°</b></div><div class="metric"><small>补偿前相位差（假设值）</small><b id="before">0.0°</b></div><div class="metric"><small>补偿后相位差 = 前两项之和</small><b id="after">+90.0°</b></div></div>
+</section>
+
+<section class="card">
+<div class="charts">
+<div><h2>基带波形：只画 I 分量帮助理解</h2><svg id="wave" class="plot" viewBox="0 0 760 220" role="img" aria-label="CH0参考、CH1补偿前与CH1补偿后的理论基带波形"></svg>
+<div class="legend"><span style="--c:#1765be">CH0 参考</span><span style="--c:#8d9ca9">CH1 补偿前</span><span style="--c:#bd510e">CH1 补偿后</span></div></div>
+<div><h2>相量：指针方向就是相位差</h2><svg id="phasor" class="plot" viewBox="0 0 340 220" role="img" aria-label="CH1补偿前后相对CH0的理论相量"></svg><p class="caption">CH0 方向作为 0°。示意图假定幅度与相干性理想。</p></div>
+</div>
+<p class="caption">波形、指针和数值均为理论示意，不是当前硬件数据。单个频率上的相位转动看起来像波峰移动，但固定相位不等同于对整个宽带信号加固定延迟。</p>
+</section>
+
+<section class="card">
+<h2>3　这个实验先验证旋钮，将来才用它对齐信号</h2>
+<div class="guide"><div><strong>现在：验证“设多少，就改变多少”</strong><p>先记录零补偿基线，再设 CH1 为 +90°。应该看到相对基线增加约 90°，而不是变成 0°。</p><div class="steps"><b>原相位差 B</b> → <b>设 +90°</b> → <b>约 B + 90°</b></div></div>
+<div><strong>将来：用反向设置抵消真实差异</strong><p>例如 CH1 原本比 CH0 多出 +30°，给 CH1 设 −30°，就能在选定频率上把它们拉回同相。</p><div class="steps"><b>原相位差 +30°</b> → <b>设 −30°</b> → <b>约 0°</b></div></div></div>
+<p class="note"><strong>当前实验的算式：</strong>RF 中心 200 MHz，单音 220 MHz → 基带频率 20 MHz。CH0 不调、零补偿作基线时：</p>
+<div class="equation">理论相位变化（°） = CH1 相位设置（°） − 7.2 × CH1 延迟（ns）</div>
+<p class="caption">因此延迟 +1 ns → −7.2°；320 MS/s 下一个采样点 +3.125 ns → −22.5°。本接口的相位参考在 RF 中心，不能把这个角度直接当作在 220 MHz 射频电缆上多加同样延迟的角度。</p>
+</section>
+<p class="caption">这张图不计算天线位置或跟踪天体，也不模拟量化、噪声、PFB 过渡与链路漂移。单音验证相位响应；粗延迟的样本对应关系还需要数字序列验证。<a href="../CORRECTION.md">查看操作与接口说明</a></p>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),wrap=x=>((x+180)%360+360)%360-180;
+const fmt=x=>(Math.abs(x)<0.00001?'':x>0?'+':'')+(Math.abs(x)<0.00001?0:x).toFixed(1)+'°';
+function line(x1,y1,x2,y2,color,width=1,extra=''){return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="${width}" ${extra}/>`}
+function update(){
+ const p=Number($('phase').value)||0,d=Number($('delay').value)||0,b=Number($('path').value)||0;
+ const change=p-7.2*d,a=b+change;
+ $('change').textContent=fmt(wrap(change));$('before').textContent=fmt(wrap(b));$('after').textContent=fmt(wrap(a));
+ document.querySelectorAll('[data-p]').forEach(el=>el.classList.toggle('active',Number(el.dataset.p)===p&&Number(el.dataset.d)===d));
+ let w='';
+ for(let t=0;t<=100;t+=25){const x=40+t*6.8;w+=line(x,20,x,174,'#e5ebf1')+`<text x="${x}" y="198" text-anchor="middle" font-size="13" fill="#587084">${t}</text>`}
+ w+=line(40,97,720,97,'#bccbd8')+'<text x="744" y="216" text-anchor="end" font-size="13" fill="#587084">时间 / ns（两周期）</text>';
+ for(const [angle,color,width,dash]of [[0,'#1765be',2.7,''],[b,'#8d9ca9',2.5,'stroke-dasharray="6 5"'],[a,'#bd510e',3.3,'']]){
+  let path='';for(let i=0;i<=600;i++){const t=i/6,x=40+t*6.8,y=97-66*Math.cos(2*Math.PI*20*t/1000+angle*Math.PI/180);path+=(i?'L':'M')+x.toFixed(2)+' '+y.toFixed(2)}
+  w+=`<path d="${path}" fill="none" stroke="${color}" stroke-width="${width}" ${dash}/>`;
+ }
+ $('wave').innerHTML=w;
+ const cx=162,cy=107,r=78;
+ let ph=`<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#d2dee8" stroke-width="1.5"/>`;
+ ph+=line(cx-r-15,cy,cx+r+15,cy,'#d2dee8')+line(cx,cy-r-10,cx,cy+r+10,'#d2dee8');
+ ph+='<text x="263" y="112" font-size="14" fill="#587084">0°</text><text x="162" y="17" text-anchor="middle" font-size="14" fill="#587084">+90°</text><text x="162" y="213" text-anchor="middle" font-size="14" fill="#587084">−90°</text><text x="62" y="112" text-anchor="end" font-size="14" fill="#587084">180°</text>';
+ for(const[angle,color,width]of[[0,'#1765be',2.5],[b,'#8d9ca9',2.5],[a,'#bd510e',4]]){
+  const rad=angle*Math.PI/180,x=cx+r*Math.cos(rad),y=cy-r*Math.sin(rad);ph+=line(cx,cy,x,y,color,width)+`<circle cx="${x}" cy="${y}" r="5" fill="${color}"/>`;
+ }
+ ph+=`<circle cx="${cx}" cy="${cy}" r="3.5" fill="#172e42"/>`;$('phasor').innerHTML=ph;
+ window.demoState={phase:p,delay_ns:d,path_phase_deg:b,change_deg:wrap(change),output_phase_deg:wrap(a)};
+}
+['phase','delay','path'].forEach(id=>$(id).addEventListener('input',update));
+document.querySelectorAll('[data-p]').forEach(el=>el.addEventListener('click',()=>{$('phase').value=el.dataset.p;$('delay').value=el.dataset.d;update()}));
+$('align').addEventListener('click',()=>{$('path').value=30;$('phase').value=-30;$('delay').value=0;update()});
+update();
+</script>
+</html>

@@ -1,15 +1,20 @@
 # T510 F-engine
 
-本仓库维护 T510 的唯一 current 产品。当前正式版本为 `CORE_VERSION=0x00010037`，
-支持逐 ADC 独立 TIME/SPEC 数字增益与 DSA API；bitstream 已构建上板，板载 TCXO 与
-外部 10 MHz＋PPS 的标准资格均通过。八路 50 Ω 增益—ADU 实测见
-[Stage 37 报告](reports/stages/37_01_adu_measurement.md)。
+本仓库维护 T510 的唯一 current 产品。当前源码身份为 `CORE_VERSION=0x00010038`，
+新增八路固定粗延迟、细延迟与相位补偿，以及运行中原子应用、SPEC v4 和实测相位面板。
+**新硬件构建、时序、数字验证、板载TCXO标准资格及36项自动补偿单音验收通过；面板手动验收待完成。**
 它使用 3.84 GS/s RFDC、12×抽取/插值、160/320 MS/s 复基带和 4096 通道 8-tap PFB。
-增益的 1 倍基准、50 Ω 下 8～12 ADU 标准差目标和调用示例见[增益说明](docs/GAIN_CONTROL.md)。
+默认零补偿保留现有数字尺度。操作、数值约定和验收见[固定补偿说明](docs/CORRECTION.md)，
+增益基准见[增益说明](docs/GAIN_CONTROL.md)。
 
 current 身份的唯一机器可读来源是
 [`config/t510/current_release.json`](config/t510/current_release.json)。catalog 只有
-`fengine-current`：板载 TCXO 与外部 10 MHz＋PPS 均已通过资格验证。
+`fengine-current`，已填入实际 bitstream SHA；板载TCXO的MTS两组40/40已通过，
+五种合法模式的60秒收包门禁及320/160自动补偿单音验收全部通过；外部参考资格pending，面板手动验收待完成。
+
+网页首页和 `/correction` 提供固定补偿实验工作台，`/preview` 提供频谱、波形等预览。
+工作台将参数填入、实际应用及两秒测量对比分开，支持单路调参和展开的八路原子设置。
+历史实测只保留在 reports 中。
 
 ## 稳定入口
 

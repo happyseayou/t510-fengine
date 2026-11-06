@@ -3084,7 +3084,7 @@ class T510FEngine:
     def configure_digital_scaling(self) -> dict[str, Any]:
         """Reapply the version-bound QMC profile after stopped RFDC/MTS setup."""
         if int(self.ctrl.read(self.regs.CORE_VERSION)) != CURRENT_CORE_VERSION:
-            raise RuntimeError("current QMC profile requires core 0x00010037")
+            raise RuntimeError("current QMC profile requires core 0x00010038")
         if self.read_status()["streaming"]:
             raise RuntimeError("QMC configuration requires stopped streaming")
         import xrfdc
@@ -3333,6 +3333,14 @@ class T510FEngine:
         }
         self.observation_instrument_config = config
         return config
+
+    def read_correction(self):
+        from .t510_correction import read_hardware
+        return read_hardware(self)
+
+    def apply_correction(self, request, before_mutation=None):
+        from .t510_correction import apply_hardware
+        return apply_hardware(self, request, before_mutation=before_mutation)
 
     @staticmethod
     def dac_phase_step_from_frequency(freq_hz: float, dac_sample_rate_hz: float = 320_000_000.0) -> int:

@@ -533,6 +533,7 @@ module tb_t510_fengine_top_smoke;
         reg [511:0] beat0;
         reg [511:0] beat1;
         reg [511:0] beat2;
+        reg [511:0] beat3;
         reg [31:0] rd_science;
         reg [31:0] rd_pfb_status;
         reg [31:0] rd_pfb_frames;
@@ -549,12 +550,13 @@ module tb_t510_fengine_top_smoke;
             beat0 = 512'd0;
             beat1 = 512'd0;
             beat2 = 512'd0;
+            beat3 = 512'd0;
             spec_udp_seen = 0;
             mux_seen = 0;
             slice_seen = 0;
             seen = 0;
             timeout = 0;
-            while ((seen < 3) && (timeout < 560000)) begin
+            while ((seen < 4) && (timeout < 560000)) begin
                 @(posedge clk);
                 if (dut.wide_spec_live_cmac_tvalid && dut.wide_spec_live_cmac_tready) begin
                     spec_udp_seen = spec_udp_seen + 1;
@@ -570,15 +572,17 @@ module tb_t510_fengine_top_smoke;
                         beat0 = cmac_tx_axis_tdata;
                     end else if (seen == 1) begin
                         beat1 = cmac_tx_axis_tdata;
-                    end else begin
+                    end else if (seen == 2) begin
                         beat2 = cmac_tx_axis_tdata;
+                    end else begin
+                        beat3 = cmac_tx_axis_tdata;
                     end
                     seen = seen + 1;
                 end
                 timeout = timeout + 1;
             end
 
-            if (seen != 3) begin
+            if (seen != 4) begin
                 axi_read(16'hd004, rd_science);
                 axi_read(16'h0904, rd_pfb_status);
                 axi_read(16'h0920, rd_pfb_frames);
@@ -592,7 +596,7 @@ module tb_t510_fengine_top_smoke;
                          dut.cmac_mux_axis_tvalid, dut.cmac_mux_axis_tready,
                          cmac_tx_axis_tvalid, dut.cmac_tx_axis_tready);
             end
-            `TB_CHECK_EQ(seen, 3, "top production SPEC CMAC header beats observed")
+            `TB_CHECK_EQ(seen, 4, "top production SPEC CMAC header beats observed")
             `TB_CHECK_EQ(beat0[0*8 +: 8], 8'h08, "top production SPEC dst mac byte0")
             `TB_CHECK_EQ(beat0[5*8 +: 8], 8'hb2, "top production SPEC dst mac byte5")
             `TB_CHECK_EQ(beat0[12*8 +: 8], 8'h08, "top production SPEC ethertype high")
@@ -601,8 +605,8 @@ module tb_t510_fengine_top_smoke;
             `TB_CHECK_EQ(beat0[35*8 +: 8], 8'ha8, "top production SPEC udp src port low")
             `TB_CHECK_EQ(beat0[36*8 +: 8], 8'h10, "top production SPEC udp dst port high")
             `TB_CHECK_EQ(beat0[37*8 +: 8], 8'hd4, "top production SPEC udp dst port low")
-            `TB_CHECK_EQ(beat0[42*8 +: 8], 8'h80, "top production SPEC T510 header bytes low")
-            `TB_CHECK_EQ(beat0[44*8 +: 8], 8'h02, "top production SPEC T510 version low")
+            `TB_CHECK_EQ(beat0[42*8 +: 8], 8'ha0, "top production SPEC T510 header bytes low")
+            `TB_CHECK_EQ(beat0[44*8 +: 8], 8'h04, "top production SPEC T510 version low")
             `TB_CHECK_EQ(beat0[46*8 +: 8], 8'h30, "top production SPEC T510 magic byte0")
             `TB_CHECK_EQ(beat0[49*8 +: 8], 8'h54, "top production SPEC T510 magic byte3")
             `TB_CHECK_EQ(beat1[(98-64)*8 +: 8], 8'h00, "top production SPEC quant low")
@@ -624,6 +628,10 @@ module tb_t510_fengine_top_smoke;
             `TB_CHECK((spec_status_byte1 & 8'h04) != 8'd0, "top production SPEC PFB-active status bit")
             `TB_CHECK_EQ(beat2[0*8 +: 8], 8'h08, "top production SPEC taps low")
             `TB_CHECK_EQ(beat2[1*8 +: 8], 8'h00, "top production SPEC taps high")
+            `TB_CHECK_EQ(beat2[(170-128)*8+:64],64'd0,"top reset correction model ID")
+            `TB_CHECK_EQ(beat2[(178-128)*8+:64],64'd0,"top reset correction model tag")
+            `TB_CHECK_EQ(beat3[(194-192)*8+:32],32'd1,"top reset correction spectrum valid")
+            `TB_CHECK_EQ(beat3[(198-192)*8+:32],32'd0,"top reset correction config CRC")
         end
     endtask
 

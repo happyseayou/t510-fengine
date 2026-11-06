@@ -11,8 +11,8 @@
     {
       "id": "fengine-current",
       "path": "/opt/t510-agent/current/overlay/t510_fengine.bit",
-      "sha256": "df290a2bc1cb1ec2bbd486c2f5364e31c11b907b48e46e9926f6abdffc464e12",
-      "core_version": "0x00010037",
+      "sha256": "b36dbc727eef506103d60cb6436f8ae905536aaa8dcbe2133426a247b968f8dd",
+      "core_version": "0x00010038",
       "mts_qualifications": {
         "onboard_tcxo": {
           "status": "qualified",
@@ -65,58 +65,11 @@
               "adc": 492,
               "dac": -1
             },
-            "evidence_sha256": "7e741d2065fee8a83317ab291dfac1b5a4576660eaa9bfcad883f5641c2fcfee"
+            "evidence_sha256": "ef71f08d441d4b56d82cac3fd0dc917c41ad4315e586f6a2a6727ee58af5573e"
           }
         },
         "external_10mhz": {
-          "status": "qualified",
-          "mts_adc_target_latency": 432,
-          "mts_dac_target_latency": 132,
-          "campaign": {
-            "discovery": {
-              "rfdc_reset": 20,
-              "overlay_reload": 10,
-              "lmk_reload": 10,
-              "passed": 40
-            },
-            "fixed": {
-              "rfdc_reset": 20,
-              "overlay_reload": 10,
-              "lmk_reload": 10,
-              "passed": 40
-            },
-            "observed_adc_max": 396,
-            "observed_dac_max": 96,
-            "adc_margin": 20,
-            "dac_margin": 16,
-            "dac_nominal_target": 132,
-            "dac_period_branch_ceiling": 96,
-            "dac_alignment_mode": "deterministic_target",
-            "dac_deterministic_target_feasible": true,
-            "dac_deterministic_infeasible_witness": [],
-            "lmk_settle_seconds": {
-              "discovery": 3.0,
-              "fixed": 3.0
-            },
-            "latency_quantum": 12,
-            "strict_headroom_quanta": 1,
-            "dac_sysref_t1_period": 720,
-            "frozen_evidence_bounds": {
-              "adc": {
-                "min": 372,
-                "max": 396
-              },
-              "dac": {
-                "min": 48,
-                "max": 96
-              }
-            },
-            "frozen_fixed_targets": {
-              "adc": 432,
-              "dac": 132
-            },
-            "evidence_sha256": "b5bd15e66ee37d4b142f180354fbc3ae2819a4e2da924f580a115b6eb93ce9ff"
-          }
+          "status": "pending"
         }
       },
       "profiles": [

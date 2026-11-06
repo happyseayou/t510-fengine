@@ -4,9 +4,16 @@ module tb_spec_udp_cmac512;
 
     localparam integer N_ENDPOINTS = 24;
     localparam integer N_SPEC_ROUTES = 16;
-    localparam integer FRAME_BEATS = 131;
+    localparam integer FRAME_BEATS = 132;
     localparam integer CAPTURE_PACKETS = 16;
     localparam integer CAPTURE_BEATS = FRAME_BEATS * CAPTURE_PACKETS;
+    localparam logic [63:0] SYNC_GENERATION = 64'h0123_4567_89ab_cdef;
+    localparam logic [63:0] SYNC_OBSERVATION = 64'h7654_3210_fedc_ba98;
+    localparam logic [63:0] SYNC_METADATA = 64'hbeef_cafe_1357_2468;
+    localparam logic [63:0] SYNC_STATUS = 64'hdead_babe_8765_4321;
+    localparam logic [47:0] DST_MAC = 48'h08c0_ebd5_95b2;
+    localparam logic [47:0] SRC_MAC = 48'h0200_0000_0001;
+    localparam logic [63:0] UNIX_SECONDS = 64'h1122_3344_5566_7788;
     localparam logic [63:0] SAMPLE0_BASE = 64'h0000_0020_0000_0000;
 
     logic s_clk = 1'b0;
@@ -193,6 +200,7 @@ module tb_spec_udp_cmac512;
         .TOKEN_FIFO_DEPTH(64),
         .TOKEN_COUNT_W(7)
     ) dut (
+        .correction_extra({32'd1,32'h12345678,64'd4096,64'd22,64'd7}),
         .s_clk(s_clk),
         .s_rst_n(s_rst_n),
         .s_clear(s_clear),
@@ -202,12 +210,12 @@ module tb_spec_udp_cmac512;
         .global_input0(16'h0000),
         .epoch_mode(16'd1),
         .packet_flags(16'h000a),
-        .unix_seconds(64'h1122_3344_5566_7788),
+        .unix_seconds(UNIX_SECONDS),
         .pps_count(64'h0000_0000_0000_4567),
-        .sync_generation(64'd0),
-        .sync_observation_tag(64'd0),
-        .sync_metadata(64'd0),
-        .sync_status(64'd0),
+        .sync_generation(SYNC_GENERATION),
+        .sync_observation_tag(SYNC_OBSERVATION),
+        .sync_metadata(SYNC_METADATA),
+        .sync_status(SYNC_STATUS),
         .quant_mode(16'd0),
         .scale_mode(16'd2),
         .scale_id(32'h1234_5678),
@@ -220,7 +228,7 @@ module tb_spec_udp_cmac512;
         .spec_sample_rate_hz(32'd100_000_000),
         .spec_status_flags(32'h0000_0100),
         .chan_split(32'd2048),
-        .src_mac(48'h0200_0000_0001),
+        .src_mac(SRC_MAC),
         .src_ip(32'h0a00_0101),
         .endpoint_enable(endpoint_enable),
         .endpoint_ip_vec(endpoint_ip_vec),
@@ -313,8 +321,33 @@ module tb_spec_udp_cmac512;
 
         `TB_CHECK_EQ(out_count, CAPTURE_BEATS, "SPEC CMAC beat count");
         `TB_CHECK_EQ(last_index, CAPTURE_BEATS - 1, "SPEC CMAC last index");
-        `TB_CHECK_EQ(captured_keep[FRAME_BEATS-1], 64'h0000_03ff_ffff_ffff, "SPEC tail tkeep");
+        `TB_CHECK_EQ(captured_keep[FRAME_BEATS-1], 64'h0000_0000_0000_03ff, "SPEC tail tkeep");
         `TB_CHECK_EQ(captured_last[FRAME_BEATS-1], 1'b1, "SPEC first frame tlast");
+
+        // Exercise independent, nonzero time and sync fields on every block.
+        // Checking the actual wire bytes catches overlapping internal token
+        // fields even when their matching getter uses the same wrong offset.
+        for (integer packet=0;packet<CAPTURE_PACKETS;packet=packet+1) begin
+            for (integer byte_index=0;byte_index<6;byte_index=byte_index+1) begin
+                check_frame_byte(packet,byte_index,DST_MAC[(5-byte_index)*8+:8],"SPEC destination MAC intact");
+                check_frame_byte(packet,6+byte_index,SRC_MAC[(5-byte_index)*8+:8],"SPEC source MAC intact");
+            end
+            for (integer byte_index=0;byte_index<8;byte_index=byte_index+1) begin
+                check_frame_byte(packet,58+byte_index,UNIX_SECONDS[byte_index*8+:8],"SPEC unix time intact");
+                check_frame_byte(packet,138+byte_index,SYNC_GENERATION[byte_index*8+:8],"SPEC sync generation intact");
+                check_frame_byte(packet,146+byte_index,SYNC_OBSERVATION[byte_index*8+:8],"SPEC sync observation intact");
+                check_frame_byte(packet,154+byte_index,SYNC_METADATA[byte_index*8+:8],"SPEC sync metadata intact");
+                check_frame_byte(packet,162+byte_index,SYNC_STATUS[byte_index*8+:8],"SPEC sync status intact");
+                check_frame_byte(packet,170+byte_index,(64'd7>>(byte_index*8)),"SPEC all-block correction ID intact");
+                check_frame_byte(packet,178+byte_index,(64'd22>>(byte_index*8)),"SPEC all-block model tag intact");
+                check_frame_byte(packet,186+byte_index,(64'd4096>>(byte_index*8)),"SPEC all-block effective time intact");
+                check_frame_byte(packet,194+byte_index,(64'h1234567800000001>>(byte_index*8)),"SPEC all-block CRC/validity intact");
+            end
+            check_frame_byte(packet,102,8'd1,"SPEC time_count intact");
+            check_frame_byte(packet,103,8'd0,"SPEC time_count high intact");
+            for (integer byte_index=0;byte_index<8192;byte_index=byte_index+1)
+                check_frame_byte(packet,202+byte_index,byte_index[7:0],"SPEC IQ payload intact across header/payload boundaries");
+        end
 
         check_frame_byte(0, 34, 8'h0f, "SPEC packet0 src port high");
         check_frame_byte(0, 35, 8'ha8, "SPEC packet0 src port low");
@@ -325,8 +358,8 @@ module tb_spec_udp_cmac512;
         check_frame_byte(15, 36, 8'h10, "SPEC packet15 dst port high");
         check_frame_byte(15, 37, 8'he3, "SPEC packet15 dst port low");
 
-        check_frame_byte(0, 42, 8'h80, "SPEC T510 header bytes low");
-        check_frame_byte(0, 44, 8'h02, "SPEC T510 version low");
+        check_frame_byte(0, 42, 8'ha0, "SPEC T510 header bytes low");
+        check_frame_byte(0, 44, 8'h04, "SPEC T510 version low");
         check_frame_byte(0, 46, 8'h30, "SPEC T510 magic byte0");
         check_frame_byte(0, 49, 8'h54, "SPEC T510 magic byte3");
         check_frame_byte(0, 56, 8'hbb, "SPEC board byte");
@@ -349,13 +382,18 @@ module tb_spec_udp_cmac512;
         check_frame_byte(0, 128, 8'h00, "SPEC taps low");
         check_frame_byte(15, 116, 8'h0f, "SPEC final block_index low");
 
-        check_frame_byte(0, 170, 8'h00, "SPEC payload byte0");
-        check_frame_byte(0, 170 + 8191, 8'hff, "SPEC payload final byte");
+        check_frame_byte(0, 170, 8'h07, "correction id");
+        check_frame_byte(0, 178, 8'h16, "correction model tag");
+        check_frame_byte(0, 187, 8'h10, "correction effective sample0");
+        check_frame_byte(0, 194, 8'h01, "correction flags");
+        check_frame_byte(0, 198, 8'h78, "correction CRC");
+        check_frame_byte(0, 202, 8'h00, "SPEC payload byte0");
+        check_frame_byte(0, 202 + 8191, 8'hff, "SPEC payload final byte");
 
         `TB_CHECK_EQ(packet_count, 32'd16, "SPEC packet_count");
-        `TB_CHECK_EQ(udp_byte_count, 32'd133120, "SPEC UDP byte count");
+        `TB_CHECK_EQ(udp_byte_count, 32'd133632, "SPEC UDP byte count");
         `TB_CHECK_EQ(frame_built_count, 32'd16, "SPEC frame built count");
-        `TB_CHECK_EQ(frame_byte_count, 32'd133792, "SPEC frame byte count");
+        `TB_CHECK_EQ(frame_byte_count, 32'd134304, "SPEC frame byte count");
         `TB_CHECK_EQ(frame_dropped_count, 32'd0, "SPEC no frame drops");
         `TB_CHECK_EQ(route_miss_count, 32'd0, "SPEC no route miss");
         `TB_CHECK_EQ(route_error_count, 32'd0, "SPEC no route error");

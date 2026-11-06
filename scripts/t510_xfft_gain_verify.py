@@ -22,7 +22,7 @@ class Outputs(C.Structure):
 def sha(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 
-def verify(prefix,vendor,ip):
+def verify(prefix,vendor,ip,correction_case=0):
     report=Path(str(prefix)+'-verified.json');report.unlink(missing_ok=True)
     text=ip.read_text()
     for key,value in GENERICS.items():
@@ -60,16 +60,21 @@ def verify(prefix,vendor,ip):
                 for k in range(4096):
                     i,q=ore[k]*32768,oim[k]*32768
                     if i!=int(i) or q!=int(q):raise RuntimeError('non-IQ16 model output')
+                    if correction_case and frame == 1:
+                        # Exact +90 degree multiplication still saturates the
+                        # unrepresentable negation of IQ16 -32768.
+                        i,q=max(-32768,min(32767,-q)),i
                     expected=(int(i)&65535)|((int(q)&65535)<<16)
                     actual=(outs[frame*4096+k]>>(lane*32))&0xffffffff
                     if actual!=expected:raise RuntimeError(f'XFFT mismatch frame={frame} lane={lane} bin={k}: {actual:x}!={expected:x}')
         finally:destroy(state)
     result=dict(status='PASS',frames=2,lanes=8,complex_cells=65536,mismatches=0,
-                generics=GENERICS,schedule=list(schedule),sha256={str(p):sha(p) for p in
+                generics=GENERICS,schedule=list(schedule),correction_case=correction_case,sha256={str(p):sha(p) for p in
                 [input_path,output_path,ip,vendor/'libgmp.so.11',vendor/'libIp_xfft_v9_1_bitacc_cmodel.so']})
     report.write_text(json.dumps(result,indent=2)+'\n');return result
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--prefix',type=Path,required=True)
     p.add_argument('--vendor',type=Path,required=True);p.add_argument('--ip',type=Path,required=True)
-    a=p.parse_args();print(json.dumps(verify(a.prefix.resolve(),a.vendor.resolve(),a.ip.resolve())))
+    p.add_argument('--correction-case',type=int,choices=(0,1),default=0)
+    a=p.parse_args();print(json.dumps(verify(a.prefix.resolve(),a.vendor.resolve(),a.ip.resolve(),a.correction_case)))

@@ -15,7 +15,7 @@ from typing import Any, Iterable
 from .t510_fengine import T510FEngine
 
 
-EXPECTED_CORE_VERSION = 0x0001_0037
+EXPECTED_CORE_VERSION = 0x0001_0038
 TIME_DST_PORT_BASE = 4300
 SPEC_DST_PORT_BASE = 4308
 TIME_FLOW_COUNT = 8
@@ -495,6 +495,12 @@ class FEngineController:
             "mute_duration_us": (finished_ns - muted_ns) / 1_000.0,
             "transaction_duration_us": (finished_ns - started_ns) / 1_000.0,
         }
+
+    def read_correction(self):
+        return self.require_core().read_correction()
+
+    def apply_correction(self, request, before_mutation=None):
+        return self.require_core().apply_correction(request, before_mutation=before_mutation)
 
     def read_dac_channels(self, *, center_mhz: float | None = None) -> dict[str, Any]:
         """Return register-derived DAC state without relying on ``self.config``."""

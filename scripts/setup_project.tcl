@@ -20,6 +20,7 @@ set rtl_files [list \
     [file join $repo_root rtl science_decim2_halfband_aa.sv] \
     [file join $repo_root rtl science_rate_selector.sv] \
     [file join $repo_root rtl adc_gain.sv] \
+    [file join $repo_root rtl fengine_correction.sv] \
     [file join $repo_root rtl requantizer.sv] \
     [file join $repo_root rtl monitor_counters.sv] \
     [file join $repo_root rtl pfb_channelizer.sv] \

@@ -1,4 +1,5 @@
 pub mod autocorrelation;
+pub mod correction;
 pub mod crosscorrelation;
 pub mod time_capture;
 
@@ -6,10 +7,12 @@ use serde::{Deserialize, Serialize};
 
 pub const MAGIC: u32 = 0x5435_3130;
 pub const HEADER_BYTES: usize = 128;
+pub const SPEC_HEADER_BYTES_V4: usize = 160;
 pub const TIME_PAYLOAD_BYTES: usize = 8192;
 pub const TIME_UDP_PAYLOAD_BYTES: usize = HEADER_BYTES + TIME_PAYLOAD_BYTES;
 pub const SPEC_PAYLOAD_BYTES: usize = 8192;
 pub const SPEC_UDP_PAYLOAD_BYTES: usize = HEADER_BYTES + SPEC_PAYLOAD_BYTES;
+pub const SPEC_UDP_PAYLOAD_BYTES_V4: usize = SPEC_HEADER_BYTES_V4 + SPEC_PAYLOAD_BYTES;
 pub const TIME_NINPUT: usize = 8;
 pub const TIME_SUBSAMPLES_PER_BEAT: usize = 4;
 pub const TIME_WORD64_PER_BEAT: usize = 16;
@@ -166,7 +169,7 @@ fn samples_per_cycle(sample_rate_hz: f64, frequency_hz: f64) -> f64 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct T510Header {
     pub magic: u32,
     pub version: u16,
@@ -202,7 +205,23 @@ pub struct T510Header {
     pub sync_observation_tag: u64,
     pub sync_metadata: u64,
     pub sync_status: u64,
+    #[serde(default)] pub correction_id: u64,
+    #[serde(default)] pub correction_model_tag: u64,
+    #[serde(default)] pub correction_effective_sample0: u64,
+    #[serde(default)] pub correction_crc32: u32,
+    #[serde(default = "correction_valid_default")] pub correction_flags: u32,
 }
+fn correction_valid_default() -> u32 { 1 }
+impl T510Header {
+    pub fn correction_valid(&self) -> bool { self.version < 4 || self.correction_flags == 1 }
+    pub fn correction_identity(&self) -> (u64,u64,u32) { (self.correction_id,self.correction_model_tag,self.correction_crc32) }
+}
+fn correction_words(payload: &[u8], version: u16, stream: u16, bytes: u16) -> Option<[u64;4]> {
+    if version != 4 { return (bytes as usize == HEADER_BYTES).then_some([0,0,0,1]); }
+    if stream != STREAM_SPEC || bytes as usize != SPEC_HEADER_BYTES_V4 || payload.len() < SPEC_HEADER_BYTES_V4 { return None; }
+    Some(std::array::from_fn(|i| u64::from_le_bytes(payload[128+i*8..136+i*8].try_into().unwrap())))
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FastPacketError {
@@ -334,6 +353,8 @@ pub fn parse_t510_header(udp_payload: &[u8]) -> Result<T510Header, String> {
     let word10 = words[10];
     let word11 = words[11];
     let word15 = words[15];
+    let extension = correction_words(udp_payload, ((word0 >> 16) & 0xffff) as u16,
+        ((word1 >> 32) & 0xffff) as u16, (word0 & 0xffff) as u16);
     let header = T510Header {
         magic: (word0 >> 32) as u32,
         version: ((word0 >> 16) & 0xffff) as u16,
@@ -369,17 +390,22 @@ pub fn parse_t510_header(udp_payload: &[u8]) -> Result<T510Header, String> {
         sync_observation_tag: words[13],
         sync_metadata: words[14],
         sync_status: words[15],
+        correction_id: extension.unwrap_or([0;4])[0],
+        correction_model_tag: extension.unwrap_or([0;4])[1],
+        correction_effective_sample0: extension.unwrap_or([0;4])[2],
+        correction_crc32: (extension.unwrap_or([0;4])[3] >> 32) as u32,
+        correction_flags: extension.unwrap_or([0;4])[3] as u32,
     };
     if header.magic != MAGIC {
         return Err(format!("bad T510 magic 0x{:08x}", header.magic));
     }
-    if header.version != 2 && header.version != 3 {
+    if header.version != 2 && header.version != 3 && header.version != 4 {
         return Err(format!(
             "unsupported T510 header version {}",
             header.version
         ));
     }
-    if header.header_bytes as usize != HEADER_BYTES {
+    if extension.is_none() {
         return Err(format!("unexpected header_bytes {}", header.header_bytes));
     }
     Ok(header)
@@ -389,11 +415,11 @@ pub fn validate_common_payload_bounds(
     header: &T510Header,
     udp_payload_len: usize,
 ) -> Result<(), String> {
-    if udp_payload_len < HEADER_BYTES + header.payload_bytes as usize {
+    if udp_payload_len < header.header_bytes as usize + header.payload_bytes as usize {
         return Err(format!(
             "truncated T510 payload: available {}, needed {}",
             udp_payload_len,
-            HEADER_BYTES + header.payload_bytes as usize
+            header.header_bytes as usize + header.payload_bytes as usize
         ));
     }
     Ok(())
@@ -424,11 +450,11 @@ pub fn validate_time_header(header: &T510Header, udp_payload_len: usize) -> Resu
             header.payload_bytes, TIME_PAYLOAD_BYTES
         ));
     }
-    if udp_payload_len < HEADER_BYTES + header.payload_bytes as usize {
+    if udp_payload_len < header.header_bytes as usize + header.payload_bytes as usize {
         return Err(format!(
             "truncated TIME payload: available {}, needed {}",
             udp_payload_len,
-            HEADER_BYTES + header.payload_bytes as usize
+            header.header_bytes as usize + header.payload_bytes as usize
         ));
     }
     Ok(())
@@ -506,11 +532,11 @@ pub fn validate_spec_header(header: &T510Header, udp_payload_len: usize) -> Resu
             expected, header.payload_bytes
         ));
     }
-    if udp_payload_len < HEADER_BYTES + header.payload_bytes as usize {
+    if udp_payload_len < header.header_bytes as usize + header.payload_bytes as usize {
         return Err(format!(
             "truncated SPEC payload: available {}, needed {}",
             udp_payload_len,
-            HEADER_BYTES + header.payload_bytes as usize
+            header.header_bytes as usize + header.payload_bytes as usize
         ));
     }
     Ok(())
@@ -535,6 +561,8 @@ pub fn parse_t510_header_fast(udp_payload: &[u8]) -> Result<T510Header, FastPack
     let word10 = words[10];
     let word11 = words[11];
     let word15 = words[15];
+    let extension = correction_words(udp_payload, ((word0 >> 16) & 0xffff) as u16,
+        ((word1 >> 32) & 0xffff) as u16, (word0 & 0xffff) as u16);
     let header = T510Header {
         magic: (word0 >> 32) as u32,
         version: ((word0 >> 16) & 0xffff) as u16,
@@ -570,14 +598,19 @@ pub fn parse_t510_header_fast(udp_payload: &[u8]) -> Result<T510Header, FastPack
         sync_observation_tag: words[13],
         sync_metadata: words[14],
         sync_status: words[15],
+        correction_id: extension.unwrap_or([0;4])[0],
+        correction_model_tag: extension.unwrap_or([0;4])[1],
+        correction_effective_sample0: extension.unwrap_or([0;4])[2],
+        correction_crc32: (extension.unwrap_or([0;4])[3] >> 32) as u32,
+        correction_flags: extension.unwrap_or([0;4])[3] as u32,
     };
     if header.magic != MAGIC {
         return Err(FastPacketError::BadT510Magic);
     }
-    if header.version != 2 && header.version != 3 {
+    if header.version != 2 && header.version != 3 && header.version != 4 {
         return Err(FastPacketError::UnsupportedT510Version);
     }
-    if header.header_bytes as usize != HEADER_BYTES {
+    if extension.is_none() {
         return Err(FastPacketError::UnexpectedT510HeaderBytes);
     }
     Ok(header)
@@ -599,7 +632,7 @@ pub fn validate_time_header_fast(
     if header.payload_bytes as usize != TIME_PAYLOAD_BYTES {
         return Err(FastPacketError::UnexpectedPayloadBytes);
     }
-    if udp_payload_len < HEADER_BYTES + header.payload_bytes as usize {
+    if udp_payload_len < header.header_bytes as usize + header.payload_bytes as usize {
         return Err(FastPacketError::TruncatedTimePayload);
     }
     Ok(())
@@ -632,7 +665,7 @@ pub fn validate_spec_header_fast(
     if expected != header.payload_bytes as usize {
         return Err(FastPacketError::UnexpectedPayloadBytes);
     }
-    if udp_payload_len < HEADER_BYTES + header.payload_bytes as usize {
+    if udp_payload_len < header.header_bytes as usize + header.payload_bytes as usize {
         return Err(FastPacketError::TruncatedSpecPayload);
     }
     Ok(())
@@ -723,7 +756,7 @@ pub fn spec_payload_complex_offset(
     if input >= ninput {
         return Err("input out of range for SPEC payload".to_string());
     }
-    Ok(HEADER_BYTES + (((time_idx * chan_count + chan_idx) * ninput + input) * 4))
+    Ok(header.header_bytes as usize + (((time_idx * chan_count + chan_idx) * ninput + input) * 4))
 }
 
 pub fn decode_spectrum_values<F>(
@@ -1248,5 +1281,45 @@ mod tests {
             parse_t510_time_header_fast(&payload),
             Err(FastPacketError::TruncatedTimePayload)
         );
+    }
+}
+
+#[cfg(test)]
+mod correction_protocol_tests {
+    use super::*;
+    fn packet(version:u16)->Vec<u8> {
+        let bytes=if version==4 {160} else {128};
+        let mut words=[0u64;20];
+        words[0]=((MAGIC as u64)<<32)|((version as u64)<<16)|bytes as u64;
+        words[1]=1u64<<48;
+        words[7]=(256u64<<48)|(1u64<<32)|(8u64<<16);
+        words[8]=8192;
+        words[9]=(0xf101u64<<48)|(4096u64<<32)|16;
+        words[10]=(8u64<<48)|(0x556u64<<32)|(1u64<<10);
+        words[11]=320_000_000u64<<32;
+        words[16]=u64::MAX-1;words[17]=u64::MAX;words[18]=4096;
+        words[19]=(0x12345678u64<<32)|1;
+        let mut result=words[..bytes/8].iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
+        result.resize(bytes+8192,0);result[bytes..bytes+2].copy_from_slice(&123i16.to_le_bytes());result
+    }
+    #[test]
+    fn new_header_preserves_identifiers_and_uses_actual_payload_offset() {
+        let packet=packet(4);let header=parse_t510_header(&packet).unwrap();
+        assert_eq!(header,parse_t510_header_fast(&packet).unwrap());
+        assert_eq!(header.correction_id,u64::MAX-1);assert_eq!(header.correction_model_tag,u64::MAX);
+        assert_eq!(header.correction_crc32,0x12345678);assert!(header.correction_valid());
+        assert_eq!(spec_payload_complex_offset(&header,0,0,0).unwrap(),160);
+        validate_spec_header_fast(&header,packet.len()).unwrap();
+        let mut first=None;
+        decode_spectrum_values(&packet,&header,|adc,bin,amp,_,_|{if adc==0&&bin==0 {first=Some(amp);}}).unwrap();
+        assert_eq!(first,Some(123.0));
+        assert!(parse_t510_header_fast(&packet[..159]).is_err());
+        assert!(validate_spec_header_fast(&header,packet.len()-1).is_err());
+    }
+    #[test]
+    fn historical_headers_have_unity_correction_and_transition_is_invalid() {
+        for v in [2,3] {let h=parse_t510_header_fast(&packet(v)).unwrap();assert_eq!(h.correction_id,0);assert!(h.correction_valid());}
+        let mut p=packet(4);p[152..156].copy_from_slice(&2u32.to_le_bytes());
+        assert!(!parse_t510_header_fast(&p).unwrap().correction_valid());
     }
 }

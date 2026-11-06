@@ -562,3 +562,52 @@ impl GainRequest {
         Ok(())
     }
 }
+
+mod decimal_u64 {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64,D::Error> {
+        #[derive(Deserialize)] #[serde(untagged)] enum Input { Number(u64), Text(String) }
+        match Input::deserialize(d)? {
+            Input::Number(n) => Ok(n),
+            Input::Text(s) => s.parse().map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectionChannel {
+    pub adc: u8,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub delay_ns: Option<f64>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub phase_deg: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectionRequest {
+    pub expected_board_id: u16,
+    #[serde(with="decimal_u64")]
+    pub expected_correction_id: u64,
+    #[serde(default, with="decimal_u64")]
+    pub model_tag: u64,
+    pub channels: Vec<CorrectionChannel>,
+}
+
+impl CorrectionRequest {
+    pub fn validate(&self) -> Result<(),String> {
+        if self.channels.is_empty() || self.channels.len()>8 { return Err("channels must contain 1..8 updates".into()); }
+        let mut seen=HashSet::new();
+        for row in &self.channels {
+            if row.adc>7 || !seen.insert(row.adc) { return Err("adc must be unique and in 0..7".into()); }
+            if row.delay_ns.is_none() && row.phase_deg.is_none() { return Err("empty correction update".into()); }
+            if let Some(d)=row.delay_ns { if !d.is_finite() || d.abs()>25593.75 { return Err("delay outside hardware range".into()); } }
+            if let Some(p)=row.phase_deg { if !p.is_finite() || !(-180.0..=180.0).contains(&p) { return Err("phase must be in [-180,180]".into()); } }
+        }
+        Ok(())
+    }
+}

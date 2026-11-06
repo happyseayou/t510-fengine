@@ -67,4 +67,4 @@ TIME 在分流后、打包前乘增益；SPEC 在 PFB 宽位累加结果量化�
 | 0xE460 / 0xE480 | TIME / SPEC 已提交 bank，各八个寄存器 |
 | 0xE4A0 / 0xE4C0 | TIME / SPEC 计数快照，各八个寄存器 |
 
-倍率寄存器是无符号 Q5.12，合法码 256～65536。bank 在请求至 ACK 期间保持稳定；仅两域 ACK 返回且无 dirty 才能启动。新 core 为 0x00010037；板载 TCXO 和外部 10 MHz 的 MTS、五模式资格已通过，详见[执行报告](../reports/stages/37_00_execution_index.md)。
+倍率寄存器是无符号 Q5.12，合法码 256～65536。bank 在请求至 ACK 期间保持稳定；仅两域 ACK 返回且无 dirty 才能启动。current 源码身份为 0x00010038，新增固定补偿但保留 1 倍数字尺度；新产物需重新构建和资格验证。历史 0x00010037 的结果见[执行报告](../reports/stages/37_00_execution_index.md)，不得作为新版本资格证明。

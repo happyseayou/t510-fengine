@@ -1142,6 +1142,7 @@ mod tests {
             sync_observation_tag: 0,
             sync_metadata: 0,
             sync_status: 0,
+            correction_id: 0, correction_model_tag: 0, correction_effective_sample0: 0, correction_crc32: 0, correction_flags: 1,
         };
         assert!(!worker.ingest(&header, &payload, 0).unwrap());
         let result = worker.result.as_ref().unwrap();

@@ -13,7 +13,7 @@ use config::{HelperBitstream, RuntimeConfig};
 use model::{
     CalibrationRequest, ClockDiagnosticPrepareRequest, ClockDiagnosticRestoreRequest,
     ClockReference, ConfigureRequest, DacRequest, DiagnosticMutationRequest,
-    ExpectedBoardRequest, GainRequest, Ocb1Request, OutputLoadRequest, ScheduledSyncPrepareRequest,
+    ExpectedBoardRequest, GainRequest, CorrectionRequest, Ocb1Request, OutputLoadRequest, ScheduledSyncPrepareRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -417,6 +417,9 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
                     "state_path": "/run/t510-ref-watchdog.json",
                     "start_arm_fail_closed": true
                 },
+                "fixed_correction": {"supported": true, "live_apply": true,
+                    "inputs": 8, "delay_samples_min": -4095, "delay_samples_max": 4095,
+                    "time_varying": false, "scheduled_apply": false, "multiboard_verified": false},
                 "delay_schedule": false,
                 "maintenance_lease": false
             },
@@ -761,6 +764,18 @@ async fn power_thermal_telemetry(
             "records": rows,
         }),
     ))
+}
+
+async fn correction_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    run_hardware(&state, "correction-status", &state.runtime.default_bitstream().helper,
+                 json!({}), state.runtime.config.operation_timeout_seconds).await
+}
+
+async fn correction_apply(State(state): State<AppState>, payload: Result<Json<CorrectionRequest>,JsonRejection>) -> Result<Json<Value>,ApiError> {
+    let Json(request)=payload.map_err(|e| json_rejection(&state,e))?;
+    request.validate().map_err(|message| ApiError::new(&state,StatusCode::BAD_REQUEST,"SCHEMA_VALIDATION_FAILED",message,None))?;
+    run_hardware(&state,"correction-apply",&state.runtime.default_bitstream().helper,
+        serde_json::to_value(request).expect("correction request"),state.runtime.config.operation_timeout_seconds).await
 }
 
 async fn gain_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -1298,6 +1313,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/capabilities", get(capabilities))
         .route("/api/v2/bitstreams", get(bitstreams))
         .route("/api/v2/status", get(status))
+        .route("/api/v2/correction", get(correction_status).post(correction_apply))
         .route("/api/v2/gain", get(gain_status).post(gain_apply))
         .route("/api/v2/rfdc/calibration", get(calibration_status))
         .route("/api/v2/rfdc/calibration/monitor", get(calibration_monitor))
@@ -1899,6 +1915,25 @@ mod tests {
             .uri("/api/v2/gain").header("content-type","application/json")
             .body(Body::from(r#"{"expected_board_id":0,"receiver_stream_accepting":false,"channels":[]}"#)).unwrap()).await.unwrap();
         assert_eq!(response.status(),StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn correction_routes_validate_and_dispatch_full_u64_identity() {
+        let (_temp,state)=fixture("#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"result\":{\"command\":\"%s\"}}' \"$1\"\n",2);
+        for (method,body,status) in [("GET",None,StatusCode::OK),
+            ("POST",Some(json!({"expected_board_id":1,"expected_correction_id":"18446744073709551614","model_tag":"18446744073709551615","channels":[{"adc":1,"phase_deg":90}]})),StatusCode::OK),
+            ("POST",Some(json!({"expected_board_id":1,"expected_correction_id":"0","channels":[]})),StatusCode::BAD_REQUEST),
+            ("POST",Some(json!({"expected_board_id":1,"expected_correction_id":"0","channels":[{"adc":0,"delay_ns":0},{"adc":0,"phase_deg":1}]})),StatusCode::BAD_REQUEST),
+            ("POST",Some(json!({"expected_board_id":1,"expected_correction_id":"0","delay_rate":0,"channels":[{"adc":0,"delay_ns":0}]})),StatusCode::BAD_REQUEST)] {
+            let response=app(state.clone()).oneshot(axum::http::Request::builder().method(method)
+                .uri("/api/v2/correction").header("content-type","application/json")
+                .body(Body::from(body.map(|b|b.to_string()).unwrap_or_default())).unwrap()).await.unwrap();
+            assert_eq!(response.status(),status);
+            if status==StatusCode::OK {
+                let bytes=response.into_body().collect().await.unwrap().to_bytes();
+                assert!(String::from_utf8_lossy(&bytes).contains(if method=="GET" {"correction-status"} else {"correction-apply"}));
+            }
+        }
     }
 
     #[test]

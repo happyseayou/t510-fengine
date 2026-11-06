@@ -530,7 +530,7 @@ module tb_feng_ctrl_axi;
         reset_dut();
 
         axi_read(16'h0000, rd);
-        `TB_CHECK_EQ(rd, 32'h0001_0037, "CORE_VERSION current")
+        `TB_CHECK_EQ(rd, 32'h0001_0038, "CORE_VERSION current")
         axi_read(16'he460, rd);
         `TB_CHECK_EQ(rd, 32'd4096, "default TIME gain")
         axi_write(16'he420, 32'd4915);

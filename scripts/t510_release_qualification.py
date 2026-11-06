@@ -117,6 +117,7 @@ class QualificationQueue:
     def validate_package(self) -> dict:
         required = [
             "bin/t510-board-agent", "overlay/t510_fengine.bit", "overlay/t510_fengine.hwh",
+            "python/t510_correction.py",
             "config/config.example.json", "config/current_release.json",
             "config/qualification-template.json", "deploy/install-on-board.sh",
             "scripts/pynq_t510_mts_campaign.py", "scripts/t510_finalize_catalog.py",

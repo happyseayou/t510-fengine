@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
 const HEADER_BYTES: usize = 128;
 const CELLS_PER_BLOCK: usize = SPEC_BLOCK_CHANS as usize * TIME_NINPUT;
 // Give every fanout worker time to observe the new capture generation before
@@ -547,7 +548,7 @@ impl AutocorrelationController {
             self.fail(generation, &error);
             return;
         }
-        if udp_payload.len() < HEADER_BYTES + CELLS_PER_BLOCK * 4 {
+        if udp_payload.len() < header.header_bytes as usize + CELLS_PER_BLOCK * 4 {
             self.fail(
                 generation,
                 "validated SPEC payload is truncated in autocorrelation ingest",
@@ -608,7 +609,11 @@ impl AutocorrelationController {
                     end_bucket: config.end_bucket,
                     bucket_width_ticks: config.bucket_width_ticks,
                     native_bucket_count: config.native_bucket_count,
-                    board_id: header.board_id,
+            board_id: header.board_id,
+                    correction_id: header.correction_id,
+                    correction_model_tag: header.correction_model_tag,
+                    correction_crc32: header.correction_crc32,
+                    correction_effective_sample0: header.correction_effective_sample0,
                     product_id: header.product_id,
                     pfb_taps: header.pfb_taps,
                     fft_shift: header.fft_shift,
@@ -749,6 +754,7 @@ fn update_atomic_max(target: &AtomicUsize, value: usize) {
 }
 
 fn validate_live_header(header: &T510Header, config: &HotConfig) -> Result<(), String> {
+    if !header.correction_valid() { return Err("invalid correction frame during formal measurement".into()); }
     if header.stream_type != STREAM_SPEC
         || header.nchan != SPEC_NCHAN
         || header.block_count != SPEC_BLOCK_COUNT
@@ -800,6 +806,7 @@ fn validate_live_header(header: &T510Header, config: &HotConfig) -> Result<(), S
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CaptureIdentity {
+    correction: (u64,u64,u32),
     board_id: u16,
     product_id: u16,
     pfb_taps: u16,
@@ -815,6 +822,7 @@ struct CaptureIdentity {
 impl CaptureIdentity {
     fn from_header(header: &T510Header) -> Self {
         Self {
+            correction: header.correction_identity(),
             board_id: header.board_id,
             product_id: header.product_id,
             pfb_taps: header.pfb_taps,
@@ -944,9 +952,9 @@ impl BucketAccumulator {
                 AUTOCORRELATION_MAX_NATIVE_BUCKET_FRAMES
             ));
         }
-        let payload_end = HEADER_BYTES + CELLS_PER_BLOCK * 4;
+        let payload_end = header.header_bytes as usize + CELLS_PER_BLOCK * 4;
         let cell_bytes = udp_payload
-            .get(HEADER_BYTES..payload_end)
+            .get(header.header_bytes as usize..payload_end)
             .ok_or_else(|| "SPEC payload ended inside autocorrelation cell loop".to_string())?;
         for (cell, bytes) in self.cells.iter_mut().zip(cell_bytes.chunks_exact(4)) {
             let i = i16::from_le_bytes([bytes[0], bytes[1]]);
@@ -1499,6 +1507,10 @@ struct CaptureStart {
     scale_id: u32,
     sync_generation: u64,
     sync_observation_tag: u64,
+    correction_id: u64,
+    correction_model_tag: u64,
+    correction_crc32: u32,
+    correction_effective_sample0: u64,
 }
 
 #[derive(Debug)]
@@ -2666,6 +2678,7 @@ mod tests {
             sync_observation_tag: 0,
             sync_metadata: 0,
             sync_status: 0,
+            correction_id: 0, correction_model_tag: 0, correction_effective_sample0: 0, correction_crc32: 0, correction_flags: 1,
         }
     }
 

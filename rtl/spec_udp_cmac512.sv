@@ -9,6 +9,7 @@ module spec_udp_cmac512 #(
     parameter integer TOKEN_FIFO_DEPTH   = 16,
     parameter integer TOKEN_COUNT_W      = 5
 ) (
+    input wire [255:0] correction_extra,
     input  wire                         s_clk,
     input  wire                         s_rst_n,
     input  wire                         s_clear,
@@ -85,7 +86,7 @@ module spec_udp_cmac512 #(
 
     localparam integer PAYLOAD_BEATS       = 64;
     localparam integer PAYLOAD_BYTES       = 8192;
-    localparam integer T510_HEADER_BYTES   = 128;
+    localparam integer T510_HEADER_BYTES   = 160;
     localparam integer UDP_PAYLOAD_BYTES   = T510_HEADER_BYTES + PAYLOAD_BYTES;
     localparam integer UDP_HEADER_BYTES    = 8;
     localparam integer IPV4_HEADER_BYTES   = 20;
@@ -110,7 +111,7 @@ module spec_udp_cmac512 #(
     localparam [15:0] STREAM_SPEC          = 16'd0;
     localparam [15:0] PRODUCT_FENGINE_IQ16 = 16'hf101;
     localparam [15:0] LOCAL_NINPUT         = 16'd8;
-    localparam integer TOKEN_W             = 1088;
+    localparam integer TOKEN_W             = 1344;
 
     localparam integer TOK_SAMPLE0_LSB     = 0;
     localparam integer TOK_UNIX_LSB        = 64;
@@ -172,6 +173,7 @@ module spec_udp_cmac512 #(
     logic        route_endpoint_enabled_comb;
     logic [31:0] packet_chan_end_comb;
     logic [31:0] route_chan_end_comb;
+    logic [255:0] packet_correction;
     logic [47:0] selected_dst_mac_comb;
     logic [31:0] selected_dst_ip_comb;
     logic [15:0] selected_src_port_comb;
@@ -224,12 +226,12 @@ module spec_udp_cmac512 #(
     logic              data_prefetch_valid;
     logic              data_prefetch_pop;
     logic              payload_sel;
-    logic [175:0]      payload_a0;
-    logic [175:0]      payload_a1;
+    logic [431:0]      payload_a0;
+    logic [431:0]      payload_a1;
     logic [511:0]      payload_b0;
     logic [511:0]      payload_b1;
-    logic [335:0]      payload_c0;
-    logic [335:0]      payload_c1;
+    logic [79:0]      payload_c0;
+    logic [79:0]      payload_c1;
     logic [7:0]  payload_base_idx;
     logic [7:0]  m_out_beat;
     logic [511:0] out_tdata;
@@ -240,7 +242,8 @@ module spec_udp_cmac512 #(
     logic [15:0]  token_ip_checksum;
     logic [511:0] hdr_beat0_reg;
     logic [511:0] hdr_beat1_reg;
-    logic [511:0] hdr_beat2_prefix_reg;
+    logic [511:0] hdr_beat2_reg;
+    logic [511:0] hdr_beat3_prefix_reg;
     logic [511:0] next_out_tdata;
     wire          out_axis_tready;
     wire          m_fire = out_tvalid && out_axis_tready;
@@ -360,6 +363,8 @@ module spec_udp_cmac512 #(
 
     always_comb begin
         token_din = {TOKEN_W{1'b0}};
+        token_din[1088+:256] = packet_correction;
+        token_din[1312+:32] = packet_correction[255:224] | correction_extra[255:224];
         token_din[TOK_SAMPLE0_LSB +: 64] = packet_sample0;
         token_din[TOK_UNIX_LSB +: 64] = unix_seconds;
         token_din[TOK_PPS_LSB +: 64] = pps_count;
@@ -435,6 +440,7 @@ module spec_udp_cmac512 #(
             seq_no <= 32'd0;
             frame_id <= 64'd0;
             packet_sample0 <= 64'd0;
+            packet_correction <= 256'd0;
             packet_chan0 <= 32'd0;
             packet_chan_count <= 16'd0;
             packet_time_count <= 16'd0;
@@ -470,6 +476,7 @@ module spec_udp_cmac512 #(
             seq_no <= 32'd0;
             frame_id <= 64'd0;
             packet_sample0 <= 64'd0;
+            packet_correction <= 256'd0;
             packet_chan0 <= 32'd0;
             packet_chan_count <= 16'd0;
             packet_time_count <= 16'd0;
@@ -517,6 +524,7 @@ module spec_udp_cmac512 #(
                         packet_chan_count <= spec_chan_count;
                         packet_time_count <= spec_time_count;
                         packet_sample0 <= s_axis_sample0;
+                        packet_correction <= correction_extra;
                         sample0_debug <= s_axis_sample0;
                         chan0_debug <= spec_chan0;
                         if (route_ok_comb) begin
@@ -533,6 +541,7 @@ module spec_udp_cmac512 #(
                         end
                     end
                     S_CAPTURE: begin
+                        packet_correction[255:224] <= packet_correction[255:224] | correction_extra[255:224];
                         if (final_capture_beat) begin
                             udp_byte_count <= udp_byte_count + UDP_PAYLOAD_BYTES32;
                             frame_built_count <= frame_built_count + 32'd1;
@@ -766,7 +775,7 @@ module spec_udp_cmac512 #(
         begin
             case (idx)
                 0:  t510_word_from_token = {T510_MAGIC,
-                    (token_sync_generation(token) != 64'd0) ? 16'd3 : 16'd2,
+                    16'd4,
                     T510_HEADER_BYTES16};
                 1:  t510_word_from_token = {token_board(token), STREAM_SPEC, token_epoch(token), token_flags(token)};
                 2:  t510_word_from_token = token_unix(token);
@@ -783,6 +792,10 @@ module spec_udp_cmac512 #(
                 13: t510_word_from_token = token_sync_observation(token);
                 14: t510_word_from_token = token_sync_metadata(token);
                 15: t510_word_from_token = token_sync_status(token);
+                16: t510_word_from_token = token[1088+:64];
+                17: t510_word_from_token = token[1152+:64];
+                18: t510_word_from_token = token[1216+:64];
+                19: t510_word_from_token = {token[1280+:32],token[1312+:32]};
                 default: t510_word_from_token = 64'd0;
             endcase
         end
@@ -881,48 +894,48 @@ module spec_udp_cmac512 #(
         end
     endfunction
 
-    function automatic [175:0] payload_seg_a(input [1023:0] payload);
+    function automatic [431:0] payload_seg_a(input [1023:0] payload);
         begin
-            payload_seg_a = payload[0 +: 176];
+            payload_seg_a = payload[0 +: 432];
         end
     endfunction
 
     function automatic [511:0] payload_seg_b(input [1023:0] payload);
         begin
-            payload_seg_b = payload[176 +: 512];
+            payload_seg_b = payload[432 +: 512];
         end
     endfunction
 
-    function automatic [335:0] payload_seg_c(input [1023:0] payload);
+    function automatic [79:0] payload_seg_c(input [1023:0] payload);
         begin
-            payload_seg_c = payload[688 +: 336];
+            payload_seg_c = payload[944 +: 80];
         end
     endfunction
 
-    function automatic [511:0] insert_payload_first22(
+    function automatic [511:0] insert_payload_first54(
         input [511:0] prefix,
-        input [175:0] payload_a
+        input [431:0] payload_a
     );
         begin
-            insert_payload_first22 = prefix;
-            insert_payload_first22[42*8 +: 22*8] = payload_a;
+            insert_payload_first54 = prefix;
+            insert_payload_first54[10*8 +: 54*8] = payload_a;
         end
     endfunction
 
     function automatic [511:0] payload_cross_window(
-        input [335:0] current_payload_c,
-        input [175:0] next_payload_a
+        input [79:0] current_payload_c,
+        input [431:0] next_payload_a
     );
         begin
             payload_cross_window = 512'd0;
-            payload_cross_window[0 +: 336] = current_payload_c;
-            payload_cross_window[336 +: 176] = next_payload_a;
+            payload_cross_window[0 +: 80] = current_payload_c;
+            payload_cross_window[80 +: 432] = next_payload_a;
         end
     endfunction
 
     function automatic should_shift_after(input [7:0] beat_idx);
         begin
-            should_shift_after = (beat_idx >= 8'd4) && !beat_idx[0] && (beat_idx < (FRAME_BEATS - 1));
+            should_shift_after = (beat_idx >= 8'd5) && beat_idx[0] && (beat_idx < (FRAME_BEATS - 1));
         end
     endfunction
 
@@ -930,13 +943,14 @@ module spec_udp_cmac512 #(
         case (m_out_beat)
             8'd0: next_out_tdata = hdr_beat0_reg;
             8'd1: next_out_tdata = hdr_beat1_reg;
-            8'd2: begin
+            8'd2: next_out_tdata = hdr_beat2_reg;
+            8'd3: begin
                 next_out_tdata = payload_sel ?
-                    insert_payload_first22(hdr_beat2_prefix_reg, payload_a1) :
-                    insert_payload_first22(hdr_beat2_prefix_reg, payload_a0);
+                    insert_payload_first54(hdr_beat3_prefix_reg, payload_a1) :
+                    insert_payload_first54(hdr_beat3_prefix_reg, payload_a0);
             end
             default: begin
-                if (m_out_beat[0]) begin
+                if (!m_out_beat[0]) begin
                     next_out_tdata = payload_sel ? payload_b1 : payload_b0;
                 end else begin
                     next_out_tdata = payload_sel ?
@@ -951,7 +965,8 @@ module spec_udp_cmac512 #(
         if (!m_reset && (m_state == M_LOAD1) && data_prefetch_valid) begin
             hdr_beat0_reg <= build_header_beat(token_reg, token_ip_checksum, 0);
             hdr_beat1_reg <= build_header_beat(token_reg, token_ip_checksum, 1);
-            hdr_beat2_prefix_reg <= build_header_beat(token_reg, token_ip_checksum, 2);
+            hdr_beat2_reg <= build_header_beat(token_reg, token_ip_checksum, 2);
+            hdr_beat3_prefix_reg <= build_header_beat(token_reg, token_ip_checksum, 3);
         end
     end
 
@@ -1000,14 +1015,17 @@ module spec_udp_cmac512 #(
                     if (m_load_beat && !m_send_last && should_shift_after(m_out_beat)) begin
                         payload_base_idx <= payload_base_idx + 8'd1;
                         if (payload_sel) begin
-                            payload_a1 <= m_shift_needs_prefetch ? payload_seg_a(data_prefetch) : 176'd0;
-                            payload_b1 <= m_shift_needs_prefetch ? payload_seg_b(data_prefetch) : 512'd0;
-                            payload_c1 <= m_shift_needs_prefetch ? payload_seg_c(data_prefetch) : 336'd0;
+                            // The final cross-window beat keeps only its ten
+                            // current C bytes. Unkept bytes need no data reset;
+                            // FIFO consumption remains gated by prefetch need.
+                            payload_a1 <= payload_seg_a(data_prefetch);
+                            payload_b1 <= payload_seg_b(data_prefetch);
+                            payload_c1 <= payload_seg_c(data_prefetch);
                             payload_sel <= 1'b0;
                         end else begin
-                            payload_a0 <= m_shift_needs_prefetch ? payload_seg_a(data_prefetch) : 176'd0;
-                            payload_b0 <= m_shift_needs_prefetch ? payload_seg_b(data_prefetch) : 512'd0;
-                            payload_c0 <= m_shift_needs_prefetch ? payload_seg_c(data_prefetch) : 336'd0;
+                            payload_a0 <= payload_seg_a(data_prefetch);
+                            payload_b0 <= payload_seg_b(data_prefetch);
+                            payload_c0 <= payload_seg_c(data_prefetch);
                             payload_sel <= 1'b1;
                         end
                     end

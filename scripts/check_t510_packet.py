@@ -31,10 +31,13 @@ def main() -> int:
         if len(raw) < HEADER_BYTES:
             parser.error(f"header input needs at least {HEADER_BYTES} bytes")
         try:
-            header = T510PacketHeader.from_bytes(raw[:HEADER_BYTES])
+            header = T510PacketHeader.from_bytes(raw)
             source = "bytes"
         except ValueError:
-            header = T510PacketHeader.from_axis_words(struct.unpack("<16Q", raw[:HEADER_BYTES]))
+            size = int.from_bytes(raw[:2], 'little')
+            if size not in (128,160) or len(raw)<size:
+                parser.error('invalid or truncated T510 AXIS header')
+            header = T510PacketHeader.from_axis_words(struct.unpack('<'+str(size//8)+'Q',raw[:size]))
             source = "axis64_words"
         summary = asdict(header)
         summary["source"] = source

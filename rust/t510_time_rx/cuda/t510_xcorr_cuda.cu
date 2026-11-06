@@ -81,6 +81,10 @@ constexpr std::size_t H_PRODUCER_BASE = 128;
 constexpr std::size_t H_CONSUMER_BASE = 256;
 constexpr std::size_t H_DROP_BASE = 384;
 constexpr std::size_t H_FOCUS_BIN_BASE = 512;
+constexpr std::size_t H_CORRECTION_ID = 3072;
+constexpr std::size_t H_CORRECTION_TAG = 3080;
+constexpr std::size_t H_CORRECTION_CRC = 3088;
+constexpr std::size_t H_CORRECTION_EFFECTIVE = 3096;
 
 constexpr std::uint64_t S_READY = 1;
 constexpr std::uint64_t S_RUNNING = 2;
@@ -1408,6 +1412,13 @@ int run(const Args& args) {
   const std::uint64_t start = load_u64(ring.host, H_START_SAMPLE0);
   const std::uint64_t end = load_u64(ring.host, H_END_SAMPLE0);
   if (end != start + duration * kSampleRate) throw std::runtime_error("formal sample window is invalid");
+  std::ostringstream correction;
+  correction << "{\"correction_id\":\"" << load_u64(ring.host, H_CORRECTION_ID)
+             << "\",\"model_tag\":\"" << load_u64(ring.host, H_CORRECTION_TAG)
+             << "\",\"configuration_crc32\":" << load_u64(ring.host, H_CORRECTION_CRC)
+             << ",\"effective_sample0\":\"" << load_u64(ring.host, H_CORRECTION_EFFECTIVE)
+             << "\"}\n";
+  atomic_write_text(args.output / "correction_identity.json", correction.str());
 
   std::array<std::uint64_t, kBlockCount> previous_frame {};
   std::array<std::uint32_t, kBlockCount> previous_seq {};

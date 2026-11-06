@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from python.t510_scaling import qmc_settings, scaling_identity, CURRENT_CORE_VERSION, CURRENT_SCALING_PROFILE
+from scripts.t510_current_release import validate_current_release
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -163,6 +164,23 @@ class T510CatalogFinalizerTests(unittest.TestCase):
             )
             self.assertEqual(qualification["campaign"]["discovery"]["passed"], 40)
             self.assertEqual(qualification["campaign"]["fixed"]["passed"], 40)
+
+    def test_release_preflight_rejects_pending_reference_with_stale_results(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            bitstream,discovery,fixed,catalog,_digest=self._fixture(Path(temporary))
+            result=self._run(bitstream,discovery,fixed,catalog)
+            self.assertEqual(result.returncode,0,result.stderr)
+            metadata=bitstream.parent/'current_release.json'
+            self.assertEqual(validate_current_release(metadata,catalog,bitstream)['status'],'PASS')
+            original=json.loads(catalog.read_text())
+            for field,value in [('mts_adc_target_latency',432),('mts_dac_target_latency',132),('campaign',{})]:
+                for allow_unqualified in (True,False):
+                    with self.subTest(field=field,allow_unqualified=allow_unqualified):
+                        document=json.loads(json.dumps(original))
+                        document['bitstreams'][0]['mts_qualifications']['external_10mhz'][field]=value
+                        catalog.write_text(json.dumps(document))
+                        with self.assertRaisesRegex(ValueError,'pending but contains qualification results'):
+                            validate_current_release(metadata,catalog,bitstream,require_deployable=not allow_unqualified)
 
     def test_finalizer_rejects_campaign_from_another_bitstream(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

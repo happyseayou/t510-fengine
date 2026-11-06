@@ -451,6 +451,22 @@ module t510_fengine_top (
     wire [63:0]  time_sample0_sideband;
     wire         time_tvalid;
     wire         time_tlast;
+    wire correction_wr_en, correction_request, correction_ack;
+    wire [7:0] correction_wr_addr, correction_rd_addr;
+    wire [31:0] correction_wr_data, correction_rd_data, correction_crc;
+    wire [3:0] correction_wr_strb;
+    wire [255:0] correction_delay_bank, correction_clip_counts;
+    wire [63:0] correction_id, correction_tag, correction_effective;
+    wire correction_snapshot_request, correction_snapshot_ack;
+    wire [255:0] correction_held_counts;
+    wire correction_coeff_write, correction_coeff_bank;
+    wire [15:0] correction_coeff_index;
+    wire [17:0] correction_coeff_data;
+    wire [1023:0] delayed_spec_data;
+    wire [63:0] delayed_spec_sample0;
+    wire [255:0] delayed_spec_extra, corrected_spec_extra;
+    wire delayed_spec_valid, delayed_spec_ready;
+    (* ASYNC_REG="TRUE" *) logic [1:0] correction_rate_meta, correction_rate_mode;
     wire [135:0] gain_time_bank, gain_spec_bank, time_gain_active, spec_gain_active;
     wire gain_request, gain_snapshot_request;
     wire [1:0] gain_ack, gain_snapshot_ack;
@@ -497,8 +513,8 @@ module t510_fengine_top (
     wire         pfb_spec_cmac_to_data_fifo_empty;
     wire [31:0]  pfb_spec_cmac_to_data_wr_level_words;
     wire [31:0]  pfb_spec_cmac_to_data_rd_level_words;
-    wire [191:0] pfb_spec_cmac_sideband;
-    wire [191:0] pfb_spec_sideband;
+    wire [447:0] pfb_spec_cmac_sideband;
+    wire [447:0] pfb_spec_sideband;
     wire [SCIENCE_DATA_W-1:0] pfb_spec_tdata;
     wire [63:0]  pfb_spec_sample0;
     wire         pfb_spec_tvalid;
@@ -2378,6 +2394,7 @@ module t510_fengine_top (
     );
 
     assign pfb_spec_cmac_sideband = {
+        corrected_spec_extra,
         pfb_status,
         pfb_fft_shift_cmac,
         16'd8,
@@ -2442,6 +2459,36 @@ module t510_fengine_top (
     );
     assign spec_tready = spec_live_requested_data ? spec_feng_input_cdc_ready : 1'b1;
 
+    always_ff @(posedge cmac_tx_clk or negedge cmac_tx_rst_n)
+        if (!cmac_tx_rst_n) begin correction_rate_meta<=1; correction_rate_mode<=1; end
+        else begin correction_rate_meta<=science_sample_rate_mode; correction_rate_mode<=correction_rate_meta; end
+    feng_correction_registers u_correction_registers (
+        .clk(ctrl_clk), .rst_n(ctrl_rst_n),
+        .wr_en(correction_wr_en), .wr_addr(correction_wr_addr),
+        .wr_data(correction_wr_data), .wr_strb(correction_wr_strb),
+        .rd_addr(correction_rd_addr), .rd_data(correction_rd_data),
+        .request(correction_request), .delay_bank(correction_delay_bank),
+        .model_id(correction_id), .model_tag(correction_tag), .config_crc(correction_crc),
+        .coeff_write(correction_coeff_write), .coeff_bank(correction_coeff_bank),
+        .coeff_index(correction_coeff_index), .coeff_data(correction_coeff_data),
+        .ack(correction_ack), .effective_sample0(correction_effective), .clip_counts(correction_held_counts),
+        .snapshot_request(correction_snapshot_request), .snapshot_ack(correction_snapshot_ack)
+    );
+    feng_correction_snapshot u_correction_snapshot (
+        .clk(cmac_tx_clk), .rst_n(cmac_tx_rst_n), .request(correction_snapshot_request),
+        .live_counts(correction_clip_counts), .held_counts(correction_held_counts), .ack(correction_snapshot_ack)
+    );
+    feng_coarse_delay u_correction_delay (
+        .clk(cmac_tx_clk), .rst_n(cmac_tx_rst_n),
+        .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac || !spec_enable_cmac),
+        .request(correction_request), .cfg_delay(correction_delay_bank),
+        .cfg_id(correction_id), .cfg_tag(correction_tag), .cfg_crc(correction_crc),
+        .sample_rate_mode(correction_rate_mode), .s_data(spec_feng_cmac_tdata),
+        .s_sample0(spec_feng_cmac_sample0), .s_valid(spec_feng_cmac_tvalid && spec_enable_cmac),
+        .s_ready(spec_feng_cmac_tready), .m_data(delayed_spec_data),
+        .m_sample0(delayed_spec_sample0), .m_extra(delayed_spec_extra),
+        .m_valid(delayed_spec_valid), .m_ready(delayed_spec_ready)
+    );
     pfb_channelizer #(
         .DATA_W(SCIENCE_DATA_W),
         .NINPUT(8),
@@ -2470,10 +2517,16 @@ module t510_fengine_top (
         .coeff_active_id(pfb_coeff_active_id),
         .coeff_active_checksum(pfb_coeff_active_checksum),
         .coeff_error_count(pfb_coeff_error_count),
-        .s_axis_tdata(spec_feng_cmac_tdata),
-        .s_axis_sample0(spec_feng_cmac_sample0),
-        .s_axis_tvalid(spec_feng_cmac_tvalid),
-        .s_axis_tready(spec_feng_cmac_tready),
+        .s_axis_extra(delayed_spec_extra), .m_axis_extra(corrected_spec_extra),
+        .correction_cfg_clk(ctrl_clk), .correction_coeff_write(correction_coeff_write),
+        .correction_coeff_bank(correction_coeff_bank), .correction_coeff_index(correction_coeff_index),
+        .correction_coeff_data(correction_coeff_data), .correction_request(correction_request),
+        .correction_id(correction_id), .correction_ack(correction_ack),
+        .correction_effective_sample0(correction_effective), .correction_clip_counts(correction_clip_counts),
+        .s_axis_tdata(delayed_spec_data),
+        .s_axis_sample0(delayed_spec_sample0),
+        .s_axis_tvalid(delayed_spec_valid),
+        .s_axis_tready(delayed_spec_ready),
         .m_axis_tdata(pfb_spec_cmac_tdata),
         .m_axis_sample0(pfb_spec_cmac_sample0),
         .m_axis_tvalid(pfb_spec_cmac_tvalid),
@@ -2502,7 +2555,7 @@ module t510_fengine_top (
 
     axis_sideband_async_fifo #(
         .DATA_W(SCIENCE_DATA_W),
-        .SIDE_W(192),
+        .SIDE_W(448),
         .DEPTH(4096),
         .COUNT_W(13)
     ) u_spec_feng_output_cdc (
@@ -2554,6 +2607,7 @@ module t510_fengine_top (
         .TOKEN_FIFO_DEPTH(64),
         .TOKEN_COUNT_W(7)
     ) u_spec_udp_cmac512 (
+        .correction_extra(pfb_spec_sideband[192+:256]),
         .s_clk(clk),
         .s_rst_n(rst_n),
         .s_clear(packet_stream_reset_pulse || tx_clear_pulse),
@@ -2839,6 +2893,9 @@ module t510_fengine_top (
         .N_SPEC_ROUTES(TX_SPEC_ROUTES),
         .N_TIME_ROUTES(TX_TIME_ROUTES)
     ) u_feng_ctrl_axi (
+        .correction_wr_en(correction_wr_en), .correction_wr_addr(correction_wr_addr),
+        .correction_wr_data(correction_wr_data), .correction_wr_strb(correction_wr_strb),
+        .correction_rd_addr(correction_rd_addr), .correction_rd_data(correction_rd_data),
         .gain_time_bank(gain_time_bank), .gain_spec_bank(gain_spec_bank),
         .gain_request(gain_request), .gain_snapshot_request(gain_snapshot_request),
         .gain_ack(gain_ack), .gain_snapshot_ack(gain_snapshot_ack),

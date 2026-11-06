@@ -61,6 +61,12 @@ const HEADER_HIGH_WATER_BASE: usize = 768;
 const HEADER_WARM_LAST_BASE: usize = 1024;
 const HEADER_WARM_COUNT_BASE: usize = 1152;
 const HEADER_WARM_READY_MASK: usize = 1280;
+// Immutable correction provenance, published before STATE_RUNNING. The CUDA
+// sidecar reads this once; packet slots and their fast copy remain unchanged.
+const HEADER_CORRECTION_ID: usize = 3072;
+const HEADER_CORRECTION_TAG: usize = 3080;
+const HEADER_CORRECTION_CRC: usize = 3088;
+const HEADER_CORRECTION_EFFECTIVE: usize = 3096;
 
 const STATE_INITIALIZING: u64 = 0;
 const STATE_READY: u64 = 1;
@@ -177,6 +183,7 @@ struct RingMapping {
     pointer: NonNull<u8>,
     bytes: usize,
     _file: File,
+    correction_identity: std::sync::OnceLock<(u64,u64,u32)>,
 }
 
 // The mapping contains only fixed-width POD records and atomics. Each SPEC
@@ -228,6 +235,7 @@ impl RingMapping {
             pointer,
             bytes,
             _file: file,
+            correction_identity: std::sync::OnceLock::new(),
         };
         mapping.store(HEADER_MAGIC, CROSSCORRELATION_RING_MAGIC, Ordering::Relaxed);
         mapping.store(
@@ -343,6 +351,15 @@ impl RingMapping {
     }
 
     fn publish(&self, header: &T510Header, udp_payload: &[u8]) -> Result<bool, String> {
+        if !header.correction_valid() { return Err("invalid correction frame during cross-correlation".into()); }
+        let expected=self.correction_identity.get_or_init(|| {
+            self.store(HEADER_CORRECTION_ID, header.correction_id, Ordering::Relaxed);
+            self.store(HEADER_CORRECTION_TAG, header.correction_model_tag, Ordering::Relaxed);
+            self.store(HEADER_CORRECTION_CRC, u64::from(header.correction_crc32), Ordering::Relaxed);
+            self.store(HEADER_CORRECTION_EFFECTIVE, header.correction_effective_sample0, Ordering::Release);
+            header.correction_identity()
+        });
+        if *expected != header.correction_identity() { return Err("correction identity changed during cross-correlation".into()); }
         let block = usize::from(header.block_index);
         if block >= usize::from(SPEC_BLOCK_COUNT) {
             return Err(format!("invalid cross-correlation block {block}"));
@@ -419,7 +436,7 @@ impl RingMapping {
             return Ok(false);
         }
         let body = udp_payload
-            .get(128..128 + CROSSCORRELATION_PAYLOAD_BYTES)
+            .get(header.header_bytes as usize..header.header_bytes as usize + CROSSCORRELATION_PAYLOAD_BYTES)
             .ok_or_else(|| {
                 "validated SPEC payload is truncated for cross-correlation".to_string()
             })?;
@@ -1024,6 +1041,7 @@ mod tests {
             sync_observation_tag: 0,
             sync_metadata: 0,
             sync_status: 0,
+            correction_id: 0, correction_model_tag: 0, correction_effective_sample0: 0, correction_crc32: 0, correction_flags: 1,
         };
         let payload = vec![0u8; 128 + CROSSCORRELATION_PAYLOAD_BYTES];
         mapping.store(HEADER_WARM_READY_MASK, 0xffff, Ordering::Release);

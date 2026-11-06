@@ -67,6 +67,14 @@ def validate_current_release(
     qualifications = entry.get("mts_qualifications")
     if not isinstance(qualifications, dict) or set(qualifications) != set(REFERENCES):
         raise ValueError("catalog must declare both reference qualifications")
+    for name, value in qualifications.items():
+        if not isinstance(value, dict) or value.get("status") not in ("pending", "qualified"):
+            raise ValueError(f"reference {name} has invalid qualification status")
+        if value["status"] == "pending" and any(
+            value.get(key) is not None
+            for key in ("mts_adc_target_latency", "mts_dac_target_latency", "campaign")
+        ):
+            raise ValueError(f"reference {name} is pending but contains qualification results")
     onboard = qualifications["onboard_tcxo"]
     if require_deployable and onboard.get("status") != "qualified":
         raise ValueError("onboard_tcxo must be qualified in every deployable release")

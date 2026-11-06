@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>T510 · 固定补偿实验</title>
+  <link rel="stylesheet" href="/static/correction.css">
+</head>
+<body>
+<div class="corr-shell" id="correctionApp">
+  <header class="corr-top">
+    <a class="corr-brand" href="/">T510 <span>F-engine</span></a>
+    <nav aria-label="工作区"><a class="selected" href="/correction" aria-current="page">补偿实验</a><a href="/preview">频谱与波形</a></nav>
+    <div class="corr-connection"><i id="corrConnectionDot"></i><span id="corrConnection">正在连接接收机</span><span id="corrRate" class="corr-chip">采样率 —</span></div>
+  </header>
+  <section class="corr-intro"><div><p class="corr-eyebrow">固定延迟与相位</p><h1>改一个参数，看清信号的变化。</h1><p>记录基线后，对比理论变化与两路信号的真实测量。</p></div><div class="corr-steps"><span id="corrStep1"><b>1</b>选择信号</span><span id="corrStep2"><b>2</b>记录基线</span><span id="corrStep3"><b>3</b>应用补偿</span><span id="corrStep4"><b>4</b>对比结果</span></div></section>
+  <section class="corr-observe" aria-label="观测信号">
+    <label>参考输入<select id="corrRef" aria-label="参考输入"></select></label><span class="corr-versus">→</span>
+    <label>目标输入<select id="corrTarget" aria-label="目标输入"></select></label>
+    <label class="corr-frequency"><span>观测频率 <small>MHz · 最多 8 个</small></span><input id="corrFrequency" value="220" placeholder="例如 220 或 210,220" inputmode="decimal"></label>
+    <button id="corrMonitor" class="corr-button secondary">更新观测</button><div class="corr-observe-meta" id="corrObserveMeta">正在读取当前观测设置</div>
+  </section>
+  <div id="corrError" class="corr-alert" role="alert" hidden></div>
+  <main class="corr-workspace">
+    <aside class="corr-controls">
+      <section class="corr-card corr-edit">
+        <div class="corr-card-title"><h2 id="corrEditTitle">调整 CH1</h2><span class="corr-chip" id="corrDraftState">与硬件一致</span></div>
+        <p class="corr-hint">填入的是补偿的绝对值；重复应用同一个值不会累加。</p>
+        <div class="corr-edit-fields">
+          <label>总延迟<div class="corr-number"><input id="corrSelectedDelay" type="number" step="0.001" value="0" aria-label="目标输入总延迟"><span>ns</span></div></label>
+          <label>相位补偿<div class="corr-number"><input id="corrSelectedPhase" type="number" step="0.1" min="-180" max="180" value="0" aria-label="目标输入相位补偿"><span>°</span></div></label>
+        </div>
+        <div class="corr-presets"><span>快捷填入 <small>填入后点击应用</small></span><div><button id="corrPresetPlus90">+90°</button><button id="corrPresetMinus90">−90°</button><button id="corrPresetPlusSample">+1 样本</button><button id="corrPresetMinusSample">−1 样本</button><button id="corrPresetFine">+1 ns</button><button id="corrPresetZero">归零</button></div></div>
+        <div class="corr-prediction"><span>相对当前基线，预计变化</span><strong id="corrPrediction">—</strong><small id="corrPredictionHint">先记录基线</small></div>
+        <button id="corrApply" class="corr-button primary">应用到 CH1</button>
+        <p id="corrAppliedValues" class="corr-hint">正在读取硬件实际值</p>
+      </section>
+      <section class="corr-card corr-baseline"><div class="corr-card-title"><h2>测量基线</h2><span id="corrBaselineBadge" class="corr-chip">尚未记录</span></div><p id="corrBaselineInfo" class="corr-hint">保持参数稳定，取得两秒有效数据后记录。</p><button id="corrBaseline" class="corr-button secondary">记录两秒基线</button><button id="corrRead" class="corr-text-button">重新读取硬件参数</button></section>
+    </aside>
+    <section class="corr-results" aria-label="补偿效果">
+      <div class="corr-result-header"><div><h2>补偿效果 <span id="corrPair">CH1 相对 CH0</span></h2><p id="corrOutputStatus">等待硬件回读与接收数据</p></div><span id="corrVerdict" class="corr-verdict neutral">先记录基线</span></div>
+      <div class="corr-metrics" aria-live="polite">
+        <div><span>理论变化</span><strong id="corrTheory">—</strong><small>按硬件实际参数计算</small></div>
+        <div class="measured"><span>实测变化</span><strong id="corrMeasured">—</strong><small>两秒有效数据平均</small></div>
+        <div><span>相位误差</span><strong id="corrPhaseError">—</strong><small>圆周相位差 · 门限 ±1°</small></div>
+        <div><span>目标功率变化</span><strong id="corrPowerDelta">—</strong><small>门限 ±0.2 dB</small></div>
+      </div>
+      <div class="corr-progress"><div><i id="corrProgressBar"></i></div><span id="corrProgressText">等待当前模型的有效数据</span></div>
+      <div class="corr-plots">
+        <section class="corr-card corr-phase"><div class="corr-plot-title"><h3>相对相位 <small>实际接收值</small></h3><div><select id="corrWindow" aria-label="时间范围"><option value="30">最近 30 秒</option><option value="60">最近 60 秒</option></select><select id="corrPhaseMode" aria-label="相位显示"><option value="wrapped">相位</option><option value="unwrapped">展开相位</option></select></div></div><div id="corrPhaseChart" class="corr-chart" role="img" aria-label="最近数据时间内的实际相对相位"></div><p class="corr-chart-note"><i class="blue"></i>实测 <i class="gray"></i>基线 <i class="amber"></i>理论值 <span>横轴采用数据时间，0 表示最新数据</span></p></section>
+        <section class="corr-card corr-phasor"><div class="corr-plot-title"><h3>相量方向</h3><select id="corrBin" aria-label="显示频点"></select></div><div id="corrPhasorChart" class="corr-chart" role="img" aria-label="实测、基线和理论相量"></div><p id="corrPhasorInfo" class="corr-chart-note">方向表示相位，长度表示相干幅度</p></section>
+      </div>
+      <div class="corr-quality"><span>相干幅度 <b id="corrCoherence">—</b></span><span>单音 SNR <b id="corrSnr">—</b></span><span>有效帧 <b id="corrValid">—</b></span><span id="corrQualityNote">过渡帧不参与两秒统计</span></div>
+      <section class="corr-card corr-history"><div class="corr-card-title"><h3>本次模型对比</h3><div class="corr-export"><a href="/api/correction/export.json" target="_blank" rel="noopener">导出 JSON</a><a href="/api/correction/export.csv" target="_blank" rel="noopener">导出 CSV</a></div></div><div class="corr-table-scroll"><table><thead><tr><th>模型</th><th>频率 MHz</th><th>理论变化</th><th>实测变化</th><th>误差</th><th>结果</th></tr></thead><tbody id="corrHistoryBody"><tr><td colspan="6" class="corr-empty">记录基线并应用一次补偿后，结果会出现在这里。</td></tr></tbody></table></div></section>
+    </section>
+  </main>
+  <section class="corr-advanced">
+    <details id="corrAdvanced"><summary>八路参数与量化回读 <span>独立设置 CH0–CH7，整批原子应用</span></summary><div class="corr-table-scroll"><table class="corr-channel-table"><thead><tr><th>输入</th><th>延迟 ns</th><th>相位 °</th><th>实际粗延迟</th><th>实际细延迟 ns</th></tr></thead><tbody id="corrChannelBody"></tbody></table></div><div class="corr-advanced-actions"><button id="corrApplyAll" class="corr-button secondary">应用八路设置</button><button id="corrZero" class="corr-button danger">八路全部归零并应用</button></div></details>
+    <details><summary>硬件身份与实验明细 <span id="corrModelSummary">正在读取</span></summary><dl id="corrHardwareDetails"></dl><p class="corr-hint">相位以 RF 中心对应的基带 0 Hz 为参考。正延迟读取更早的样本；补偿只作用于 SPEC 通路。</p></details>
+  </section>
+  <footer class="corr-footer"><span id="corrSession">实验记录随接收数据保存</span><a href="/api/correction/export.json" target="_blank" rel="noopener">查看完整记录 ↗</a></footer>
+</div>
+<script src="/static/echarts.min.js"></script><script src="/static/correction.js"></script><script src="/static/correction_app.js"></script>
+</body></html>

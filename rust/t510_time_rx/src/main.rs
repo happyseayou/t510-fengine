@@ -32,7 +32,7 @@ use t510_time_rx::{
     validate_spec_header_fast, validate_time_header_fast, ChannelWaveform, DisplayConfig,
     FastPacketError, SampleRateMode, SpectrumLane, T510Header, WaveformSnapshot,
     RAW_SAMPLE_RATE_HZ, SPEC_BLOCK_COUNT, SPEC_TIME_COUNT, STREAM_SPEC, STREAM_TIME, TIME_NINPUT,
-    TIME_SUBSAMPLES_PER_BEAT, TIME_UDP_PAYLOAD_BYTES,
+    TIME_SUBSAMPLES_PER_BEAT, TIME_UDP_PAYLOAD_BYTES, SPEC_UDP_PAYLOAD_BYTES_V4,
 };
 
 const ETH_P_ALL: u16 = 0x0003;
@@ -1076,6 +1076,9 @@ impl SpecStabilityMonitor {
             );
             return;
         }
+        if !header.correction_valid() || block.previous_header.is_some_and(|old| old.correction_identity()!=header.correction_identity()) {
+            drop(block); self.fail(generation,"correction changed or became invalid during spectrum measurement".into()); return;
+        }
         if let Some(previous) = block.previous_header {
             let expected_packet_delta = SPEC_BLOCK_COUNT as u32;
             let expected_sample_delta = 4096u64.saturating_mul(block.sample_rate.decimation());
@@ -1128,7 +1131,7 @@ impl SpecStabilityMonitor {
         let correlation_pairs = block.correlation_pairs.clone();
         let lane_mask = block.lane_mask;
         for target in &mut block.targets {
-            let base = 128 + target.local_bin * TIME_NINPUT * 4;
+            let base = header.header_bytes as usize + target.local_bin * TIME_NINPUT * 4;
             if base + TIME_NINPUT * 4 > udp_payload.len() {
                 drop(block);
                 self.fail(
@@ -1594,6 +1597,8 @@ struct Args {
         default_value = "/opt/t510-time-rx/current/t510_xcorr_cuda"
     )]
     crosscorrelation_sidecar: PathBuf,
+    #[arg(long)]
+    board_agent_url: Option<String>,
 }
 
 impl Args {
@@ -2077,6 +2082,7 @@ impl Default for SpecPreviewStatus {
 
 #[derive(Debug, Clone)]
 struct FullSpectrumAssembler {
+    correction_key: Option<(u16,u64,u64,u32,u64)>,
     sample0: u64,
     seq_no: u32,
     frame_id: u64,
@@ -2098,6 +2104,7 @@ struct FullSpectrumAssembler {
 impl Default for FullSpectrumAssembler {
     fn default() -> Self {
         Self {
+            correction_key: None,
             sample0: 0,
             seq_no: 0,
             frame_id: 0,
@@ -2173,6 +2180,7 @@ impl FullSpectrumAssembler {
     }
 
     fn reset_for_header(&mut self, header: &T510Header, src_port: u16, dst_port: u16) {
+        self.correction_key=Some((header.board_id,header.correction_id,header.correction_model_tag,header.correction_crc32,header.correction_effective_sample0));
         self.sample0 = header.sample0;
         self.seq_no = header.seq_no;
         self.frame_id = header.frame_id;
@@ -2299,6 +2307,12 @@ impl FullSpectrumAssembler {
         dst_port: u16,
         gap_before: bool,
     ) -> Result<bool, String> {
+        if !header.correction_valid() { return Ok(false); }
+        let key=(header.board_id,header.correction_id,header.correction_model_tag,header.correction_crc32,header.correction_effective_sample0);
+        if self.product_id!=0 && Self::frame_group(self.frame_id,self.block_count)==Self::frame_group(header.frame_id,header.block_count) &&
+            (self.sample0!=header.sample0 || self.correction_key!=Some(key)) {
+            return Err("correction/time identity differs within the 16-block spectrum".into());
+        }
         let block_count = header.block_count.max(1).min(128);
         if header.block_index >= block_count {
             return Err("spectrum block index is outside block_count".to_string());
@@ -2836,6 +2850,7 @@ struct SharedState {
     spectrum_preview: SpecPreviewCapture,
     raw_spec_capture: Arc<RawSpecCapture>,
     spec_stability_monitor: Arc<SpecStabilityMonitor>,
+    correction_monitor: Arc<t510_time_rx::correction::Monitor>,
     autocorrelation_controller: Arc<AutocorrelationController>,
     time_capture_controller: Arc<TimeCaptureController>,
     crosscorrelation_controller: Arc<CrossCorrelationController>,
@@ -2944,7 +2959,7 @@ fn validate_stage33_frequency_config(config: &DisplayConfig) -> Result<(), Strin
         return Err("output_mode must be time_only, spec_only, or time_spec".to_string());
     }
     if config.sample_rate_msps == 320 && config.output_mode == "time_spec" {
-        return Err("Stage 34 rejects time_spec at 320 MS/s".to_string());
+        return Err("current rejects time_spec at 320 MS/s; select time_only or spec_only".to_string());
     }
     if !config.center_mhz.is_finite()
         || !(center_min_mhz..=center_max_mhz).contains(&config.center_mhz)
@@ -4772,17 +4787,20 @@ struct ReceiverRuntime {
     autocorrelation_worker: AutocorrelationWorkerState,
     crosscorrelation_controller: Arc<CrossCorrelationController>,
     crosscorrelation_worker: CrossCorrelationWorkerState,
+    correction_monitor: Arc<t510_time_rx::correction::Monitor>,
+    correction_worker: t510_time_rx::correction::Worker,
 }
 
 impl ReceiverRuntime {
     fn new(args: &Args, shared: Arc<Mutex<SharedState>>) -> Self {
-        let (config, config_generation, autocorrelation_controller, crosscorrelation_controller) = {
+        let (config, config_generation, autocorrelation_controller, crosscorrelation_controller, correction_monitor) = {
             let guard = shared.lock().unwrap();
             (
                 guard.config.clone(),
                 guard.config_generation,
                 guard.autocorrelation_controller.clone(),
                 guard.crosscorrelation_controller.clone(),
+                guard.correction_monitor.clone(),
             )
         };
         Self {
@@ -4821,6 +4839,7 @@ impl ReceiverRuntime {
             autocorrelation_worker: AutocorrelationWorkerState::default(),
             crosscorrelation_controller,
             crosscorrelation_worker: CrossCorrelationWorkerState::default(),
+            correction_monitor, correction_worker:t510_time_rx::correction::Worker::default(),
         }
     }
 
@@ -4890,6 +4909,7 @@ impl ReceiverRuntime {
                 }
                 self.autocorrelation_controller
                     .ingest(&mut self.autocorrelation_worker, &header, udp_payload);
+                self.correction_monitor.ingest(&mut self.correction_worker,&header,udp_payload);
                 self.crosscorrelation_controller.ingest(
                     &mut self.crosscorrelation_worker,
                     &header,
@@ -5287,23 +5307,17 @@ impl ReceiverRuntime {
                 .max(1) as f64;
             self.stats.expected_packets_per_sec =
                 (RAW_SAMPLE_RATE_HZ / mode.decimation() as f64) / (time_count * 4.0);
-            let expected_streams =
-                self.config.needs_time() as u8 as f64 + self.config.needs_spec() as u8 as f64;
             self.stats.expected_time_gbps = if self.config.needs_time() {
                 self.stats.expected_packets_per_sec * TIME_UDP_PAYLOAD_BYTES as f64 * 8.0 / 1.0e9
             } else {
                 0.0
             };
             self.stats.expected_spec_gbps = if self.config.needs_spec() {
-                self.stats.expected_packets_per_sec * TIME_UDP_PAYLOAD_BYTES as f64 * 8.0 / 1.0e9
+                self.stats.expected_packets_per_sec * SPEC_UDP_PAYLOAD_BYTES_V4 as f64 * 8.0 / 1.0e9
             } else {
                 0.0
             };
-            self.stats.expected_fpga_gbps = self.stats.expected_packets_per_sec
-                * TIME_UDP_PAYLOAD_BYTES as f64
-                * 8.0
-                * expected_streams
-                / 1.0e9;
+            self.stats.expected_fpga_gbps = self.stats.expected_time_gbps+self.stats.expected_spec_gbps;
             let denom = self.stats.time_packets.saturating_add(self.stats.app_drops);
             self.stats.loss_percent = if denom == 0 {
                 0.0
@@ -5403,6 +5417,8 @@ struct FanoutWorkerRuntime {
     autocorrelation_worker: AutocorrelationWorkerState,
     crosscorrelation_controller: Arc<CrossCorrelationController>,
     crosscorrelation_worker: CrossCorrelationWorkerState,
+    correction_monitor: Arc<t510_time_rx::correction::Monitor>,
+    correction_worker: t510_time_rx::correction::Worker,
     time_capture_controller: Arc<TimeCaptureController>,
     time_capture_worker: TimeCaptureWorkerState,
     stats: WorkerStats,
@@ -5446,6 +5462,7 @@ impl FanoutWorkerRuntime {
             spec_stability_monitor,
             autocorrelation_controller,
             crosscorrelation_controller,
+            correction_monitor,
             time_capture_controller,
         ) = {
             let guard = config.shared.lock().unwrap();
@@ -5459,6 +5476,7 @@ impl FanoutWorkerRuntime {
                 guard.spec_stability_monitor.clone(),
                 guard.autocorrelation_controller.clone(),
                 guard.crosscorrelation_controller.clone(),
+                guard.correction_monitor.clone(),
                 guard.time_capture_controller.clone(),
             )
         };
@@ -5477,6 +5495,7 @@ impl FanoutWorkerRuntime {
             autocorrelation_worker: AutocorrelationWorkerState::default(),
             crosscorrelation_controller,
             crosscorrelation_worker: CrossCorrelationWorkerState::default(),
+            correction_monitor, correction_worker:t510_time_rx::correction::Worker::default(),
             time_capture_controller,
             time_capture_worker: TimeCaptureWorkerState::default(),
             stats: WorkerStats::new(config.worker_id),
@@ -5597,6 +5616,7 @@ impl FanoutWorkerRuntime {
                 self.spec_stability_monitor.ingest(&header, view.payload);
                 self.autocorrelation_controller
                     .ingest(&mut self.autocorrelation_worker, &header, view.payload);
+                self.correction_monitor.ingest(&mut self.correction_worker,&header,view.payload);
                 self.crosscorrelation_controller.ingest(
                     &mut self.crosscorrelation_worker,
                     &header,
@@ -6301,20 +6321,17 @@ fn aggregate_fanout_stats(
     let mode = config.sample_rate_mode();
     stats.expected_packets_per_sec =
         (RAW_SAMPLE_RATE_HZ / mode.decimation() as f64) / (time_count * 4.0);
-    let expected_streams = config.needs_time() as u8 as f64 + config.needs_spec() as u8 as f64;
     stats.expected_time_gbps = if config.needs_time() {
         stats.expected_packets_per_sec * TIME_UDP_PAYLOAD_BYTES as f64 * 8.0 / 1.0e9
     } else {
         0.0
     };
     stats.expected_spec_gbps = if config.needs_spec() {
-        stats.expected_packets_per_sec * TIME_UDP_PAYLOAD_BYTES as f64 * 8.0 / 1.0e9
+        stats.expected_packets_per_sec * SPEC_UDP_PAYLOAD_BYTES_V4 as f64 * 8.0 / 1.0e9
     } else {
         0.0
     };
-    stats.expected_fpga_gbps =
-        stats.expected_packets_per_sec * TIME_UDP_PAYLOAD_BYTES as f64 * 8.0 * expected_streams
-            / 1.0e9;
+    stats.expected_fpga_gbps = stats.expected_time_gbps+stats.expected_spec_gbps;
     let denom = stats.time_packets.saturating_add(stats.app_drops);
     stats.loss_percent = if denom == 0 {
         0.0
@@ -6621,7 +6638,9 @@ fn handle_http(
     }
     let request = String::from_utf8_lossy(&buf);
     let first = request.lines().next().unwrap_or_default();
-    if first.starts_with("GET / ") || first.starts_with("GET /index.html ") {
+    if first.starts_with("GET / ") || first.starts_with("GET /index.html ") || first.starts_with("GET /correction ") {
+        write_response(&mut stream,"200 OK","text/html; charset=utf-8",CORRECTION_HTML.as_bytes())
+    } else if first.starts_with("GET /preview ") {
         write_response(
             &mut stream,
             "200 OK",
@@ -6660,6 +6679,58 @@ fn handle_http(
         handle_waveform_ws(stream, &request, shared, web_fps)
     } else if first.starts_with("GET /ws/spectrum ") {
         handle_spectrum_ws(stream, &request, shared, web_fps)
+    } else if first.starts_with("GET /static/correction.js ") {
+        write_response(&mut stream,"200 OK","application/javascript",include_bytes!("../static/correction.js"))
+    } else if first.starts_with("GET /static/correction_app.js ") {
+        write_response(&mut stream,"200 OK","application/javascript",include_bytes!("../static/correction_app.js"))
+    } else if first.starts_with("GET /static/correction.css ") {
+        write_response(&mut stream,"200 OK","text/css; charset=utf-8",include_bytes!("../static/correction.css"))
+    } else if first.starts_with("GET /api/correction/data") {
+        let monitor={shared.lock().unwrap().correction_monitor.clone()};
+        let since=first.split("since_seq=").nth(1).and_then(|s| s.split(['&',' ']).next()).and_then(|s|s.parse::<u64>().ok()).unwrap_or(0);
+        let query=first.split_whitespace().nth(1).unwrap_or("").split('?').nth(1).unwrap_or("");
+        let events=!query.split('&').any(|item|item=="events=0");
+        let latest=query.split('&').any(|item|item=="tail=1");
+        let encoded=serde_json::to_vec(&monitor.live_snapshot(since,events,latest)).unwrap();
+        write_response(&mut stream,"200 OK","application/json",&encoded)
+    } else if first.starts_with("GET /api/correction/export.json ") {
+        let monitor={shared.lock().unwrap().correction_monitor.clone()};
+        match monitor.export() {
+            Ok(value)=>write_response(&mut stream,"200 OK","application/json",&serde_json::to_vec(&value).unwrap()),
+            Err(error)=>write_response(&mut stream,"500 Internal Server Error","application/json",serde_json::json!({"error":error}).to_string().as_bytes()),
+        }
+    } else if first.starts_with("POST /api/correction/event ") {
+        let monitor={shared.lock().unwrap().correction_monitor.clone()};
+        match serde_json::from_slice::<serde_json::Value>(request_body(&buf)) {
+            Ok(value)=>{monitor.event(serde_json::json!({"kind":"operator_event","event":value}));write_response(&mut stream,"200 OK","application/json",b"{}")},
+            Err(_)=>write_response(&mut stream,"400 Bad Request","application/json",b"{\"error\":\"invalid event\"}"),
+        }
+    } else if first.starts_with("GET /api/correction/export.csv ") {
+        let monitor={shared.lock().unwrap().correction_monitor.clone()};
+        match monitor.csv() {
+            Ok(csv)=>write_response(&mut stream,"200 OK","text/csv",csv.as_bytes()),
+            Err(error)=>write_response(&mut stream,"500 Internal Server Error","application/json",serde_json::json!({"error":error}).to_string().as_bytes()),
+        }
+    } else if first.starts_with("POST /api/correction/monitor ") {
+        let monitor={shared.lock().unwrap().correction_monitor.clone()};
+        let result=serde_json::from_slice::<t510_time_rx::correction::MonitorConfig>(request_body(&buf))
+            .map_err(|e|e.to_string()).and_then(|c|monitor.configure(c));
+        match result {
+            Ok(value)=>write_response(&mut stream,"200 OK","application/json",&serde_json::to_vec(&value).unwrap()),
+            Err(error)=>write_response(&mut stream,"400 Bad Request","application/json",serde_json::json!({"error":error}).to_string().as_bytes()),
+        }
+    } else if first.starts_with("GET /api/correction ") || first.starts_with("POST /api/correction ") {
+        let (monitor,frozen)={let state=shared.lock().unwrap();
+            (state.correction_monitor.clone(),state.autocorrelation_controller.is_active() || state.crosscorrelation_controller.is_active() || state.time_capture_controller.is_active() || state.spec_stability_monitor.active.load(Ordering::Acquire))};
+        let post=first.starts_with("POST");
+        if post && frozen {
+            write_response(&mut stream,"409 Conflict","application/json",b"{\"error\":\"correction is frozen during formal measurement\"}")
+        } else {
+            match monitor.proxy(if post {"POST"} else {"GET"},if post {request_body(&buf)} else {&[]}) {
+                Ok((status,value))=>{let status_line=format!("{status} {}",if status<300 {"OK"} else {"Agent Error"});write_response(&mut stream,&status_line,"application/json",&serde_json::to_vec(&value).unwrap())},
+                Err(error)=>write_response(&mut stream,"502 Bad Gateway","application/json",serde_json::json!({"error":error}).to_string().as_bytes()),
+            }
+        }
     } else if first.starts_with("GET /api/state ") {
         let state = {
             let mut guard = shared.lock().unwrap();
@@ -7485,6 +7556,7 @@ mod tests {
             poll_timeout_ms: 10,
             measurement_root: PathBuf::from("/tmp/t510-measurement-tests"),
             crosscorrelation_sidecar: PathBuf::from("/bin/false"),
+            board_agent_url: None,
         }
     }
 
@@ -7524,6 +7596,7 @@ mod tests {
             sync_observation_tag: 0,
             sync_metadata: 0,
             sync_status: 0,
+            correction_id: 0, correction_model_tag: 0, correction_effective_sample0: 0, correction_crc32: 0, correction_flags: 1,
         }
     }
 
@@ -8246,6 +8319,7 @@ mod tests {
             spectrum_preview: SpecPreviewCapture::default(),
             raw_spec_capture: Arc::new(RawSpecCapture::default()),
             spec_stability_monitor: Arc::new(SpecStabilityMonitor::default()),
+            correction_monitor:Arc::new(t510_time_rx::correction::Monitor::new(std::env::temp_dir().join("t510-correction-test"),None)),
             autocorrelation_controller: Arc::new(AutocorrelationController::new(measurement_root.clone())),
             time_capture_controller: Arc::new(TimeCaptureController::new(measurement_root.clone())),
             crosscorrelation_controller: Arc::new(CrossCorrelationController::new(
@@ -8342,6 +8416,7 @@ mod tests {
             spectrum_preview: SpecPreviewCapture::default(),
             raw_spec_capture: Arc::new(RawSpecCapture::default()),
             spec_stability_monitor: Arc::new(SpecStabilityMonitor::default()),
+            correction_monitor:Arc::new(t510_time_rx::correction::Monitor::new(std::env::temp_dir().join("t510-correction-test"),None)),
             autocorrelation_controller: Arc::new(AutocorrelationController::new(PathBuf::from(
                 "/tmp/t510-measurement-tests",
             ))),
@@ -8380,6 +8455,7 @@ mod tests {
             spectrum_preview: SpecPreviewCapture::default(),
             raw_spec_capture: Arc::new(RawSpecCapture::default()),
             spec_stability_monitor: Arc::new(SpecStabilityMonitor::default()),
+            correction_monitor:Arc::new(t510_time_rx::correction::Monitor::new(std::env::temp_dir().join("t510-correction-test"),None)),
             autocorrelation_controller: Arc::new(AutocorrelationController::new(PathBuf::from(
                 "/tmp/t510-measurement-tests",
             ))),
@@ -8489,6 +8565,19 @@ mod tests {
     fn worker_cpu_order_preserves_unknown_noncontiguous_cpus() {
         let topology = vec![(2, None), (6, None), (9, None)];
         assert_eq!(performance_balanced_cpu_order(&topology, 8), vec![2, 6, 9]);
+    }
+
+    #[test]
+    fn fanout_expected_rates_use_the_current_spec_v4_header_size() {
+        let base=ReceiverStats::new(&test_args());
+        for (rate,mode,time,spec) in [(160,"time_only",41.6,0.0),(160,"spec_only",0.0,41.76),
+            (160,"time_spec",41.6,41.76),(320,"time_only",83.2,0.0),(320,"spec_only",0.0,83.52)] {
+            let config=DisplayConfig {sample_rate_msps:rate,output_mode:mode.into(),..DisplayConfig::default()};
+            let stats=aggregate_fanout_stats(&base,&[],&config,0,0,0);
+            assert!((stats.expected_time_gbps-time).abs()<1e-9);
+            assert!((stats.expected_spec_gbps-spec).abs()<1e-9);
+            assert!((stats.expected_fpga_gbps-time-spec).abs()<1e-9);
+        }
     }
 
     #[test]
@@ -9053,7 +9142,35 @@ mod tests {
             sync_observation_tag: 0,
             sync_metadata: 0,
             sync_status: 0,
+            correction_id: 0, correction_model_tag: 0, correction_effective_sample0: 0, correction_crc32: 0, correction_flags: 1,
         }
+    }
+
+    #[test]
+    fn v4_spectrum_requires_one_correction_and_time_identity_across_all_blocks() {
+        let mut assembler=FullSpectrumAssembler::default();
+        let mut payload=vec![0u8;160+8192];
+        payload[160..162].copy_from_slice(&123i16.to_le_bytes());
+        let mut h=spec_preview_header(0,0,16);
+        h.version=4;h.header_bytes=160;h.ninput=8;h.nchan=4096;h.chan_count=256;
+        h.correction_id=7;h.correction_model_tag=u64::MAX;h.correction_crc32=123;h.correction_effective_sample0=4096;
+        h.sample0=8192;
+        assert!(!assembler.update_payload(&payload,&h,4008,4308,false).unwrap());
+        let mut bad=h;bad.block_index=1;bad.frame_id=1;bad.chan0=256;bad.correction_id=8;
+        assert!(assembler.update_payload(&payload,&bad,4009,4309,false).is_err());
+        bad=h;bad.block_index=1;bad.frame_id=1;bad.chan0=256;bad.sample0+=4096;
+        assert!(assembler.update_payload(&payload,&bad,4009,4309,false).is_err());
+        for block in 1..16 {
+            let mut next=h;next.block_index=block;next.frame_id=block as u64;next.chan0=u32::from(block)*256;
+            assert_eq!(assembler.update_payload(&payload,&next,4008+block,4308+block,false).unwrap(),block==15);
+        }
+        assert_eq!(assembler.coverage_blocks(),16);
+        assert_eq!(assembler.lanes[0].amplitude[0],123.0);
+        let mut next=h;next.frame_id=16;next.sample0+=4096;next.correction_id=8;next.correction_flags=2;
+        assert!(!assembler.update_payload(&payload,&next,4008,4308,false).unwrap());
+        next.correction_flags=1;
+        assert!(!assembler.update_payload(&payload,&next,4008,4308,false).unwrap());
+        assert_eq!(assembler.coverage_blocks(),1);
     }
 
     fn spec_preview_block(frame_id: u64, block_index: u16, block_count: u16) -> SpectrumSnapshot {
@@ -9284,6 +9401,7 @@ fn main() -> std::io::Result<()> {
         spectrum_preview: SpecPreviewCapture::default(),
         raw_spec_capture: Arc::new(RawSpecCapture::default()),
         spec_stability_monitor: Arc::new(SpecStabilityMonitor::default()),
+        correction_monitor:Arc::new(t510_time_rx::correction::Monitor::new(args.measurement_root.clone(),args.board_agent_url.clone())),
         autocorrelation_controller,
         time_capture_controller,
         crosscorrelation_controller,
@@ -9317,6 +9435,7 @@ fn main() -> std::io::Result<()> {
         poll_timeout_ms: args.poll_timeout_ms,
         measurement_root: args.measurement_root.clone(),
         crosscorrelation_sidecar: args.crosscorrelation_sidecar.clone(),
+        board_agent_url: args.board_agent_url.clone(),
     };
     thread::spawn(move || {
         if let Err(err) = run_receiver(receiver_args, receiver_shared) {
@@ -9328,6 +9447,7 @@ fn main() -> std::io::Result<()> {
 }
 
 const HTML: &str = include_str!("../static/index.html");
+const CORRECTION_HTML: &str = include_str!("../static/correction.html");
 const GRIDSTACK_JS: &str = include_str!("../static/gridstack-all.js");
 const GRIDSTACK_CSS: &str = include_str!("../static/gridstack.min.css");
 const ECHARTS_JS: &str = concat!(

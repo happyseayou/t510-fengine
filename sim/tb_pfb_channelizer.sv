@@ -17,6 +17,31 @@ module tb_pfb_channelizer;
     logic [135:0] cfg_gain = {8{17'd4096}};
     wire [255:0] gain_clips;
     integer gain_case=0, dump_input=0, dump_output=0;
+    integer correction_case=0;
+`ifdef T510_SIM_FAST_IP_CLOCK
+    integer ip_reset_clock_pause=0;
+    integer paused_ip_cycles=0, active_ip_cycles=0;
+    task automatic pause_ip_configuration_clock;
+        if (ip_reset_clock_pause != 0) begin
+            repeat (16) @(negedge clk);
+            dut.u_feng_channelizer_4096.u_fengine_xfft_4096.sim_clock_enable=0;
+        end
+    endtask
+    task automatic resume_ip_configuration_clock;
+        if (ip_reset_clock_pause != 0) begin
+            @(negedge clk);
+            dut.u_feng_channelizer_4096.u_fengine_xfft_4096.sim_clock_enable=1;
+            repeat (16) @(negedge clk);
+        end
+    endtask
+`endif
+    logic corr_write=0;
+    logic [15:0] corr_index=0;
+    logic [17:0] corr_coeff=0;
+    wire [255:0] corr_extra;
+    wire corr_ack;
+    wire [63:0] corr_effective;
+
     string dump_prefix;
     logic [15:0] cfg_taps = 16'd8;
     logic [15:0] cfg_fft_shift = 16'h0556;
@@ -58,6 +83,8 @@ module tb_pfb_channelizer;
     wire [15:0]   packet_time_count;
 
     integer beat_idx = 0;
+    wire [255:0] input_extra=(correction_case != 0 && beat_idx>=INPUT_BEATS_PER_FFT_FRAME) ?
+        {32'd1,32'h12345678,64'h0000000300001000,64'd22,64'd1} : {32'd1,224'd0};
     integer out_count = 0;
     integer out_packet_idx = 0;
     integer out_packet_beat = 0;
@@ -81,6 +108,19 @@ module tb_pfb_channelizer;
     integer rejection_phase;
 
     always #5 clk = ~clk;
+
+`ifdef T510_SIM_FAST_IP_CLOCK
+    // Place the monitor after all referenced input declarations: xvlog rejects
+    // procedural references to variables declared later in this module.
+    always @(posedge clk) begin
+        if (dut.u_feng_channelizer_4096.u_fengine_xfft_4096.sim_clock_enable) active_ip_cycles=active_ip_cycles+1;
+        else begin
+            paused_ip_cycles=paused_ip_cycles+1;
+            if (dut.u_feng_channelizer_4096.xfft_aresetn !== 1'b0 || enable || s_axis_tvalid)
+                $fatal(1,"paused XFFT model clock outside inactive configuration");
+        end
+    end
+`endif
 
     function automatic [255:0] make_frame_cell(
         input integer phase,
@@ -251,6 +291,11 @@ module tb_pfb_channelizer;
         .rst_n(rst_n),
         .enable(enable),
         .clear(clear),
+        .s_axis_extra(input_extra), .m_axis_extra(corr_extra), .correction_cfg_clk(clk),
+        .correction_coeff_write(corr_write), .correction_coeff_bank(1'b1),
+        .correction_coeff_index(corr_index), .correction_coeff_data(corr_coeff),
+        .correction_request(correction_case != 0), .correction_id(correction_case != 0 ? 64'd1 : 64'd0),
+        .correction_ack(corr_ack), .correction_effective_sample0(corr_effective),
         .cfg_taps(cfg_taps),
         .cfg_fft_shift(cfg_fft_shift),
         .cfg_gain(cfg_gain), .gain_clip_counts(gain_clips),
@@ -288,6 +333,20 @@ module tb_pfb_channelizer;
         .packet_chan_count(packet_chan_count),
         .packet_time_count(packet_time_count)
     );
+
+    always @(posedge clk) begin
+        #1;
+        if(rst_n && enable && !clear && dut.u_feng_channelizer_4096.config_valid)begin
+            if(dut.u_feng_channelizer_4096.fill_final_cell !== (dut.u_feng_channelizer_4096.fill_bin_idx==4095) ||
+               dut.u_feng_channelizer_4096.fill_final_word !== (dut.u_feng_channelizer_4096.fill_bin_idx>=4096-DATA_W/256) ||
+               dut.u_feng_channelizer_4096.fill_first_cell !== (dut.u_feng_channelizer_4096.fill_bin_idx==0))
+                $fatal(1,"PFB cached frame position differs from sample index");
+            if(dut.u_feng_channelizer_4096.valid_frame_count==8 &&
+               dut.u_feng_channelizer_4096.fill_read_credit !==
+                ((dut.u_feng_channelizer_4096.frame_read_count-{1'b0,dut.u_feng_channelizer_4096.fill_bin_idx}) & 13'h1fff))
+                $fatal(1,"PFB unread-history credit differs from exact sample count");
+        end
+    end
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -352,6 +411,21 @@ module tb_pfb_channelizer;
                 beat_sample0((out_packet_idx / SPEC_BLOCKS) * INPUT_BEATS_PER_FFT_FRAME),
                 "PFB packet sample0 is first contributing frame sample"
             )
+            if(correction_case != 0) begin
+                if(out_count<OUTPUT_BEATS) begin
+                    `TB_CHECK_EQ(corr_extra[63:0],64'd0,"mixed PFB retains oldest model identity")
+                    `TB_CHECK_EQ(corr_extra[255:224],32'd2,"all mixed-window bins marked transition")
+                    `TB_CHECK_EQ(corr_ack,1'b0,"transition cannot acknowledge new output")
+                end else begin
+                    `TB_CHECK_EQ(corr_extra[63:0],64'd1,"complete new window model identity")
+                    `TB_CHECK_EQ(corr_extra[127:64],64'd22,"global model tag aligned")
+                    `TB_CHECK_EQ(corr_extra[191:128],64'h0000000300001000,"effective logical sample0 aligned")
+                    `TB_CHECK_EQ(corr_extra[223:192],32'h12345678,"configuration CRC aligned")
+                    `TB_CHECK_EQ(corr_extra[255:224],32'd1,"complete new window valid")
+                    `TB_CHECK_EQ(corr_ack,1'b1,"valid new window output acknowledges")
+                    `TB_CHECK_EQ(corr_effective,64'h0000000300001000,"hardware ACK actual effective time")
+                end
+            end
             if (out_packet_beat == 0) begin
                 `TB_CHECK_EQ(packet_chan0, (out_packet_idx % SPEC_BLOCKS) * 256, "FFT-only packet chan0 block sweep")
                 `TB_CHECK_EQ(packet_chan_count, 16'd256, "FFT-only packet channel count during sweep")
@@ -561,6 +635,10 @@ module tb_pfb_channelizer;
         overwrite_stall_cycles <= overwrite_stall_cycles + 1;
 
     initial begin
+        if ($value$plusargs("CORRECTION_CASE=%d",correction_case)) begin end
+`ifdef T510_SIM_FAST_IP_CLOCK
+        if ($value$plusargs("IP_RESET_CLOCK_PAUSE=%d",ip_reset_clock_pause)) begin end
+`endif
         if ($value$plusargs("GAIN_CASE=%d",gain_case)) begin
             if (gain_case==2) cfg_gain={17'd65536,17'd32768,17'd16384,17'd8192,17'd4915,17'd4096,17'd2048,17'd256};
         end
@@ -623,7 +701,16 @@ module tb_pfb_channelizer;
 
         end
         reset_dut();
+`ifdef T510_SIM_FAST_IP_CLOCK
+        pause_ip_configuration_clock();
+`endif
         load_production_pfb_coefficients();
+        if(correction_case != 0) begin
+            for(integer word_index=0;word_index<65536;word_index=word_index+1) begin
+                @(negedge clk);corr_write=1;corr_index=word_index;corr_coeff=(word_index & 1)?65536:0;
+            end
+            @(negedge clk);corr_write=0;
+        end
         if (gain_case == 0) begin
         first_active_bank = dut.u_feng_channelizer_4096.active_bank;
         load_production_pfb_coefficients();
@@ -632,6 +719,9 @@ module tb_pfb_channelizer;
             "fixed 8-tap active/shadow commit atomically switches banks while idle"
         )
         end
+`ifdef T510_SIM_FAST_IP_CLOCK
+        resume_ip_configuration_clock();
+`endif
         // The XFFT aresetn stays low for 15 clocks after reset/epoch clear.
         // current deliberately waits for SPEC enable before configuring its
         // realtime lanes, matching the scheduled first-sample release path.
@@ -699,6 +789,12 @@ module tb_pfb_channelizer;
         `TB_CHECK(peak_chan < 32'd4096, "PFB peak channel stays inside full F-engine band")
         `TB_CHECK_EQ(peak_power, 32'd0, "production FFT-only removes high-speed peak scan")
         if (gain_case != 0) begin
+`ifdef T510_SIM_FAST_IP_CLOCK
+            $display("FAST_IP_CLOCK paused_cycles=%0d active_cycles=%0d restored=%0d",paused_ip_cycles,active_ip_cycles,
+                dut.u_feng_channelizer_4096.u_fengine_xfft_4096.sim_clock_enable);
+            if (ip_reset_clock_pause != 0 && paused_ip_cycles < 32768)
+                $fatal(1,"real-IP optimization did not exercise the configuration pause");
+`endif
             if (model_ready_delay > 0)
                 `TB_CHECK(overwrite_stall_cycles > 0,"delayed FFT ready exercises unread-history write protection")
             `TB_CHECK_EQ(gain_clips,256'd0,"gain directed input does not clip")
@@ -722,6 +818,12 @@ module tb_pfb_channelizer;
         random_output_backpressure = 1'b0;
         reset_dut();
         load_production_pfb_coefficients();
+        if(correction_case != 0) begin
+            for(integer word_index=0;word_index<65536;word_index=word_index+1) begin
+                @(negedge clk);corr_write=1;corr_index=word_index;corr_coeff=(word_index & 1)?65536:0;
+            end
+            @(negedge clk);corr_write=0;
+        end
         repeat (4) @(posedge clk);
         @(negedge clk);
         enable = 1'b1;
@@ -743,6 +845,12 @@ module tb_pfb_channelizer;
         saturation_input_mode = 1'b1;
         reset_dut();
         load_production_pfb_coefficients();
+        if(correction_case != 0) begin
+            for(integer word_index=0;word_index<65536;word_index=word_index+1) begin
+                @(negedge clk);corr_write=1;corr_index=word_index;corr_coeff=(word_index & 1)?65536:0;
+            end
+            @(negedge clk);corr_write=0;
+        end
         @(negedge clk);
         enable = 1'b1;
         repeat (24) @(posedge clk);

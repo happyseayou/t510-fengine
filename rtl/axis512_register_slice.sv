@@ -90,7 +90,17 @@ module axis512_register_slice #(
             endfunction
 
             integer i;
-            integer chunk;
+            // Payload RAM has no reset semantics: count/pointers invalidate
+            // it. Keeping writes outside the reset branch prevents the global
+            // reset tree from becoming a wide RAM write-enable path.
+            for (genvar chunk=0;chunk<DATA_CHUNKS;chunk=chunk+1) begin : g_write_chunk
+                always_ff @(posedge clk) if (wr_fire_chunk[chunk]) begin
+                    slot_data[wr_ptr][chunk*DATA_CHUNK_W +: DATA_CHUNK_W] <=
+                        s_axis_tdata[chunk*DATA_CHUNK_W +: DATA_CHUNK_W];
+                    slot_keep[wr_ptr][chunk*KEEP_CHUNK_W +: KEEP_CHUNK_W] <=
+                        s_axis_tkeep[chunk*KEEP_CHUNK_W +: KEEP_CHUNK_W];
+                end
+            end
             always_ff @(posedge clk) begin
                 if (!rst_n || clear) begin
                     wr_ptr <= {PTR_W{1'b0}};
@@ -100,14 +110,6 @@ module axis512_register_slice #(
                     if (wr_fire) begin
                         wr_ptr <= ptr_next(wr_ptr);
                         slot_last[wr_ptr] <= s_axis_tlast;
-                    end
-                    for (chunk = 0; chunk < DATA_CHUNKS; chunk = chunk + 1) begin
-                        if (wr_fire_chunk[chunk]) begin
-                            slot_data[wr_ptr][chunk*DATA_CHUNK_W +: DATA_CHUNK_W] <=
-                                s_axis_tdata[chunk*DATA_CHUNK_W +: DATA_CHUNK_W];
-                            slot_keep[wr_ptr][chunk*KEEP_CHUNK_W +: KEEP_CHUNK_W] <=
-                                s_axis_tkeep[chunk*KEEP_CHUNK_W +: KEEP_CHUNK_W];
-                        end
                     end
                     if (rd_fire) begin
                         rd_ptr <= ptr_next(rd_ptr);

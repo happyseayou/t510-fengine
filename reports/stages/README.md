@@ -1,15 +1,13 @@
 # T510 阶段报告
 
-这里索引仍在活动维护范围内的 Stage 35 有效报告、Stage 36 报告和 Stage 37 实施证据。
+这里索引仍在活动维护范围内的 Stage 35 有效报告、Stage 36、Stage 37 报告及 Stage 37a、37b 实施状态。
 Stage 00–33 已移入 [`archive/00-33/`](archive/00-33/)，Stage 34 已移入
 [`archive/34/`](archive/34/)，Stage 35 的 09–11 与原总研究计划已移入
 [`archive/35/`](archive/35/)。`reports/arch/` 是硬件架构资料，不属于 Stage 报告归档。
 
-当前正式产品为 `CORE_VERSION=0x00010037`，bitstream SHA-256 为
-`df290a2bc1cb1ec2bbd486c2f5364e31c11b907b48e46e9926f6abdffc464e12`。板载 TCXO 与外部
-10 MHz 各自 MTS 40+40、五个全速模式以及外部 scheduled PPS 均 PASS；Stage 37 八路独立
-50 Ω 的 TIME/SPEC 倍率扫描与逐路目标复测已完成。DSA 受控单音响应仍待实验。Stage 36 的
-900 秒科学采集和分析报告保留为历史基线。
+当前工作为 **Stage 37b：单FPGA、单SPARK八路F–X联测**，见[当前状态](37b_00_status.md)，已完成设计审查与只读就绪检查，尚未开始本阶段采集。
+current硬件身份为 `0x00010038`，构建、板载TCXO资格及36项自动补偿验收已通过；37a用户已确认人工核对，完整手动矩阵留存证据仍在[原状态报告](37a_00_status.md)跟踪。按用户新增路线，37b先于Stage38冷热源标定。
+Stage 37 的 `0x00010037` 发布和验收保留为历史证据，不作为新版本资格证明。
 
 ## Stage 35
 
@@ -53,3 +51,11 @@ Stage 00–33 已移入 [`archive/00-33/`](archive/00-33/)，Stage 34 已移入
 - [37-01 八路 50 Ω 倍率—ADU 实测](37_01_adu_measurement.md)
 - [37-02 DSA 各档 50 Ω 噪声基准](37_02_dsa_noise_baseline.md)
 - [37-04 八路 DSA 受控单音](37_04_dsa_tone_per_adc.md)
+
+## Stage 37a
+
+- [固定补偿实现与验证状态](37a_00_status.md)
+
+## Stage 37b
+
+- [单FPGA、单SPARK八路F–X联测](37b_00_status.md)

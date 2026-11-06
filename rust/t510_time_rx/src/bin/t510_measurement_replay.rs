@@ -16,7 +16,6 @@ use t510_time_rx::{
 };
 
 const SPEC_PORT_BASE: u16 = 4308;
-const SPEC_PAYLOAD_BYTES_WITH_HEADER: usize = 128 + 8192;
 const SAMPLE_RATE_HZ: u64 = 320_000_000;
 const FRAME_SAMPLE0_STEP: u64 = 4096;
 const COMMON_LEAD_MS: u64 = 100;
@@ -281,7 +280,7 @@ fn run_nominal(
     let status = controller.status();
     let formal_groups = end_delta.saturating_sub(formal_delta);
     let formal_packets = formal_groups.saturating_mul(u64::from(SPEC_BLOCK_COUNT));
-    let formal_payload_bytes = formal_packets.saturating_mul(SPEC_PAYLOAD_BYTES_WITH_HEADER as u64);
+    let formal_payload_bytes = formal_packets.saturating_mul(source.templates[0][0].len() as u64);
     Ok(ReplayRunSummary {
         scan_id,
         native_bucket_ms: bucket_ms,
@@ -584,7 +583,7 @@ fn read_source_pcap(path: &Path) -> Result<ReplaySource, String> {
             .map_err(|error| format!("source header parse failed: {error:?}"))?;
         validate_spec_header_fast(&header, view.payload.len())
             .map_err(|error| format!("source SPEC validation failed: {error:?}"))?;
-        if view.payload.len() != SPEC_PAYLOAD_BYTES_WITH_HEADER {
+        if view.payload.len() != header.header_bytes as usize + 8192 {
             return Err(format!(
                 "unexpected source payload length {}",
                 view.payload.len()
@@ -603,6 +602,7 @@ fn read_source_pcap(path: &Path) -> Result<ReplaySource, String> {
             header.scale_mode,
             header.sync_generation,
             header.sync_observation_tag,
+            header.correction_identity(),
         );
         if let Some(expected) = identity {
             if current_identity != expected {

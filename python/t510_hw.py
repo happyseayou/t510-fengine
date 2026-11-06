@@ -51,6 +51,7 @@ EXIT_INTERNAL = 6
 
 FPGA_MANAGER_STATE_PATH = Path("/sys/class/fpga_manager/fpga0/state")
 HARDWARE_LOCK_PATH = Path("/run/t510-hardware.lock")
+CORRECTION_STATE_PATH = Path("/run/t510-correction.json")
 GAIN_STATE_PATH = Path("/run/t510-gain.json")
 MTS_STATE_PATH = Path("/run/t510-mts.json")
 REFERENCE_WATCHDOG_STATE_PATH = Path("/run/t510-ref-watchdog.json")
@@ -1339,7 +1340,7 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
     status = core.read_status()
     core_version = f"0x{int(status.get('core_version', 0)):08x}"
     digital_scaling = None
-    if int(status.get("core_version", 0)) in (0x00010036, 0x00010037):
+    if int(status.get("core_version", 0)) in (0x00010036, 0x00010038):
         try:
             digital_scaling = core.read_digital_scaling(require=False)
         except Exception as exc:
@@ -1417,7 +1418,8 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
         "captured_at_unix_ms": time.time_ns() // 1_000_000,
         "core_version": core_version,
         "digital_scaling": digital_scaling,
-        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) == 0x00010037 else None,
+        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) == 0x00010038 else None,
+        "correction": _correction_snapshot(controller) if int(status.get('core_version', 0)) == 0x00010038 else None,
         "board_id": int(status.get("board_id", 0)),
         "streaming": streaming,
         "error_flags": int(status.get("error_flags", 0)),
@@ -1994,9 +1996,14 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
     )
     output_load = _mark_output_load_production()
     rfdc_power = _mark_rfdc_power_normal()
-    if int(applied_core_status.get('core_version', 0)) == 0x00010037:
+    if int(applied_core_status.get('core_version', 0)) == 0x00010038:
         applied_core.read_digital_scaling(require=True)
         _write_json_atomic(GAIN_STATE_PATH, dict(state='VALID', settings=applied_core.read_gain_settings()))
+        if int(applied_core_status.get('core_version', 0)) == 0x00010038:
+            correction = applied_core.read_correction()
+            _write_json_atomic(CORRECTION_STATE_PATH, dict(state='VALID',
+                correction_id=correction['correction_id'], model_tag=correction['model_tag'],
+                identity=correction['identity'], effective_sample0=correction['effective_sample0']))
     status = _status_snapshot(controller)
     if hot_update and hot_update_state is not None:
         hot_update_state = _persist_hot_update_state(
@@ -2060,8 +2067,11 @@ def _gain_validated(controller) -> dict[str, Any]:
 
 
 def _require_gain_start(controller) -> None:
-    if int(controller.require_core().read_status().get('core_version', 0)) == 0x00010037:
+    if int(controller.require_core().read_status().get('core_version', 0)) == 0x00010038:
         _gain_validated(controller)
+        if int(controller.require_core().read_status().get('core_version', 0)) == 0x00010038:
+            if not _correction_snapshot(controller)['valid']:
+                raise HelperError('CORRECTION_RECONFIGURE_REQUIRED', 'correction journal or registers are inconsistent', exit_code=EXIT_STATE_CONFLICT)
 
 
 def _gain_snapshot(controller) -> dict[str, Any]:
@@ -2076,6 +2086,57 @@ def _gain_snapshot(controller) -> dict[str, Any]:
     return dict(valid=valid and scaling['ok'], state=journal.get('state'), channels=channels,
                 configuration_sha256=configuration_hash(settings), digital_scaling=scaling,
                 saturation=core.read_gain_counters(), reference=adu_reference())
+
+
+def _correction_snapshot(controller):
+    actual = controller.read_correction()
+    try:
+        journal = json.loads(CORRECTION_STATE_PATH.read_text())
+    except (OSError, ValueError):
+        journal = {}
+    same = (journal.get('identity') == actual['identity'] and
+            journal.get('correction_id') == actual['correction_id'] and
+            journal.get('model_tag') == actual['model_tag'])
+    valid = same and journal.get('state') in ('PENDING', 'VALID') and actual['committed']
+    if valid and actual['output_applied'] and journal.get('state') == 'PENDING':
+        journal['state'] = 'VALID'
+        journal['effective_sample0'] = actual['effective_sample0']
+        _write_json_atomic(CORRECTION_STATE_PATH, journal)
+    if not valid:
+        journal = dict(state='FAULT', error='hardware and correction transaction record cannot be reconciled', previous=journal if journal.get('state') != 'FAULT' else journal.get('previous'))
+        _write_json_atomic(CORRECTION_STATE_PATH, journal)
+        actual = dict(actual, state='FAULT', committed=False, output_applied=False)
+    return dict(actual, valid=valid, requested=journal.get('requested'), transaction_state=journal.get('state', 'UNCONFIGURED'))
+
+
+def _correction_status(request):
+    return _correction_snapshot(_controller(request))
+
+
+def _correction_apply(request):
+    controller = _controller(request)
+    body = _body(request)
+    _expected_board(controller, body)
+    before = _correction_snapshot(controller)
+    if not before['valid']:
+        raise HelperError('CORRECTION_RECONFIGURE_REQUIRED', 'correction state is not verified; full configure required', exit_code=EXIT_STATE_CONFLICT)
+    began = False
+    def begin():
+        nonlocal began
+        _write_json_atomic(CORRECTION_STATE_PATH, dict(state='APPLYING', requested=body, before=before))
+        began = True
+    try:
+        result = controller.apply_correction(body, before_mutation=begin)
+        _write_json_atomic(CORRECTION_STATE_PATH, dict(
+            state='VALID' if result['output_applied'] else 'PENDING',
+            correction_id=result['correction_id'], model_tag=result['model_tag'],
+            identity=result['identity'], effective_sample0=result['effective_sample0'], requested=body))
+    except Exception as exc:
+        if began:
+            _write_json_atomic(CORRECTION_STATE_PATH, dict(state='FAULT', error=str(exc), requested=body))
+            controller.require_core().stop()
+        raise
+    return dict(result, **{'valid': True})
 
 
 def _gain_status(request):
@@ -3834,6 +3895,8 @@ def _set_dac(request: dict[str, Any]) -> dict[str, Any]:
 
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "status": _status,
+    "correction-status": _correction_status,
+    "correction-apply": _correction_apply,
     "gain-status": _gain_status,
     "gain-apply": _gain_apply,
     "calibration-status": _calibration_status,

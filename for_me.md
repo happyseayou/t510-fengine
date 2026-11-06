@@ -54,6 +54,18 @@ stage 34d，Allan 负责判断系统稳定时间尺度，互相关负责判断�
 # stage 37
 增益做成可调的
 
+# stage 37a
+PFB 之前加入粗延迟对齐功能
+https://github.com/ska-sa/katgpucbf
+https://www.cambridge.org/core/journals/publications-of-the-astronomical-society-of-australia/article/mwax-a-new-correlator-for-the-murchison-widefield-array/308CB41E1DFC6759E0728656EC29EC39?utm_source=chatgpt.com
+最值得参考的两个实际工程方案是 MeerKAT GPU F-engine 设计文档 和 MWAX：低频 GPU FX 相关器设计。它们都展示了如何在实际相关器中结合粗时延、细时延和 Fringe Stopping。
+
+
+# stage 37b
+单FPGA，单SPARK的F-X-engine联测
+
+
+
 # stage 38
 冷热噪声源标定
 
