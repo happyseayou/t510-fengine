@@ -152,6 +152,7 @@ def run(output):
             'tb_science_aa_dsp':['science_decim2_halfband_aa.sv'],
             'tb_science_aa_exact':['science_decim2_halfband_aa.sv'],
             'tb_science_ingress':['fengine_correction.sv'],
+            'tb_science_calibration_validity':['fengine_correction.sv'],
             'tb_science_arithmetic':['science_model_reader.sv'],
             'tb_science_f_model_numeric':['science_model_reader.sv'],
             'tb_science_coefficients':['science_cordic.sv','science_spectral_coefficients.sv'],

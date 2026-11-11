@@ -1,180 +1,48 @@
-# Science DAC source register and timing contract
+# 连续单音源寄存器与时间合同
 
-Implementation contract for `science_source_controller.sv` and `science_dac_source.sv`.
-This document does not claim synthesis, timing closure or hardware qualification.
+候选core39；这些说明和数字证据不替代布线与实机资格。源为`T510_TONE_SOURCE_V1`，waveform ID `0x544f4e31`。宽带源已从生产RTL与系数文件中移除，历史实现在checkpoint dd3abe7。
 
-## E700 control page
+## E700与事务
 
-All offsets below are byte offsets from `0xE700`; writes require all four byte strobes.
-The source has a held-bank request/ack handshake across control and DAC clocks. Writes
-while busy are rejected and counted. Wait for command ACK, then issue command 4 and
-wait again to read the resulting state. The first ACK contains a coherent **pre-command**
-snapshot; command 4 obtains post-command state. No read of a multiword live counter
-is treated as an atomic snapshot.
+所有偏移相对E700，要求完整32位写。控制／DAC时钟采用held-bank request/ack；写忙则拒绝。命令ACK包含提交前的原子快照，随后命令4获取实际提交后状态。
 
-| Offset | Access | Meaning |
+| 偏移 | 访问 | 含义 |
 |---|---|---|
-| 00 | RO | Format `0x53524331` (`SRC1`) |
-| 04 | RW | Command on write; bit0 busy / bit1 acknowledgement toggle on read |
-| 08 | RO snapshot | bits: 0 selected/enabled, 1 armed, 2 active, 3 expired, 4 time invalid, 5 qualified mapping, 6 valid output, 7 history short, 8 producer fault |
-| 0c | RO snapshot | Control errors plus source-domain errors |
-| 10 | RW shadow | bit0 enable, bit1 broadband, bits3:2 IQ mode, bit4 software-qualified mapping; other bits rejected |
-| 14 | RW shadow | Complex RMS in DAC ADU, 1..8192; default 512 |
-| 18/1c | RW shadow | Source epoch uint64, nonzero |
-| 20/24 | RW shadow | Future ADC origin uint64 |
-| 28/2c | RW shadow | Signed source-to-ADC tick offset int64 |
-| 30/34 | RW shadow | Qualified mapping ID uint64, nonzero for a scientific run |
-| 38 | RW shadow | Declared mapping uncertainty in raw ticks |
-| 3c | RO | Fixed source baseband centre 20,000,000 Hz |
-| 40/44 | RO | PRBS I seed `0x4a639d2e19b75c31` |
-| 48/4c | RO | PRBS Q seed `0x719e05bda2463c57` |
-| 50/54 | RO snapshot | Source clock raw counter, increment 4 per 80-MHz clock |
-| 58/5c | RO snapshot | Active segment ID |
-| 60/64 | RO snapshot | Active plan tag |
-| 68/6c | RO snapshot | Invalid source sample count; includes source startup/history/expiry, not packets |
-| 70/74 | RO snapshot | Sink-refused valid sample count; source clock never stalls |
-| 78 | RO | Output pipeline latency 40 raw ticks (10 clock periods) |
-| 7c | RO | Coefficient-format identifier `0x53524301`; complete file hashes in coefficient manifest |
-| 80..9c | RO snapshot | Eight uint32 saturated-component counters (I and Q each count) |
-| a0 | RO snapshot | bit0 data valid, bit1 history short, bit2 producer fault |
-| a4/a8 | RO snapshot | Output scheduling sample0 tag |
-| ac/b0 | RO snapshot | Actual scheduled DAC origin |
-| b4/b8 | RO snapshot | Actual source epoch |
-| bc/c0 | RO snapshot | Actual target ADC origin |
-| c4/c8 | RO snapshot | Actual signed source-to-ADC offset |
-| cc/d0 | RO snapshot | Actual mapping ID |
-| d4 | RO snapshot | Actual mapping uncertainty |
-| d8 | RO snapshot | Actual config: bit0 enabled, bit1 wide, bits3:2 IQ mode, bits19:4 RMS |
-| dc/e0 | RO snapshot | Actual source model ID |
-| e4/e8 | RO snapshot | Invalid ADC interval start (inclusive) |
-| ec/f0 | RO snapshot | Invalid ADC interval end (exclusive) |
-| f4 | RO snapshot | bit0 sticky saturation detected |
+| 00 | RO | SRC1寄存器页身份0x53524331 |
+| 04 | RW | 写独立命令；读bit0 busy、bit1 ack toggle |
+| 08 | 快照 | bit0选中、1 armed、2 active、3 expired、4 time invalid、5 mapping有效、6输出有效、7历史不足、8源故障、9校时标记 |
+| 0c | 快照 | 控制及源域错误 |
+| 10 | shadow | bit0 enable、bit1必须0、bits3:2 IQ模式、bit4映射资格声明 |
+| 14 | shadow | 复电压峰值ADU 1..8192；25%为2048，旧rms_adu字段仅兼容命名 |
+| 18/1c | shadow | 非零source epoch；重新配置必须使用新epoch |
+| 20/24 | shadow | 未来ADC起点 |
+| 28/2c | shadow | 有符号DAC scheduling→ADC偏移 |
+| 30/34 | shadow | 非零时间映射ID |
+| 38 | shadow | 时间映射不确定度≤4 raw ticks |
+| 3c | RW | 写shadow基带频率；读实际频率快照，signed int32：−20/+20/+40 MHz |
+| 40/44/48 | RO | 标记seed32767、chip长度8 raw samples、反馈mask0x6000 |
+| 50/54 | 快照 | 320MHz原始源计数，每80MHz时钟增加4 |
+| 58/5c、60/64 | 快照 | 执行段及plan tag |
+| 68/6c、70/74 | 快照 | 无效样本数、DAC拒收有效样本数 |
+| 78/7c | RO | 输出流水40 raw ticks；waveform ID |
+| 80..9c | 快照 | 八路饱和分量计数 |
+| a0/a4/a8 | 快照 | 输出有效/历史/故障；输出scheduling sample0 |
+| ac/b0、b4/b8、bc/c0 | 快照 | 实际DAC origin、source epoch、ADC origin |
+| c4/c8、cc/d0、d4 | 快照 | 实际映射偏移、ID、不确定度 |
+| d8 | 快照 | enable、IQ模式及峰值ADU |
+| dc/e0 | 快照 | 实际source model ID |
+| e4/e8、ec/f0、f4 | 快照 | 源无效ADC区间start/until，sticky饱和 |
 
-Commands are individual values, not bitmasks:
+命令：1配置并预热、2显式禁用、4快照、8设置未来起点、16安装已资格映射、32启用PRBS15校时标记、64关闭标记。32/64只允许未armed/active的源；32撤销映射资格；64保留同一载频及epoch。标记开启时禁止预约科学启动。
 
-1. **Configure/warm**: apply source mode, IQ mode, RMS and epoch. Allowed only when
-   not armed/active; every subsequent configure requires a new epoch, including after disable. Starts
-   zero-geometry warmup with no scientific qualification. Mapping becomes invalid.
-2. **Disable**: explicit operator deselection, not automatic fault recovery. The legacy
-   DAC path then becomes selected; caller must manage its existing enable mask.
-4. **Snapshot**: atomically copy source-domain state into the host read bank.
-8. **Set future start**: keep source, epoch, RMS, PRBS and carrier running. Requires a
-   previously qualified mapping. Sets `DAC_origin = target_ADC_origin - offset`;
-   requires an exact four-sample DAC boundary and at least 320,000,000 ticks lead.
-16. **Qualify mapping**: keep source running, apply offset, nonzero mapping ID and
-   uncertainty. Requires shadow bit4, uncertainty ≤4 raw ticks and offset divisible
-   by four; an armed, active, expired or faulted source rejects this command.
-   Clears previous target/origin, so command 8
-   is required afterwards. Hardware stores the asserted qualification; the Agent
-   must verify and archive its actual capture evidence and error budget.
+## 数值、波形与时间
 
-The shared model queue ARM subsequently arms the future start. An invalid mapping,
-late start, missing model, bad epoch or missed segment boundary faults/expires the
-scientific run. Expiry keeps the science source selected and mutes it; it does not
-fall back to legacy DDS output. Queue reset does not reset the PRBS/carrier epoch.
-Recovery after producer timing fault requires an explicit new source epoch.
+原始采样率固定320MS/s，每拍八路×四样本。输出channel-major，I低16、Q高16。RF中心200MHz，频点180/220/240MHz；频率和幅度改变必须创建新源epoch。IQ0为解析IQ，IQ2为I[n],−Q[n+1]，IQ3为I[n],−Q[n−1]；IQ1拒绝。
 
-## Waveform, model and IQ conventions
+`T510_TRACKING_V1`源描述符保持提前量Q16.48原始样本、中心相位Q0.64整周及每raw tick变化率。源计算载频＋基带提前量相位＋中心相位，逐样本执行；不再进行包络缓存或插值。delay范围±4095 raw samples，变化率绝对值≤2^34 Q48 codes/raw tick。引用时刻须等于实际装载tick；迟到、时间跳变、非法频率及宽带选择使源失效。
 
-At 320 MS/s the source produces four samples per clock and eight independent
-output lanes. Output packing is channel-major: `channel*128 + sample*32`, with
-I in low16 and Q in high16. ADC adapter packing is different (sample-major).
+查表使用1024区间四分之一正弦表、18-bit/Q16系数、16-bit分数线性插值。中间乘加全精度，对称舍入，IQ16饱和计数。25%幅度的单路严格相位界（包含最终IQ16舍入）为0.021045°以内；总基线模型预算还包含两路F误差、拟合和PFB窗口演化，仍≤0.1°。
 
-The queue reader uses `SOURCE_BANK=1`. Delay is source **advance**, signed Q16.48
-in 320-MHz samples; its rate has the same units per raw tick. Centre phase is Q0.64
-turns, with a signed phase increment per raw tick. On load, `reference_sample0`
-must equal the source scheduling tick; late loads are not silently extrapolated.
-The source advances delay/phase each clock by four rate increments and evaluates
-carrier/slow phase separately for all four subsamples. Model changes do not reset
-source epoch, PRBS or carrier.
+`m_sample0`是scheduling时刻；10个DAC时钟后输出，不能直接解释为ADC物理时刻。实际映射为`ADC sample0 = DAC scheduling sample0 + source_to_adc_ticks`。该映射校准慢几何时刻，不能冒充RF仪器相位校准。
 
-Carrier is fixed at +20 MHz. The supplied phase is RF-centre phase only; the
-source adds the +20-MHz advance term. Maximum delay is ±4095 samples. Four samples
-share a 12-bit fractional interpolation coefficient index, limiting additional
-envelope delay error to `3*abs(delay_rate)` samples. Accepted delay rate magnitude
-is at most `2^34` Q48 codes = 1/16384 sample per raw tick; larger rates fault.
-This term contributes at most 0.00824° at 40 MHz. The combined deterministic
-budget is 0.03899° including interpolation, fractional-index truncation, phase
-LUT rounding and coefficient quantisation (limit 0.05°). This checks all
-4096 fractional phases and all 160/320 FFT bins across the full shifted
-−20..60 MHz band. DAC integer rounding is separately measured as quantisation
-noise with a long deterministic eight-tone sequence; near-zero instantaneous
-sample angles do not establish a phase-accuracy bound.
-
-Broadband is a common deterministic complex PRBS63-derived process, with separate
-nonzero I/Q seeds, a symmetric 256-tap Kaiser FIR and a +20-MHz shift. Its nominal
-two-sided width is 80 MHz (−6 dB edges at ±40 MHz before shift); qualified passband
-is ±36 MHz and stopband starts at ±44 MHz. PRBS63 uses x^63+x^62+1. These are
-deterministic seeded sequences, not a claim of cryptographic independence.
-RMS means `sqrt(mean(I^2+Q^2))`; default 512, with I/Q each approximately 362.
-
-The coarse ring is 16384 samples per lane with a common wait of 4100 samples.
-Fractional advance uses 16 taps and 4096 coefficient phases. Its fixed reference
-delay is seven samples. A coarse-address change or an integer boundary within a
-four-sample beat invalidates the affected interpolation history explicitly.
-Stable intervals resume after the complete sixteen-sample history is rebuilt.
-
-For FPGA storage, `science_source_fraction_wide.mem` packs each phase's sixteen
-unchanged signed 18-bit values into one 288-bit word (tap k at bits 18*k +: 18).
-Four dual-read block ROMs serve eight independent channel indices in one clock.
-The legacy scalar table remains the numerical oracle; both ports are checked
-against every legacy coefficient. This transposition adds no stream latency.
-
-IQ mode0 emits analytic I/Q. Mode2 emits I[n], −Q[n+1]; mode3 emits I[n], −Q[n−1].
-These retain the accepted RFDC polarity/skew correction, applied to the **whole
-broadband envelope**, not just the carrier. Mode1 is rejected. Full multiply/add,
-symmetric rounding and signed saturation are used; saturation is never silent.
-
-## Timing and validity
-
-`m_sample0` is the model scheduling-capture tag, and the corresponding output
-appears ten clocks (40 raw ticks) later. It is not by itself the ADC physical
-sample time. The fixed shared-noise FIR pipeline contributes another 32 raw ticks,
-its symmetric filter group delay is 127.5 samples, the common coarse wait is 4100,
-and the fractional filter reference delay is 7. These common terms do not belong
-in per-antenna relative geometry. Physical RFDC/loopback delay and phase must be
-measured; mapping is `ADC_sample0 = DAC_scheduling_tag + source_to_adc_ticks`.
-
-Zero-geometry warmup remains scientifically unqualified. The source epoch keeps
-running while diagnostics measure the mapping and the host sets a future target.
-F and source use the same target ADC origin, with the source starting at the
-calibrated DAC origin; sharing clock rates is not treated as proof of alignment.
-
-Source-invalid events are exported in the ADC time domain as half-open intervals.
-Events separated by at most 131072 raw ticks are conservatively merged, including
-the gap. An old interval is replaced only after that hold interval, longer than
-the existing 160-MS/s PFB history plus coarse-delay lookback. F must propagate
-these intervals through its real sample support before declaring SPEC valid.
-The observed invalid duty fraction must be included in continuous qualification.
-
-Coefficient file identities and numeric reference are generated by
-`python/t510_science_source.py`; the manifest is
-`rtl/science_source_coefficients.json`. Numerical and digital simulation evidence
-do not substitute for routed timing or DAC/ADC hardware qualification.
-
-Source descriptor compatibility and the next absolute deadline are prepared
-before a segment boundary; the pending descriptor must be immutable for at least
-eight DAC clocks. Carrier and slow phase additions occupy separate existing
-pipeline stages, keeping the 40-raw-tick output latency. Range checks qualify
-validity inside that pipeline before the corresponding sample emerges. FIR and
-interpolation history data use validity/warmup masks rather than resetting every
-arithmetic register; PRBS, history occupancy, epoch and fault state still reset.
-The FIR reduction tree uses one-cycle signed 40-bit DSP adders at every sum
-node, preserving the original intermediate truncation and all waveform values.
-The pre-build resource witness requires an actual DSP48E2 for this adder, as
-well as the production UltraRAM and dual-read coefficient block ROM.
-
-## Reproducible digital gate
-
-`scripts/t510_science_source_check.py --output <new-evidence-directory>` runs
-the complete numeric, controller, guard, tone and broadband RTL/oracle checks.
-`--extended` adds moving fractional delay, mode3 and coarse-range/ring-wrap
-cases. `--iverilog`, `--iverilog-base` and `--vvp` select local simulation tools.
-Use a Python environment with numpy/scipy. `--fingerprint` prints source and
-coefficient SHA256 without starting any simulation.
-
-The gate writes `sources.json`, progress `status.json`, terminal `results.json`,
-per-test logs, sample dumps and numeric comparisons. It stops at the first
-failure and refuses changed source fingerprints. Submit extended verification
-as one complete queue under the repository long-task rule; do not replace it
-with independent ad hoc simulations or treat its startup as PASS.
+校时使用PRBS15，x^15+x^14+1、seed32767、8 raw samples/chip、相位0/π。两次独立4096点CH0抓取进行±512非循环相关；峰值≥0.90、远旁峰比≥2、重复性≤0.25 raw sample、不确定度≤4 ticks。校时及退出后完整数据历史不置科学VALID；背压不消耗历史恢复计数。模型到期保持科学源选中并静音，无自动旧DDS回退。

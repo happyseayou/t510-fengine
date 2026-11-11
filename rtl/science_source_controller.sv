@@ -18,6 +18,7 @@ module science_source_controller #(
     output wire [63:0] data_sample0,data_epoch,
     output wire data_valid,history_short,
     output wire selected,
+    output wire calibrating,
     output logic active,expired,time_invalid,
     output logic [63:0] raw_counter,
     output wire [255:0] saturation_counts,
@@ -25,12 +26,13 @@ module science_source_controller #(
     output logic saturated
 );
     localparam [31:0] FORMAT=32'h53524331;
-    localparam [31:0] COEFF_ID=32'h53524301;
+    localparam [31:0] COEFF_ID=32'h544f4e31;
     // Commands: 1 configure/warm, 2 disable, 4 snapshot, 8 future start,
     // 16 qualify time map without resetting the source epoch or waveform.
     logic [31:0] shadow_flags,shadow_rms,shadow_uncertainty;
     logic [63:0] shadow_epoch,shadow_target_adc,shadow_offset,shadow_map_id;
-    logic [4:0] command;
+    logic [6:0] command;
+    logic signed [31:0] shadow_frequency=32'sd20000000;
     logic request_toggle,ack_toggle;
     (* ASYNC_REG="TRUE" *) logic [1:0] ack_sync,req_sync;
     logic ack_seen,req_seen,busy;
@@ -39,7 +41,7 @@ module science_source_controller #(
     integer cr;
     always_ff @(posedge ctrl_clk or negedge ctrl_rst_n) begin
         if(!ctrl_rst_n) begin
-            shadow_flags<=0;shadow_rms<=512;shadow_uncertainty<=0;
+            shadow_frequency<=32'sd20000000;shadow_flags<=0;shadow_rms<=2048;shadow_uncertainty<=0;
             shadow_epoch<=1;shadow_target_adc<=0;shadow_offset<=0;shadow_map_id<=0;
             command<=0;request_toggle<=0;ack_sync<=0;ack_seen<=0;busy<=0;ctrl_errors<=0;
             for(cr=0;cr<48;cr=cr+1) snap_ctrl[cr]<=0;
@@ -52,8 +54,8 @@ module science_source_controller #(
             if(wr_en) begin
                 if(wr_strb!=4'hf || busy) ctrl_errors<=ctrl_errors+1;
                 else case(wr_addr)
-                    8'h04: if(wr_data==1 || wr_data==2 || wr_data==4 || wr_data==8 || wr_data==16) begin
-                        command<=wr_data[4:0];request_toggle<=!request_toggle;busy<=1;
+                    8'h04: if(wr_data==1 || wr_data==2 || wr_data==4 || wr_data==8 || wr_data==16 || wr_data==32 || wr_data==64) begin
+                        command<=wr_data[6:0];request_toggle<=!request_toggle;busy<=1;
                     end else ctrl_errors<=ctrl_errors+1;
                     8'h10: shadow_flags<=wr_data;
                     8'h14: shadow_rms<=wr_data;
@@ -66,6 +68,7 @@ module science_source_controller #(
                     8'h30: shadow_map_id[31:0]<=wr_data;
                     8'h34: shadow_map_id[63:32]<=wr_data;
                     8'h38: shadow_uncertainty<=wr_data;
+                    8'h3c: shadow_frequency<=wr_data;
                     default: ctrl_errors<=ctrl_errors+1; // fixed frequency/seeds are read-only
                 endcase
             end
@@ -85,9 +88,9 @@ module science_source_controller #(
             8'h28:rd_data=shadow_offset[31:0];8'h2c:rd_data=shadow_offset[63:32];
             8'h30:rd_data=shadow_map_id[31:0];8'h34:rd_data=shadow_map_id[63:32];
             8'h38:rd_data=shadow_uncertainty;
-            8'h3c:rd_data=32'd20000000;
-            8'h40:rd_data=32'h19b75c31;8'h44:rd_data=32'h4a639d2e;
-            8'h48:rd_data=32'ha2463c57;8'h4c:rd_data=32'h719e05bd;
+            8'h3c:rd_data=snap_ctrl[42];
+            8'h40:rd_data=32'h00007fff;8'h44:rd_data=32'd8;
+            8'h48:rd_data=32'h00006000;8'h4c:rd_data=32'd0;
             8'h50:rd_data=snap_ctrl[2];8'h54:rd_data=snap_ctrl[3];
             8'h58:rd_data=snap_ctrl[4];8'h5c:rd_data=snap_ctrl[5];
             8'h60:rd_data=snap_ctrl[6];8'h64:rd_data=snap_ctrl[7];
@@ -125,7 +128,8 @@ module science_source_controller #(
         .plan_tag(next_tag),.segment_id(next_id),.reference_offset(next_ref),.until_offset(next_until),
         .source_epoch(next_epoch),.source_model_id(next_source_id),.config_crc(next_crc),.sample_rate_msps(next_rate),
         .delay_q48(next_delay),.delay_rate_q48(next_delay_rate),.phase_u64(next_phase),.phase_rate_i64(next_phase_rate));
-    logic enabled,wide,mapping_valid,armed;
+    logic enabled,wide,mapping_valid,armed,marker;
+    logic [1:0] frequency;
     logic [1:0] iq;
     logic [15:0] amplitude;
     logic [63:0] epoch,target_adc,source_offset,map_id,origin,until_offset,segment_id,tag,source_id;
@@ -158,9 +162,10 @@ module science_source_controller #(
     wire producer_fault,producer_expired;
     wire [63:0] invalid_samples,sink_refusals;
     assign selected=enabled;
+    assign calibrating=marker;
     science_dac_source producer(
         .clk(dac_clk),.rst_n(dac_rst_n),.enable(enabled && !expired && !time_invalid),
-        .mode_wideband(wide),.iq_mode(iq),.rms_adu(amplitude),.raw_sample0(raw_counter),.source_epoch(epoch),
+        .mode_wideband(wide),.iq_mode(iq),.frequency_select(frequency),.calibration_marker(marker),.rms_adu(amplitude),.raw_sample0(raw_counter),.source_epoch(epoch),
         .model_load(warm_load || take),.reference_sample0(raw_counter),
         .valid_until_sample0(take ? prepared_until : 64'hffffffffffffffff),
         .delay_q48_vec(warm_load ? 512'd0 : next_delay),.delay_rate_q48_vec(warm_load ? 512'd0 : next_delay_rate),
@@ -172,7 +177,7 @@ module science_source_controller #(
     always_ff @(posedge dac_clk or negedge dac_rst_n) begin
         if(!dac_rst_n) begin
             req_sync<=0;req_seen<=0;ack_toggle<=0;dac_errors<=0;
-            enabled<=0;wide<=0;iq<=2;amplitude<=512;epoch<=0;
+            enabled<=0;wide<=0;marker<=0;frequency<=0;iq<=2;amplitude<=2048;epoch<=0;
             target_adc<=0;source_offset<=0;map_id<=0;origin<=0;map_uncertainty<=0;
             mapping_valid<=0;armed<=0;active<=0;expired<=0;time_invalid<=0;raw_counter<=0;
             invalid_start_adc<=0;invalid_until_adc<=0;saturated<=0;
@@ -200,16 +205,18 @@ module science_source_controller #(
                 req_seen<=req_sync[1];ack_toggle<=!ack_toggle;
                 case(command)
                     1: if(!armed && !active && shadow_flags[31:5]==0 && shadow_flags[3:2]!=1 &&
+                          !shadow_flags[1] && (shadow_frequency==20000000 || shadow_frequency== -20000000 || shadow_frequency==40000000) &&
                           shadow_rms>0 && shadow_rms<=8192 && shadow_epoch!=0 &&
                           shadow_epoch!=epoch) begin
                         enabled<=shadow_flags[0];wide<=shadow_flags[1];iq<=shadow_flags[3:2];amplitude<=shadow_rms[15:0];
-                        epoch<=shadow_epoch;warm_load_count<=3;mapping_valid<=0;
+                        epoch<=shadow_epoch;warm_load_count<=3;mapping_valid<=0;marker<=0;
+                        frequency<=shadow_frequency== -20000000 ? 1 : shadow_frequency==40000000 ? 2 : 0;
                         expired<=0;time_invalid<=0;segment_id<=0;tag<=0;source_id<=0;until_offset<=0;
                         invalid_start_adc<=0;invalid_until_adc<=0;saturated<=0;
                     end else dac_errors<=dac_errors+1;
-                    2:begin enabled<=0;armed<=0;active<=0;mapping_valid<=0;end
+                    2:begin marker<=0;enabled<=0;armed<=0;active<=0;mapping_valid<=0;end
                     4:begin end
-                    8: if(enabled && !armed && !active && !expired && !time_invalid && mapping_valid &&
+                    8: if(enabled && !marker && !armed && !active && !expired && !time_invalid && mapping_valid &&
                           candidate_origin[65:64]==0 && candidate_origin[1:0]==0 &&
                           candidate_origin[63:0]>raw_counter &&
                           candidate_origin[63:0]-raw_counter>=MIN_MAP_LEAD_TICKS) begin
@@ -222,11 +229,15 @@ module science_source_controller #(
                         map_uncertainty<=shadow_uncertainty;mapping_valid<=1;
                         target_adc<=0;origin<=0; // every changed map requires a new future target
                     end else dac_errors<=dac_errors+1;
+                    32: if(enabled && !armed && !active && !expired && !time_invalid) begin marker<=1;mapping_valid<=0;end
+                        else dac_errors<=dac_errors+1;
+                    64: if(enabled && !armed && !active && !expired && !time_invalid) marker<=0;
+                        else dac_errors<=dac_errors+1;
                     default:dac_errors<=dac_errors+1;
                 endcase
                 // The response is a coherent pre-command snapshot. Host must
                 // issue SNAPSHOT after ACK to obtain post-command state.
-                snap_dac[0]<={23'd0,producer_fault,history_short,data_valid,mapping_valid,time_invalid,expired,active,armed,enabled};
+                snap_dac[0]<={22'd0,marker,producer_fault,history_short,data_valid,mapping_valid,time_invalid,expired,active,armed,enabled};
                 snap_dac[1]<=dac_errors;snap_dac[2]<=raw_counter[31:0];snap_dac[3]<=raw_counter[63:32];
                 snap_dac[4]<=segment_id[31:0];snap_dac[5]<=segment_id[63:32];snap_dac[6]<=tag[31:0];snap_dac[7]<=tag[63:32];
                 snap_dac[8]<=invalid_samples[31:0];snap_dac[9]<=invalid_samples[63:32];
@@ -244,6 +255,7 @@ module science_source_controller #(
                 snap_dac[37]<=invalid_start_adc[31:0];snap_dac[38]<=invalid_start_adc[63:32];
                 snap_dac[39]<=invalid_until_adc[31:0];snap_dac[40]<=invalid_until_adc[63:32];
                 snap_dac[41]<={31'd0,saturated};
+                snap_dac[42]<=frequency==1 ? -32'sd20000000 : frequency==2 ? 32'sd40000000 : 32'sd20000000;
             end
             if(reset_sync[1]!=reset_seen) begin
                 reset_seen<=reset_sync[1];armed<=0;active<=0;expired<=0;time_invalid<=0;
@@ -255,7 +267,7 @@ module science_source_controller #(
             end else begin
                 if(arm_sync[1]!=arm_seen) begin
                     arm_seen<=arm_sync[1];
-                    if(enabled && mapping_valid && map_id!=0 && map_uncertainty<=4 && pending && next_ref==0 && next_epoch==epoch &&
+                    if(enabled && !marker && mapping_valid && map_id!=0 && map_uncertainty<=4 && pending && next_ref==0 && next_epoch==epoch &&
                        origin>raw_counter && origin-raw_counter>=16 && !expired && !time_invalid)
                         armed<=1;
                     else begin time_invalid<=1;dac_errors<=dac_errors+1;end

@@ -3934,6 +3934,9 @@ def _science_operation(request, action):
     from python import t510_science_control as science
     controller = _controller(request)
     core = controller.require_core()
+    if action == 'science-status':
+        status=_status_snapshot(controller)
+        return dict(source=status,correction=status.get('correction'),tracking=science.tracking_status(core,_science_path()),source_identity=science.source_status(core))
     if action == 'tracking-status': return science.tracking_status(core, _science_path())
     if action == 'source-status': return science.source_status(core)
     if action == 'timing-status': return science.timing_status(core, _science_path())
@@ -3942,9 +3945,9 @@ def _science_operation(request, action):
 
 _SCIENCE_READS = {'status', 'correction-status', 'gain-status', 'calibration-status',
     'ocb1-status', 'clock-diagnostic-status', 'output-load-status', 'rfdc-power-status',
-    'sync-status', 'tracking-status', 'source-status', 'timing-status'}
+    'sync-status', 'science-status', 'tracking-status', 'source-status', 'timing-status'}
 _SCIENCE_WRITES = {'tracking-load', 'tracking-commit', 'tracking-cancel',
-    'source-configure', 'timing-capture', 'timing-qualify', 'timing-reuse'}
+    'source-configure', 'timing-marker', 'timing-capture', 'timing-qualify', 'timing-reuse'}
 
 
 def _science_dispatch(command, request):
@@ -4014,8 +4017,8 @@ def _science_dispatch(command, request):
 
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     **{name:(lambda request,action=name:_science_operation(request,action)) for name in
-       ('tracking-status','tracking-load','tracking-commit','tracking-cancel',
-        'source-status','source-configure','timing-status','timing-capture','timing-qualify','timing-reuse')},
+       ('science-status','tracking-status','tracking-load','tracking-commit','tracking-cancel',
+        'source-status','source-configure','timing-status','timing-marker','timing-capture','timing-qualify','timing-reuse')},
     "status": _status,
     "correction-status": _correction_status,
     "correction-apply": _correction_apply,

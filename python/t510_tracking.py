@@ -160,7 +160,7 @@ class ModelQueue:
 def capability(core_version: int):
     return dict(supported=core_version == CORE_VERSION, format=FORMAT, queue_capacity=CAPACITY,
                 segment_ticks=str(SEGMENT_TICKS), raw_sample_rate_hz=320000000,
-                phase_budget_deg=0.1, requires_time_mapping=True)
+                phase_budget_deg=0.1, requires_time_mapping=True, source_kinds=['tone'], source_rf_hz=[180000000,220000000,240000000], marker_calibration=True)
 
 
 def read_u64(ctrl, address):

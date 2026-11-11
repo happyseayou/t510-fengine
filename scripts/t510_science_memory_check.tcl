@@ -13,7 +13,7 @@ foreach dsp [get_cells -hierarchical -filter {REF_NAME == DSP48E2}] {
         [get_property MREG $dsp]==1 && [get_property PREG $dsp]==1} {incr preadder_count}
 }
 report_utilization -file science_source_ring_utilization.rpt
-if {$uram_count != 1 || $ff_count > 6000 || $lut_count > 3000 || $bram_tiles < 1 || $bram_tiles > 32 || $dsp_count!=53 || $preadder_count!=52} {
+if {$uram_count != 0 || $ff_count > 6000 || $lut_count > 3000 || $bram_tiles < 0.5 || $bram_tiles > 2 || $dsp_count!=53 || $preadder_count!=52} {
     error "source/anti-alias resource mapping failed: URAM288=$uram_count FF=$ff_count LUT=$lut_count BRAM_tiles=$bram_tiles DSP=$dsp_count preadd=$preadder_count"
 }
 set memory_proof [open science_source_ring.pass w]

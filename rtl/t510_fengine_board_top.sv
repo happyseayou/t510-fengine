@@ -337,7 +337,7 @@ module t510_fengine_board_top (
     wire [1023:0] science_source_data;
     wire [63:0] science_source_sample0,science_source_epoch,science_source_raw;
     wire science_source_selected,science_source_valid,science_source_history_short;
-    wire source_active,source_expired,source_time_invalid,source_saturated;
+    wire source_active,source_expired,source_time_invalid,source_saturated,source_calibrating;
     wire [63:0] source_invalid_start_adc,source_invalid_until_adc;
     wire [255:0] source_saturation_counts;
     wire [5:0] science_published_gray,source_consumed_gray;
@@ -722,7 +722,7 @@ module t510_fengine_board_top (
         .consumed_gray(source_consumed_gray),.model_rd_addr(source_model_rd_addr),.model_rd_data(source_model_rd_data),
         .sink_ready(all_dac_ready),.data(science_source_data),.data_sample0(science_source_sample0),
         .data_epoch(science_source_epoch),.data_valid(science_source_valid),.history_short(science_source_history_short),
-        .selected(science_source_selected),.active(source_active),.expired(source_expired),.time_invalid(source_time_invalid),
+        .selected(science_source_selected),.calibrating(source_calibrating),.active(source_active),.expired(source_expired),.time_invalid(source_time_invalid),
         .raw_counter(science_source_raw),.saturation_counts(source_saturation_counts),
         .invalid_start_adc(source_invalid_start_adc),.invalid_until_adc(source_invalid_until_adc),.saturated(source_saturated)
     );
@@ -1081,6 +1081,7 @@ module t510_fengine_board_top (
         .dac_tone_phase_inject_vec(core_dac_tone_phase_inject_vec),
         .dac_tone_mode_vec(core_dac_tone_mode_vec),
         .dac_phase_epoch(core_dac_phase_epoch),
+        .source_calibrating(source_calibrating),
         .source_current_epoch(science_source_selected ? science_source_epoch : {32'd0,dac_phase_epoch_sync}),
         .source_model_clk(dac_s_axis_clk),
         .source_model_rd_addr(source_model_rd_addr),.source_model_rd_data(source_model_rd_data),

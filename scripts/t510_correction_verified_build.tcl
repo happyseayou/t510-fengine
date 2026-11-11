@@ -71,7 +71,7 @@ proc ::t510_correction_build::prepare_project {} {
     source [file join $root scripts t510_timing_closure.tcl]
     if {[llength [get_property verilog_define [get_filesets sources_1]]]} {error "production source set has simulation defines"}
     if {[file exists [file join $root config t510 current_build.json]]} {
-        # Prove the production RAM/ROM and FIR DSP mapping before the lengthy
+        # Prove the production tone lookup and anti-alias DSP mapping before the lengthy
         # numerical gates and full-device synthesis. Existing runs stay intact.
         set source_set "science_ring_[file tail $out]"
         set memory_run "${source_set}_synth_1"
@@ -131,6 +131,27 @@ proc ::t510_correction_build::worker_state {} {
     }
     return $status
 }
+proc ::t510_correction_build::preserve_failure {} {
+    variable root; variable out; variable queue_started
+    if {![info exists queue_started]} {return}
+    set directory [file join $out failure-artifacts]
+    file mkdir $directory
+    set entries {}
+    foreach run {synth_1 impl_1} {
+        set origin [file join $root demo-ant.runs $run]
+        set target [file join $directory $run]
+        file mkdir $target
+        foreach file [glob -nocomplain -directory $origin *.rpt *.log *error*.dcp] {
+            if {[file mtime $file]<$queue_started} {continue}
+            set copy [file join $target [file tail $file]]
+            if {![file exists $copy]} {
+                if {[catch {file link -hard $copy $file}]} {file copy $file $copy}
+            }
+            lappend entries [list path $copy bytes [file size $copy] mtime [file mtime $copy]]
+        }
+    }
+    set f [open [file join $directory manifest.txt] w];puts $f $entries;close $f
+}
 proc ::t510_correction_build::poll {} {
     variable armed; variable phase; variable out; variable jobs; variable poll_ms; variable worker_pids; variable verification_profile; variable memory_run
     if {!$armed} {return}
@@ -179,6 +200,7 @@ proc ::t510_correction_build::poll {} {
         }
     } detail options]} {
         set armed 0
+        catch {preserve_failure}
         state FAILED "$detail\n[dict get $options -errorinfo]"
     }
     if {$armed} {after $poll_ms [namespace code poll]}
@@ -201,13 +223,14 @@ proc ::t510_correction_build::prepare_and_launch {} {
         prepare_project
         unchanged
         if {$memory_run ne ""} {
-            state memory_synth "production source ring and coefficient ROM inference running; complete continuation armed; $plan"
+            state memory_synth "production tone lookup and anti-alias inference running; complete continuation armed; $plan"
         } else {
             start_validation_worker
         }
         after 1000 [namespace code poll]
     } detail options]} {
         set armed 0
+        catch {preserve_failure}
         state FAILED "$detail\n[dict get $options -errorinfo]"
     }
 }
@@ -242,6 +265,8 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
     set f [open [file join $out preflight.json] w]; puts $f $ready; close $f
     if {!$run_digital} {file copy [file join $proof_dir results.json] [file join $out digital-results.json]}
     set jobs $jobs_arg
+    variable queue_started
+    set queue_started [clock seconds]
     set memory_run {}
     set worker_pids {}
     set armed 1

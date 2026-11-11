@@ -794,10 +794,12 @@ async fn tracking_load(State(s):State<AppState>,p:Result<Json<Value>,JsonRejecti
 async fn tracking_commit(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-commit",p).await}
 async fn tracking_cancel(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-cancel",p).await}
 async fn source_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"source-status").await}
+async fn science_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"science-status").await}
 async fn source_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"source-configure",p).await}
 async fn timing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"timing-status").await}
 async fn timing_reuse(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-reuse",p).await}
 async fn timing_qualify(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-qualify",p).await}
+async fn timing_marker(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-marker",p).await}
 async fn timing_capture(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-capture",p).await}
 
 async fn correction_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -1352,8 +1354,10 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/tracking/load",post(tracking_load))
         .route("/api/v2/tracking/commit",post(tracking_commit))
         .route("/api/v2/tracking/cancel",post(tracking_cancel))
+        .route("/api/v2/science/status",get(science_status))
         .route("/api/v2/source",get(source_status).post(source_configure))
         .route("/api/v2/diagnostics/timing",get(timing_status).post(timing_capture))
+        .route("/api/v2/diagnostics/timing/marker",post(timing_marker))
         .route("/api/v2/diagnostics/timing/qualify",post(timing_qualify))
         .route("/api/v2/diagnostics/timing/reuse",post(timing_reuse))
         .route("/api/v2/gain", get(gain_status).post(gain_apply))

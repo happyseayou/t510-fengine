@@ -24,6 +24,7 @@ if {$current_old_hook ne "" && [file normalize $current_old_hook] ne $current_ga
 }
 set_property strategy Performance_WLBlockPlacementFanoutOpt $current_impl
 set_property -dict [list \
+    STEPS.PLACE_DESIGN.TCL.POST [file join $current_script_dir t510_placed_resource_gate.tcl] \
     STEPS.PHYS_OPT_DESIGN.IS_ENABLED true \
     STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveFanoutOpt \
     STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore \

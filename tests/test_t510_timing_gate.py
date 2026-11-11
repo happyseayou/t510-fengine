@@ -62,7 +62,7 @@ class ScienceResourceGateTests(unittest.TestCase):
             script='set ::dsp_count '+str(dsp)+'\nset ::pread_count '+str(dsp-1 if pread is None else pread)+'\n'+r'''
 proc get_cells {args} {
     set filter [lindex $args end]
-    foreach {name count} {URAM288 1 RAMB36E2 21 RAMB18E2 1} {
+    foreach {name count} {URAM288 0 RAMB36E2 0 RAMB18E2 1} {
         if {[string first $name $filter]>=0} {return [lrepeat $count $name]}
     }
     if {[string first DSP48E2 $filter]>=0} {set cells {};for {set i 0} {$i<$::dsp_count} {incr i} {lappend cells $i};return $cells}

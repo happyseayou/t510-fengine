@@ -575,4 +575,24 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
         end
     end
 endmodule
+// Calibration is never scientific. After the marker ends, count accepted
+// effective input beats through the full lookback; wall-clock stalls do not
+// consume history. PFB subsequently propagates this validity with its window.
+module feng_source_validity_guard #(parameter integer HOLD_BEATS=32768)(
+    input wire clk,rst_n,calibrating,accepted,
+    input wire [1343:0] s_extra,output wire [1343:0] m_extra
+);
+    (* ASYNC_REG="TRUE" *) logic [1:0] cal_sync;
+    logic [15:0] remaining;
+    wire invalid=cal_sync[1] || remaining!=0;
+    assign m_extra={s_extra[1343:256],invalid ? ((s_extra[255:224]&~32'd1)|32'd2) : s_extra[255:224],s_extra[223:0]};
+    always_ff @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin cal_sync<=0;remaining<=0;end
+        else begin
+            cal_sync<={cal_sync[0],calibrating===1'b1};
+            if(cal_sync[1]) remaining<=HOLD_BEATS;
+            else if(accepted && remaining!=0) remaining<=remaining-1'b1;
+        end
+    end
+endmodule
 `default_nettype wire

@@ -13,6 +13,7 @@ from pathlib import Path
 import time
 
 from . import t510_tracking as tr
+from .t510_science_source import WAVEFORM_ID, MARKER_ID, PEAK_ADU
 from .t510_science_wire import make_load, encode_segment, uint
 
 ENVELOPE = {'owner_id', 'owner_generation', 'operation_id', 'observation_id', 'expected_board_id'}
@@ -74,13 +75,14 @@ def source_status(core):
     handshake=source_wait(core)
     c.write(SOURCE+4, 4)
     source_wait(core, expected_ack=(handshake^2)&2)
-    return dict(supported=True, status=int(c.read(SOURCE+8)), errors=int(c.read(SOURCE+12)),
+    if int(c.read(SOURCE+124))!=WAVEFORM_ID: raise RuntimeError('tone waveform identity mismatch')
+    return dict(supported=True, kind='tone', marker_active=bool(c.read(SOURCE+8)&512), marker_id=MARKER_ID, amplitude_percent=((int(c.read(SOURCE+0xd8))>>4)&65535)*100/8192, peak_adu=(int(c.read(SOURCE+0xd8))>>4)&65535, status=int(c.read(SOURCE+8)), errors=int(c.read(SOURCE+12)),
                 core_version='0x00010039',flags=int(c.read(SOURCE+0xd8))&15, rms_adu=(int(c.read(SOURCE+0xd8))>>4)&65535,
                 source_epoch=str(tr.read_u64(c, SOURCE+0xb4)),
                 dac_origin=str(tr.read_u64(c, SOURCE+0xac)), adc_origin=str(tr.read_u64(c, SOURCE+0xbc)),
                 source_to_adc_ticks=str((tr.read_u64(c,SOURCE+0xc4)+(1<<63))%(1<<64)-(1<<63)),
                 time_mapping_id=str(tr.read_u64(c, SOURCE+0xcc)), uncertainty_ticks=int(c.read(SOURCE+0xd4)),
-                baseband_frequency_hz=int(c.read(SOURCE+60)), raw_sample0=str(tr.read_u64(c,SOURCE+80)),
+                baseband_frequency_hz=((int(c.read(SOURCE+60))+(1<<31))%(1<<32))-(1<<31), raw_sample0=str(tr.read_u64(c,SOURCE+80)),
                 active_segment_id=str(tr.read_u64(c,SOURCE+88)), plan_tag=str(tr.read_u64(c,SOURCE+96)),
                 invalid_sample_count=str(tr.read_u64(c,SOURCE+104)), sink_refusal_count=str(tr.read_u64(c,SOURCE+112)),
                 pipeline_ticks=int(c.read(SOURCE+120)), waveform_id=int(c.read(SOURCE+124)),
@@ -108,14 +110,20 @@ def source_command(core, command):
     return result
 
 
-def chain_identity(core):
+def chain_identity(core, journal_state=None):
     live=core.read_status()
     names=('core_version','board_id','sync_config','sysref_pl_edge_count','sysref_adc_edge_count',
            'sysref_dac_edge_count','rfdc_active_mask','dac_phase_epoch','science_sample_rate_mode')
     result={key:live[key] for key in names}
     result['mts_result_id']=core.read_scheduled_sync_status()['mts_result_id']
     result['mixer_frequencies']=core.read_rfdc_mixer_frequencies()
-    result['source_pipeline_ticks']=40
+    src=source_status(core)
+    result.update(source_pipeline_ticks=40,waveform_id=src['waveform_id'],baseband_frequency_hz=src['baseband_frequency_hz'],marker_id=MARKER_ID,boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+    bitfile=getattr(getattr(core,'overlay',None),'bitfile_name',None)
+    release_sha=hashlib.sha256(Path(bitfile).read_bytes()).hexdigest() if bitfile and Path(bitfile).is_file() else getattr(core,'bitstream_identity',None)
+    wiring=((journal_state or {}).get('source_configuration',{}).get('wiring_id') or getattr(core,'wiring_id',None))
+    if not release_sha or not wiring: raise RuntimeError('bitstream SHA and declared wiring identity required for time mapping')
+    result.update(bitstream_sha256=release_sha,wiring_id=wiring)
     return result
 
 
@@ -131,9 +139,14 @@ def capture(core, body, state, journal_path):
     if int(c.read(CAPTURE))!=0x43415031: raise RuntimeError('timing capture aperture identity mismatch')
     source=source_status(core)
     if not source['status']&1 or source['status']&(2|4): raise RuntimeError('capture requires source prewarm outside an armed observation')
-    identity=chain_identity(core)
+    if source['marker_active'] and state.get('marker_started_raw') is not None:
+        deadline=time.monotonic()+2
+        while int(source['raw_sample0'])-int(state['marker_started_raw'])<2048:
+            if time.monotonic()>deadline: raise RuntimeError('marker prewarm time did not advance')
+            time.sleep(.001);source=source_status(core)
+    identity=chain_identity(core,state)
     result=dict(format='T510_TIMING_CAPTURE_V1',capture_id=body['operation_id'],source_epoch=source['source_epoch'],
-                kind='common_broadband' if source['flags']&2 else 'tone',iq_mode=(source['flags']>>2)&3,
+                kind='phase_coded_tone' if source['marker_active'] else 'tone',marker_id=MARKER_ID,iq_mode=(source['flags']>>2)&3,
                 chain_identity=identity,source=source,channels=[])
     for adc in body['channels']:
         if int(c.read(CAPTURE+8))&1: raise RuntimeError('previous diagnostic capture still busy; reconcile it first')
@@ -158,7 +171,7 @@ def capture(core, body, state, journal_path):
                 row[field].append([((word&65535)^32768)-32768,((word>>16)^32768)-32768])
         result['channels'].append(row)
     after=source_status(core)
-    if after['source_epoch']!=source['source_epoch'] or identity!=chain_identity(core):
+    if after['source_epoch']!=source['source_epoch'] or identity!=chain_identity(core,state):
         raise RuntimeError('signal chain changed during timing capture')
     result['completed_source_raw_sample0']=after['raw_sample0']
     digest=hashlib.sha256(canonical(result).encode()).hexdigest()
@@ -220,14 +233,14 @@ def execute(core, journal_path, action, body):
         if set(body)!=ENVELOPE|{'plan_tag'}: raise ValueError('invalid cancel fields')
         uint(body['plan_tag'])
     elif action=='source-configure':
-        expected=ENVELOPE|{'kind','rf_center_hz','rf_frequency_hz','bandwidth_hz','seed_i','seed_q','rms_full_scale','expected_source_epoch'}
+        expected=ENVELOPE|{'kind','rf_center_hz','rf_frequency_hz','amplitude_percent','wiring_id','expected_source_epoch'}
         if set(body)!=expected: raise ValueError('invalid source configuration fields')
-        if body['kind'] not in ('tone','common_broadband'): raise ValueError('unsupported source kind')
-        if body['rf_center_hz']!=200000000 or body['rf_frequency_hz']!=220000000:
-            raise ValueError('current hardware source supports RF 220 MHz with centre 200 MHz only')
-        if body['bandwidth_hz']!=(80000000 if body['kind']=='common_broadband' else 0): raise ValueError('unsupported bandwidth')
-        if body['seed_i']!='5360300802826525745' or body['seed_q']!='8186987484635610199': raise ValueError('unsupported source seed')
-        if body['rms_full_scale']!=.0625: raise ValueError('initial qualified source RMS must be full scale / 16')
+        if not isinstance(body['wiring_id'],str) or not body['wiring_id']: raise ValueError('declared wiring identity required')
+        if body['kind']!='tone': raise ValueError('current hardware supports tone only; broadband is not implemented')
+        if body['rf_center_hz']!=200000000 or body['rf_frequency_hz'] not in (180000000,220000000,240000000):
+            raise ValueError('supported RF tones are 180/220/240 MHz at centre 200 MHz')
+        if type(body['amplitude_percent']) not in (int,float) or body['amplitude_percent']!=25:
+            raise ValueError('current qualified tone amplitude is 25 percent')
         if core.read_status().get('streaming',False): raise RuntimeError('stop F stream before source reconfiguration')
         before=source_status(core)
         if uint(body['expected_source_epoch'])!=int(before['source_epoch']): raise RuntimeError('stale source epoch')
@@ -237,6 +250,10 @@ def execute(core, journal_path, action, body):
         if (not mixers.get('available') or any(abs(abs(v['frequency_mhz'])-200)>.001 for v in used)
                 or any(sum(v['kind']==kind for v in used)<8 for kind in ('adc','dac'))):
             raise RuntimeError('RFDC readback does not establish the required eight-input 200 MHz centre')
+    elif action=='timing-marker':
+        if set(body)!=ENVELOPE|{'enabled','expected_source_epoch'} or type(body['enabled']) is not bool: raise ValueError('invalid marker request')
+        if source_status(core)['source_epoch']!=body['expected_source_epoch']: raise RuntimeError('stale source epoch')
+        if tr.status(core)['state'] in ('QUEUED','ACTIVE'): raise RuntimeError('marker requires observation stopped')
     elif action=='timing-capture':
         if set(body)!=ENVELOPE|{'channels','samples'}: raise ValueError('invalid timing capture fields')
         if not isinstance(body['channels'],list) or not 1<=len(body['channels'])<=8 or len(set(body['channels']))!=len(body['channels']) or any(type(v)is not int or not 0<=v<8 for v in body['channels']):
@@ -270,11 +287,17 @@ def execute(core, journal_path, action, body):
                 if time.monotonic()>deadline: raise RuntimeError('model reader reset did not acknowledge')
                 time.sleep(.001)
             # Mode2 is the qualified physical DAC Q advance/inversion convention.
-            c.write(SOURCE+16,1|(2 if body['kind']=='common_broadband' else 0)|(2<<2))
-            c.write(SOURCE+20,512);write64(c,SOURCE+24,epoch)
+            c.write(SOURCE+16,1|(2<<2))
+            c.write(SOURCE+60,(body['rf_frequency_hz']-body['rf_center_hz'])&0xffffffff)
+            c.write(SOURCE+20,PEAK_ADU);write64(c,SOURCE+24,epoch)
             result=source_command(core,1)
-            if result['source_epoch']!=str(epoch): raise RuntimeError('source epoch did not apply')
+            if result['source_epoch']!=str(epoch) or result['peak_adu']!=PEAK_ADU or result['baseband_frequency_hz']!=body['rf_frequency_hz']-body['rf_center_hz']:
+                raise RuntimeError('source epoch/frequency/amplitude did not apply')
             state.pop('plan_tag',None);state['source_configuration']=body
+        elif action=='timing-marker':
+            result=source_command(core,32 if body['enabled'] else 64)
+            if result['marker_active']!=body['enabled']: raise RuntimeError('marker readback mismatch')
+            if body['enabled']: state['marker_started_raw']=result['raw_sample0']
         elif action=='timing-capture':
             result=capture(core,body,state,journal_path)
         elif action in ('timing-qualify','timing-reuse'):
@@ -289,14 +312,14 @@ def execute(core, journal_path, action, body):
                     if hashlib.sha256(raw.encode()).hexdigest()!=evidence['sha256']: raise RuntimeError('capture SHA256 mismatch')
                     captures.append(json.loads(raw))
                 if any(v['source_epoch']!=before['source_epoch'] for v in captures): raise RuntimeError('capture source epoch does not match live source')
-                mapping=qualify(captures,chain_identity(core))
+                mapping=qualify(captures,chain_identity(core,state))
                 mapping['qualified_source_raw_sample0']=before['raw_sample0']
                 mapping['qualified_monotonic_ns']=str(time.monotonic_ns())
                 mapping['boot_id']=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
                 state.setdefault('time_mappings',{})[mapping['time_mapping_id']]=mapping
             else:
                 mapping=state['time_mappings'][body['time_mapping_id']]
-                if mapping['chain_identity']!=chain_identity(core) or mapping['boot_id']!=Path('/proc/sys/kernel/random/boot_id').read_text().strip():
+                if mapping['chain_identity']!=chain_identity(core,state) or mapping['boot_id']!=Path('/proc/sys/kernel/random/boot_id').read_text().strip():
                     raise RuntimeError('physical signal chain or boot identity changed; requalify time mapping')
                 elapsed=(time.monotonic_ns()-int(mapping['qualified_monotonic_ns']))/1e9
                 ticks=int(before['raw_sample0'])-int(mapping['qualified_source_raw_sample0'])
@@ -323,6 +346,7 @@ def execute(core, journal_path, action, body):
             state['plan_tag']=body['plan_tag']; state['sample_rate_msps']=body['sample_rate_msps']
         elif action=='tracking-commit':
             src=source_status(core)
+            if src['marker_active']: raise RuntimeError('disable timing marker before commit')
             if int(src['time_mapping_id'])==0: raise RuntimeError('qualified DAC/ADC time mapping required')
             hw=tr.status(core)
             if hw['plan_tag']!=body['plan_tag'] or hw['state']!='LOADED': raise RuntimeError('model plan not ready')

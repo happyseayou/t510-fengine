@@ -2,6 +2,8 @@
 module tb_science_dac_source;
     logic clk=0;always #5 clk=~clk;
     logic rst_n=0,enable=0,mode_wideband=0,model_load=0,sink_ready=1;
+    logic [1:0] frequency_select=0;
+    logic calibration_marker=0;
     logic [1:0] iq_mode=0;
     logic [15:0] rms_adu=512;
     logic [63:0] raw_sample0=0,source_epoch=1,reference_sample0=0,valid_until_sample0=64'd100000;
@@ -11,7 +13,7 @@ module tb_science_dac_source;
     wire m_valid,m_history_short,m_expired,fault;
     wire [255:0] saturation_count_vec;
     science_dac_source dut(.*);
-    integer i,n,fd,wide_arg,mode_arg,cycles,rate_arg,endpoint_arg;
+    integer i,n,fd,wide_arg,mode_arg,cycles,rate_arg,endpoint_arg,frequency_arg,marker_arg;
     string output_path;
     initial begin
         wide_arg=0;mode_arg=0;cycles=96;rate_arg=0;endpoint_arg=0;
@@ -21,6 +23,9 @@ module tb_science_dac_source;
         if($value$plusargs("RATE=%d",rate_arg)) begin end
         if($value$plusargs("ENDPOINTS=%d",endpoint_arg)) begin end
         if(!$value$plusargs("OUTPUT=%s",output_path)) output_path="source-output.txt";
+        frequency_arg=0;marker_arg=0;
+        if($value$plusargs("FREQUENCY=%d",frequency_arg)) frequency_select=frequency_arg;
+        if($value$plusargs("MARKER=%d",marker_arg)) calibration_marker=marker_arg;
         fd=$fopen(output_path,"w");
         for(i=0;i<8;i=i+1) begin
             // Includes sign, packed-boundary and fractional cases.
@@ -52,6 +57,13 @@ module tb_science_dac_source;
             if(fault) $fatal(1,"unexpected source fault at tick %d",raw_sample0);
             if(m_valid) $fdisplay(fd,"%0d %0d %0256h",m_sample0,m_source_epoch,m_data);
             @(negedge clk);raw_sample0=raw_sample0+4;model_load=0;
+            if(n==31) begin
+                model_load=1;reference_sample0=raw_sample0;
+                for(i=0;i<8;i=i+1) begin
+                    delay_q48_vec[i*64+:64]=$signed(delay_q48_vec[i*64+:64])+$signed(delay_rate_q48_vec[i*64+:64])*raw_sample0;
+                    phase_u64_vec[i*64+:64]=phase_u64_vec[i*64+:64]+phase_rate_i64_vec[i*64+:64]*raw_sample0;
+                end
+            end
         end
         if(saturation_count_vec!=0) $fatal(1,"unexpected saturation");
         valid_until_sample0=raw_sample0+8;reference_sample0=raw_sample0;model_load=1;

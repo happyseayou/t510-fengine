@@ -1,15 +1,11 @@
-# 科学模拟与连续跟踪：当前状态
+# 单音科学模拟与连续跟踪：当前状态
 
-2026-11-10调研结论：最新队列数字门禁及两组真实XFFT PASS，但22:34因全局拥塞直接布线失败；LUT62.91%、CLB93.65%、DSP89.70%、BRAM90.28%，无合格新固件。局部资源下降未改善整机占用，下一步应先做整机物理归因与预算，再按严格幅度界限无损压缩DAC源算术、评估FIR成对DSP加法、精简逐帧元数据通路，并采用拥塞导向的受控实现策略。本轮只调研、归档和提出方案，未修改实现或提交新构建。
+2026-11-11：按已确认计划收敛为八路连续单音，宽带资格pending。三仓库旧候选已保存：F dd3abe7、Hub 8aadc47、X 6208f8f；11-10布线失败现场保留。
 
-已实现候选：v5/192-byte SPEC、模型队列与硬件期限、连续F旋转、八路共同DAC源、独立DAC/ADC抓取、时间映射与Board Agent所有权接口；Hub四工作区、同epoch跟踪模式预约、不可变描述符证据、独立科学复核，以及X受管执行、精确有效时间区间和尾部封存。
+已完成候选修改：移除DAC宽带FIR／源环形缓存／分数延迟插值及旧ROM；增加180/220/240MHz、25%幅度的专用插值单音源、PRBS15校时及非科学有效性保护；F完整粗细补偿、连续CORDIC和v5保留。Hub及X接口、频点身份、界面和资格队列同步收敛。
 
-已通过短检查：定点/CORDIC参考、1024组RTL系数与元数据逐值比较、v5全部16块及8192-byte载荷检查、独立时钟域抓取、队列/期限/PFB元数据，以及完整顶层编译与展开；X 63项Rust与14项浏览器场景通过。证据见[执行端复核](../evidence/science-integration/execution-review.json)、`build/science-top-preflight/`、`build/science-units/`及`build/science-packet-short/`；源端见[源寄存器和验证说明](../../docs/science_source_registers.md)。这些结果不替代完整资格。
+短测：源三个频点×三种IQ×标记开关逐样本比较通过；后续相位流水优化的负频率标记用例7872个复样本零差异；校时、事务和桥接30项通过，模型31项及前端8项通过，三组件Rust编译与短测通过。源严格单路相位界0.0211°，默认总基线预算0.0564°；这些不替代最终冻结门禁、整机时序或实机资格。
 
-待办：按调研方案先确认最新热点的模块归属及全IP链接后的资源预算；候选通过数字与物理推进条件后再提交完整GUI构建链，随后进行160/320实机资格、独立复读及Hub人工签核。新硬件目标`0x00010039`见[候选身份](../../config/t510/current_build.json)；[发布清单](../../config/t510/current_release.json)仍准确描述已发布的core38固件。
+待办：先执行完整软件部署／core38固定闭环队列，再提交GUI完整构建链；Hub SSH访问已恢复，新固件160/320实机资格未执行。SPARK旧current仍运行，未移交接收器；板端仍为已发布core38，未重标或回退。当前候选[身份](../../config/t510/current_build.json)，真实发布仍由[清单](../../config/t510/current_release.json)描述。
 
-当前队列已失败：[GUI状态](../../build/science-verified-20261110T102145Z/state.txt)、[本轮现场](../../build/science-verified-20261110T102145Z/failure-artifacts/manifest.json)。方案、幅度界限、备选路线及官方资料见[整机可布线性调研](../evidence/science-integration/routability-plan-20261110.json)。非法路由的时序及旧报告不作为验收结论；时钟、时序约束、科学门限及已发布服务未改变。
-
-标准入口与交付顺序见[科学控制合同](../../docs/science_control.md)；统一离线门禁为`scripts/t510_science_gate.py`，已接入原GUI完整构建队列。
-
-移交依据：原37b完整性队列五步PASS，900秒独立错误计数增量为零、HDF5复读PASS，人工验收仍pending；[原队列复核](../evidence/science-integration/previous-integrity-queue.json)。
+完整单音资格计划186阶段／3122秒正式录制，尚未启动。最终完成仍需两种采样率自动资格、独立复读和Hub人工签核。标准流程见[控制合同](../../docs/science_control.md)，源细节见[寄存器合同](../../docs/science_source_registers.md)。

@@ -2,6 +2,8 @@
 module tb_science_source_guards;
     logic clk=0;always #5 clk=~clk;
     logic rst_n=0,enable=0,mode_wideband=0,model_load=0,sink_ready=1;
+    logic [1:0] frequency_select=0;
+    logic calibration_marker=0;
     logic [1:0] iq_mode=2;
     logic [15:0] rms_adu=512;
     logic [63:0] raw_sample0=0,source_epoch=1,reference_sample0=0,valid_until_sample0=100000;

@@ -36,7 +36,7 @@ LIBRARIES = ('xil_defaultlib', 'xbip_utils_v3_0_10', 'axi_utils_v2_0_6',
              'xfft_v9_1_8', 'unisims_ver', 'unimacro_ver', 'secureip', 'xpm')
 BUILD_SCRIPTS = ('setup_project.tcl', 't510_correction_real_ip_check.py',
                  't510_correction_verified_build.tcl', 't510_xfft_gain_verify.py',
-                 't510_timing_closure.tcl', 't510_pre_bitstream_gate.tcl', 't510_post_route_gate.tcl',
+                 't510_timing_closure.tcl', 't510_pre_bitstream_gate.tcl', 't510_post_route_gate.tcl', 't510_placed_resource_gate.tcl',
                  't510_timing_gate_common.tcl', 'vivado_msg_policy.tcl', 't510_correction_rtl_check.py',
                  't510_correction_sim_benchmark.py', 't510_science_gate.py', 't510_science_source_check.py')
 PROFILES = {

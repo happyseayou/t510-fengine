@@ -178,7 +178,7 @@ module tb_t510_fengine_top_smoke;
         .dac_tone_phase_inject_vec(),
         .dac_tone_mode_vec(),
         .dac_phase_epoch(),
-        .source_model_clk(clk), .source_model_rd_addr(13'd0),
+        .source_calibrating(1'b0), .source_model_clk(clk), .source_model_rd_addr(13'd0),
         .source_consumed_gray(6'd0), .source_active(1'b0),
         .source_expired(1'b0), .source_time_invalid(1'b0), .source_saturated(1'b0),
         .source_invalid_start_adc(64'd0), .source_invalid_until_adc(64'd0), .source_current_epoch(64'd0),

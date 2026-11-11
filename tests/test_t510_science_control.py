@@ -27,7 +27,7 @@ class FakeMMIO:
         self.values = {0: tr.CORE_VERSION, 0x10: 7, S: 0x53524331, C: 0x43415031,
                        tr.REGISTER_FORMAT: 0x53434d31, S+0x14: 777, S+0x10: 3}
         self.live = {S+8: 1, S+12: 0, S+0xd8: (512<<4)|3, S+0xb4: 1,
-                     S+0x3c: 20_000_000, S+0x50: 1_000_000, S+0x78: 40, S+0x7c: 0x53524301}
+                     S+0x3c: 20_000_000, S+0x50: 1_000_000, S+0x78: 40, S+0x7c: 0x544f4e31}
         self.snapshot = dict(self.live)
         self.writes = []
         self.events = []
@@ -67,12 +67,17 @@ class FakeMMIO:
             self.live[S+0xd8] = (self.values.get(S+0x14, 0)<<4)|(flags&15)
             self.put64(self.live, S+0xb4, self.get64(self.values, S+0x18))
             self.put64(self.live, S+0xcc, 0)
+            self.live[S+0x3c]=self.values.get(S+0x3c,20000000)
         elif command == 2:
             self.live[S+8] = 0
         elif command == 8:
             target = self.get64(self.values, S+0x20)
             self.put64(self.live, S+0xbc, target)
             self.put64(self.live, S+0xac, target-self.get64(self.live, S+0xc4))
+        elif command == 32:
+            self.live[S+8] |= 512
+        elif command == 64:
+            self.live[S+8] &= ~512
         elif command == 16:
             self.put64(self.live, S+0xc4, self.get64(self.values, S+0x28))
             self.put64(self.live, S+0xcc, self.get64(self.values, S+0x30))
@@ -166,6 +171,8 @@ class FakeCore:
         self.ctrl = FakeMMIO()
         self.legacy_epoch = 3
         self.stopped = False
+        self.bitstream_identity="a"*64
+        self.wiring_id="fixture-wiring"
 
     def read_status(self):
         return dict(core_version=tr.CORE_VERSION,board_id=7,sync_config=1,
@@ -211,9 +218,18 @@ class ScienceControlTransactions(unittest.TestCase):
                     sample_rate_msps=320,segments=[segment(i) for i in range(count)])
 
     def source_body(self):
-        return dict(envelope(),kind="common_broadband",rf_center_hz=200000000,rf_frequency_hz=220000000,
-                    bandwidth_hz=80000000,seed_i="5360300802826525745",seed_q="8186987484635610199",
-                    rms_full_scale=.0625,expected_source_epoch="1")
+        return dict(envelope(),kind="tone",rf_center_hz=200000000,rf_frequency_hz=220000000,
+                    amplitude_percent=25,wiring_id="fixture-wiring",expected_source_epoch="1")
+
+    def test_marker_commands_are_epoch_checked_and_idempotent(self):
+        body=dict(envelope(),enabled=True,expected_source_epoch="1")
+        result=control.execute(self.core,self.journal,'timing-marker',body)
+        self.assertTrue(result['marker_active'])
+        count=len(self.mmio.writes)
+        control.execute(self.core,self.journal,'timing-marker',body)
+        self.assertEqual(count,len(self.mmio.writes))
+        off=dict(body,operation_id='off',enabled=False)
+        self.assertFalse(control.execute(self.core,self.journal,'timing-marker',off)['marker_active'])
 
     def assert_no_source_mutation(self):
         self.assertFalse([(a,v) for a,v in self.mmio.writes if a==S+4 and v!=4])
@@ -319,7 +335,7 @@ class ScienceControlTransactions(unittest.TestCase):
 
     def test_unsupported_source_frequency_and_seed_reject_before_mutation(self):
         for field,value in [("rf_frequency_hz",221000000),("rf_center_hz",201000000),
-                            ("seed_i","1"),("seed_q","2"),("bandwidth_hz",100000000)]:
+                            ("kind","common_broadband"),("amplitude_percent",50),("bandwidth_hz",100000000)]:
             with self.subTest(field=field):
                 body=self.source_body();body[field]=value
                 with self.assertRaises(ValueError):
@@ -330,8 +346,8 @@ class ScienceControlTransactions(unittest.TestCase):
     def test_new_source_configuration_uses_new_epoch_and_zeroes_queue(self):
         result=control.execute(self.core,self.journal,"source-configure",self.source_body())
         self.assertEqual(result["source_epoch"],"2")
-        self.assertEqual(result["rms_adu"],512)
-        self.assertEqual(result["flags"],11)
+        self.assertEqual(result["peak_adu"],2048)
+        self.assertEqual(result["flags"],9)
         self.assertIn((tr.COMMAND,16),self.mmio.writes)
         self.assertEqual([v for a,v in self.mmio.writes if a==S+4 and v!=4],[1])
 
@@ -387,14 +403,16 @@ class ScienceControlTransactions(unittest.TestCase):
         self.assert_unknown()
 
     def fixtures(self):
-        rng=np.random.default_rng(103)
-        signal=rng.integers(-1000,1001,(7000,2),dtype=np.int16).tolist()
+        from python.t510_science_source import prbs15
+        bits,_=prbs15(2000);n=np.arange(14000)
+        z=(2*np.asarray(bits)[n//8]-1)*1000*np.exp(2j*np.pi*n/16)
+        signal=np.rint(np.column_stack((z.real,z.imag))).astype(np.int16).tolist()
         identity=control.chain_identity(self.core)
         captures=[]
         for number,start in enumerate((512,4096)):
             row=dict(adc=0,dac_sample0=str(10000+start),adc_sample0=str(10100+start),
-                     dac_iq=signal[start:start+1024],adc_iq=signal[start-28:start-28+1024])
-            captures.append(dict(capture_id=f"capture-{number}",kind="common_broadband",iq_mode=0,
+                     dac_iq=signal[start:start+4096],adc_iq=signal[start-28:start-28+4096])
+            captures.append(dict(capture_id=f"capture-{number}",kind="phase_coded_tone",marker_id=control.MARKER_ID,iq_mode=0,
                                  source_epoch="1",chain_identity=identity,channels=[row]))
         return captures
 
@@ -406,6 +424,18 @@ class ScienceControlTransactions(unittest.TestCase):
             state["captures"][capture["capture_id"]]=dict(path=str(path),sha256=hashlib.sha256(path.read_bytes()).hexdigest())
         control.save(self.journal,state)
         return dict(envelope(),capture_ids=[c["capture_id"] for c in captures],expected_source_epoch="1")
+
+    def test_time_mapping_rejects_pure_tone_and_short_marker_windows(self):
+        from python.t510_time_mapping import qualify
+        for short in (False,True):
+            captures=self.fixtures()
+            if short:
+                for c in captures:
+                    c['channels'][0]['dac_iq']=c['channels'][0]['dac_iq'][:1024]
+                    c['channels'][0]['adc_iq']=c['channels'][0]['adc_iq'][:1024]
+            else:
+                for c in captures:c['kind']='tone'
+            with self.assertRaises(ValueError):qualify(captures,control.chain_identity(self.core))
 
     def test_time_mapping_rejects_repeated_windows_despite_distinct_ids(self):
         captures=self.fixtures()

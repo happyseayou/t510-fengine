@@ -1,4 +1,4 @@
-"""Independent broadband DAC/ADC time-map estimator.
+"""Independent phase-coded tone DAC/ADC time-map estimator.
 
 This calibrates the time of the slow astronomical model. It is not an RF
 instrument phase calibration and never transfers a visibility baseline.
@@ -34,7 +34,7 @@ def estimate(row, *, iq_mode=2):
     distant=[v for i,v in enumerate(scores) if abs(i-peak)>8]
     ambiguity=gamma/max(distant,default=1)
     if peak in (0,len(scores)-1) or gamma<.90 or ambiguity<2:
-        raise ValueError('time mapping conditions not met: weak or ambiguous broadband peak')
+        raise ValueError('time mapping conditions not met: weak or ambiguous phase-coded tone peak')
     a,b,c=scores[peak-1:peak+2]
     fraction=.5*(a-c)/(a-2*b+c) if a-2*b+c else 0
     raw_offset=adc0-dac0+lag+fraction
@@ -51,7 +51,7 @@ def estimate(row, *, iq_mode=2):
 def qualify(captures, chain_identity):
     if len(captures)!=2 or captures[0]['capture_id']==captures[1]['capture_id']:
         raise ValueError('two independent capture identities required')
-    if any(c['kind']!='common_broadband' or c['chain_identity']!=chain_identity for c in captures):
+    if any(c['kind']!='phase_coded_tone' or c.get('marker_id')!='PRBS15-x15-x14-1-seed32767-chip8-v1' or c['chain_identity']!=chain_identity for c in captures):
         raise ValueError('mapping captures must share the current physical signal chain')
     if captures[0]['source_epoch']!=captures[1]['source_epoch']:
         raise ValueError('source epoch changed during time calibration')
@@ -59,6 +59,8 @@ def qualify(captures, chain_identity):
             any(captures[0]['channels'][0][key]==captures[1]['channels'][0][key]
                 for key in ('dac_sample0','adc_sample0'))):
         raise ValueError('two captures must use distinct DAC and ADC data-time windows')
+    if any(any(len(row['dac_iq'])!=4096 or len(row['adc_iq'])!=4096 for row in c['channels']) for c in captures):
+        raise ValueError('time mapping qualification requires 4096 samples per side')
     estimates=[]
     for capture in captures:
         if not capture['channels']: raise ValueError('empty capture')
@@ -75,7 +77,7 @@ def qualify(captures, chain_identity):
     code=round((first['raw_offset_ticks']+second['raw_offset_ticks'])/8)*4
     uncertainty=max(math.ceil(abs(v['raw_offset_ticks']-code)+1) for v in (first,second))
     if uncertainty>4: raise ValueError('combined mapping uncertainty exceeds four ticks')
-    record=dict(format='T510_TIME_MAPPING_V1',capture_ids=[c['capture_id'] for c in captures],
+    record=dict(format='T510_TIME_MAPPING_V2',marker_id='PRBS15-x15-x14-1-seed32767-chip8-v1',capture_ids=[c['capture_id'] for c in captures],
                 source_epoch=captures[0]['source_epoch'],chain_identity=chain_identity,
                 reference_adc=captures[0]['channels'][0]['adc'],source_to_adc_ticks=str(code),
                 uncertainty_ticks=uncertainty,estimates=estimates,

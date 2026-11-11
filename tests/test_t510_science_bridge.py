@@ -35,6 +35,20 @@ class ScienceBridgeTests(unittest.TestCase):
         r={'request':{**self.context,'operation_id':'different'},'science_context':self.context}
         with self.assertRaises(hw.HelperError):hw._science_dispatch('tracking-load',r)
 
+class ScienceBatchStatusTests(unittest.TestCase):
+    def test_core38_bundle_reuses_one_controller_and_is_read_only(self):
+        from types import SimpleNamespace
+        core=SimpleNamespace(ctrl=SimpleNamespace(read=lambda address:0x00010038))
+        controller=SimpleNamespace(require_core=lambda:core)
+        status={'core_version':'0x00010038','correction':{'correction_id':'7'}}
+        with patch.object(hw,'_controller',return_value=controller) as construct,patch.object(hw,'_status_snapshot',return_value=status):
+            result=hw._science_operation({},'science-status')
+        construct.assert_called_once()
+        self.assertEqual(result['source'],status)
+        self.assertEqual(result['correction']['correction_id'],'7')
+        self.assertFalse(result['source_identity']['supported'])
+        self.assertFalse(result['tracking']['capabilities']['supported'])
+
 class ScienceSourceTransitionTests(unittest.TestCase):
     def core(self):
         from types import SimpleNamespace

@@ -10,6 +10,7 @@ module tb_science_source_controller;
     wire[5:0]consumed_gray;wire[12:0]model_rd_addr;logic[31:0]model_rd_data;
     logic sink_ready=1;
     wire[1023:0]data;wire[63:0]data_sample0,data_epoch,raw_counter,invalid_start_adc,invalid_until_adc;
+    wire calibrating;
     wire data_valid,history_short,selected,active,expired,time_invalid,saturated;
     wire[255:0]saturation_counts;
     logic[31:0]memory[0:8191];
@@ -43,6 +44,10 @@ module tb_science_source_controller;
         repeat(30)@(negedge dac_clk);
         if(!selected || !data_valid || active || time_invalid)$fatal(1,"zero-geometry warmup did not start");
         epoch_before=data_epoch;
+        command(32);repeat(15)@(negedge dac_clk);
+        if(!calibrating || data_epoch!=epoch_before)$fatal(1,"marker start reset source");
+        command(64);repeat(15)@(negedge dac_clk);
+        if(calibrating || data_epoch!=epoch_before)$fatal(1,"marker stop reset source");
         // Qualify a measured offset independently of selecting the future run.
         write('h10,17);write('h28,128);write('h30,1234);write('h38,4);command(16);
         write('h20,4224);command(8);command(4);

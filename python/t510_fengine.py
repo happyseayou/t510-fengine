@@ -2984,7 +2984,7 @@ class T510FEngine:
         """Apply the current observation configuration with MTS/SYSREF required."""
         kwargs.setdefault("require_full_clock_lock", True)
         kwargs.setdefault("require_mts", True)
-        current_scaling = int(self.ctrl.read(self.regs.CORE_VERSION)) == CURRENT_CORE_VERSION
+        current_scaling = int(self.ctrl.read(self.regs.CORE_VERSION)) in (0x00010038, CURRENT_CORE_VERSION)
         requested_start = bool(kwargs.get("start", False))
         if current_scaling:
             kwargs["start"] = False
@@ -3016,7 +3016,7 @@ class T510FEngine:
             time.sleep(0.001)
 
     def read_gain_settings(self) -> dict[str, Any]:
-        if int(self.ctrl.read(self.regs.CORE_VERSION)) != CURRENT_CORE_VERSION:
+        if int(self.ctrl.read(self.regs.CORE_VERSION)) not in (0x00010038, CURRENT_CORE_VERSION):
             raise RuntimeError("GAIN_UNSUPPORTED_CORE")
         status = int(self.ctrl.read(self.regs.GAIN_STATUS))
         channels = []
@@ -3076,14 +3076,14 @@ class T510FEngine:
                                  qmc=dict(self.rfdc.adc_tiles[tile].blocks[block].QMCSettings)))
         result = scaling_identity(int(self.ctrl.read(self.regs.CORE_VERSION)),
                                   int(self.ctrl.read(self.regs.PFB_FFT_SHIFT)), rows,
-                                  self.read_gain_settings() if int(self.ctrl.read(self.regs.CORE_VERSION)) == CURRENT_CORE_VERSION else None)
+                                  self.read_gain_settings() if int(self.ctrl.read(self.regs.CORE_VERSION)) in (0x00010038, CURRENT_CORE_VERSION) else None)
         if require and not result["ok"]:
             raise RuntimeError(f"DIGITAL_SCALING_MISMATCH: {result['errors']}")
         return result
 
     def configure_digital_scaling(self) -> dict[str, Any]:
         """Reapply the version-bound QMC profile after stopped RFDC/MTS setup."""
-        if int(self.ctrl.read(self.regs.CORE_VERSION)) != CURRENT_CORE_VERSION:
+        if int(self.ctrl.read(self.regs.CORE_VERSION)) not in (0x00010038, CURRENT_CORE_VERSION):
             raise RuntimeError(f"current QMC profile requires core 0x{CURRENT_CORE_VERSION:08x}")
         if self.read_status()["streaming"]:
             raise RuntimeError("QMC configuration requires stopped streaming")
@@ -3101,7 +3101,7 @@ class T510FEngine:
             raise
 
     def _require_current_scaling(self) -> None:
-        if int(self.ctrl.read(self.regs.CORE_VERSION)) == CURRENT_CORE_VERSION:
+        if int(self.ctrl.read(self.regs.CORE_VERSION)) in (0x00010038, CURRENT_CORE_VERSION):
             self.read_digital_scaling(require=True)
 
     @staticmethod
@@ -4549,7 +4549,9 @@ class T510FEngine:
         **config_kwargs: Any,
     ) -> dict[str, Any]:
         """Run the current board gate for any production profile."""
-        expected_core_version = CURRENT_CORE_VERSION
+        expected_core_version = int(self.ctrl.read(self.regs.CORE_VERSION))
+        if expected_core_version not in (0x00010038, CURRENT_CORE_VERSION):
+            raise RuntimeError('current validation requires published core38 or candidate core39')
         mode_name, mode_code = self._normalize_science_output_mode(output_mode)
         sample_rate_msps = self._normalize_science_sample_rate_msps(sample_rate_msps)
         allowed = {

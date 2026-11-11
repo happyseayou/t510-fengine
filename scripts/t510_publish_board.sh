@@ -57,7 +57,7 @@ install -m 0644 "${ROOT}/python/t510_fengine.py" "${STAGE}/python/t510_fengine.p
 install -m 0644 "${ROOT}/python/t510_scaling.py" "${STAGE}/python/t510_scaling.py"
 install -m 0644 "${ROOT}/python/t510_gain.py" "${STAGE}/python/t510_gain.py"
 install -m 0644 "${ROOT}/python/t510_correction.py" "${STAGE}/python/t510_correction.py"
-for module in t510_tracking t510_science_wire t510_science_control t510_time_mapping; do
+for module in t510_tracking t510_science_wire t510_science_control t510_time_mapping t510_science_source; do
   install -m 0644 "${ROOT}/python/${module}.py" "${STAGE}/python/${module}.py"
 done
 install -m 0644 "${ROOT}/python/t510_mts_target.py" "${STAGE}/python/t510_mts_target.py"

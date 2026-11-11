@@ -104,6 +104,7 @@ module t510_fengine_top (
     output wire [15:0]  dac_tone_mode_vec,
     output wire [31:0]  dac_phase_epoch,
     input wire source_model_clk,
+    input wire source_calibrating,
     input wire [12:0] source_model_rd_addr,
     output wire [31:0] source_model_rd_data,
     output wire [5:0] science_published_gray,
@@ -489,6 +490,12 @@ module t510_fengine_top (
     (* ASYNC_REG="TRUE" *) logic [1:0] correction_rate_meta, correction_rate_mode;
     wire pfb_spec_cmac_tvalid, pfb_spec_cmac_tready;
     wire [1343:0] delayed_spec_extra, corrected_spec_extra;
+    wire [1343:0] qualified_delayed_extra;
+    feng_source_validity_guard u_source_validity_guard (
+        .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),.calibrating(source_calibrating),
+        .accepted(delayed_spec_valid && delayed_spec_ready),
+        .s_extra(delayed_spec_extra),.m_extra(qualified_delayed_extra)
+    );
     logic [1343:0] tracking_extra;
     logic [63:0] tracking_last_frame, tracking_output_id, tracking_live_id;
     (* ASYNC_REG="TRUE" *) logic [2:0] tracking_time_sync;
@@ -2665,7 +2672,7 @@ module t510_fengine_top (
         .coeff_active_id(pfb_coeff_active_id),
         .coeff_active_checksum(pfb_coeff_active_checksum),
         .coeff_error_count(pfb_coeff_error_count),
-        .s_axis_extra(delayed_spec_extra), .m_axis_extra(corrected_spec_extra),
+        .s_axis_extra(qualified_delayed_extra), .m_axis_extra(corrected_spec_extra),
         .correction_cfg_clk(ctrl_clk), .correction_coeff_write(correction_coeff_write),
         .correction_coeff_bank(correction_coeff_bank), .correction_coeff_index(correction_coeff_index),
         .correction_coeff_data(correction_coeff_data), .correction_request(correction_request),
