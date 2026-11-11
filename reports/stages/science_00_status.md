@@ -16,7 +16,7 @@ core39[完整GUI链](../../build/science-tone-verified-20261111T103200Z/state.tx
 
 当前候选将抗混叠滤波的四级加法树指定DSP，寄存模型量化／粗延迟判断，并简化细延迟提取；保持数值、延迟窗口、吞吐及时序约束。[针对数值检查PASS](../../build/science-placed-fix-20261111/result.json)。局部综合实测LUT 830／FF 1836／DSP 109（52预加乘法、56 ALU、1查表），比优化前2718／3740明显下降；不能据此宣称整机CLB或时序通过。
 
-[上一GUI队列](../../build/science-tone-verified-20261111T132940Z/state.txt)已FAILED于检查脚本漏计4个PREG=0的ALU，未进入整机综合；已修正分类条件。修正脚本经原GUI对同一真实检查点[复核PASS](../../build/science-dsp-classification-20261111T145000Z/result.json)，41项门禁测试通过；RTL／检查点SHA已核对，未改RTL及85%CLB／最终时序门槛。新完整队列待提交。整机物理资源、新bitstream及连续跟踪实机资格pending，不发布。
+[上一GUI队列](../../build/science-tone-verified-20261111T132940Z/state.txt)已FAILED于检查脚本漏计4个PREG=0的ALU，未进入整机综合；已修正分类条件。修正脚本经原GUI对同一真实检查点[复核PASS](../../build/science-dsp-classification-20261111T145000Z/result.json)，41项门禁测试通过；RTL／检查点SHA已核对，未改RTL及85%CLB／最终时序门槛。[新完整GUI链](../../build/science-tone-verified-20261111T145450Z/state.txt)已确认健康启动（armed=1，memory_synth Running synth_design）；资源映射→数字／官方模型→综合→实现→bitstream、失败即停；[GUI确认](../../build/science-tone-verified-20261111T145450Z/healthy-handoff.json)后按规则停止轮询并交还控制。整机物理资源、新bitstream及连续跟踪实机资格pending，不发布。
 
 Board Agent候选补齐取消的F／DAC双时钟确认、CANCELLED回读及owner释放；未确认保留UNKNOWN，旧请求重放不影响后续观测。导出入口拒绝候选与发布身份不一致；未改core38发布清单。[87项针对检查PASS](../../build/science-fengine-agent-review-20261111/result.json)。这些新增修复尚未部署，随新固件资格流程交付。
 
