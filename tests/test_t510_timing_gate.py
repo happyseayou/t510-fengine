@@ -57,9 +57,9 @@ class TimingGateTests(unittest.TestCase):
         for row in ('','NA 0 0 100 0 0 0 100 0 0 0 100','0 0 0'):
             with self.subTest(row=row):self.assertNotEqual(self.parse(row).returncode,0)
 class ScienceResourceGateTests(unittest.TestCase):
-    def resource_hook(self,dsp,pread=52,add=56):
+    def resource_hook(self,dsp,pread=52,add=56,external_registers=4):
         with tempfile.TemporaryDirectory() as temp:
-            script='set ::dsp_count '+str(dsp)+'\nset ::pread_count '+str(pread)+'\nset ::add_count '+str(add)+'\n'+r'''
+            script='set ::dsp_count '+str(dsp)+'\nset ::pread_count '+str(pread)+'\nset ::add_count '+str(add)+'\nset ::external_count '+str(external_registers)+'\n'+r'''
 proc get_cells {args} {
     set filter [lindex $args end]
     foreach {name count} {URAM288 0 RAMB36E2 0 RAMB18E2 1} {
@@ -71,6 +71,7 @@ proc get_cells {args} {
 proc get_property {key cell} {
     if {$key eq "AMULTSEL"} {return [expr {$cell<$::pread_count ? "AD" : "A"}]}
     if {$key eq "USE_MULT"} {return [expr {$cell>=$::pread_count && $cell<$::pread_count+$::add_count ? "NONE" : "MULTIPLY"}]}
+    if {$key eq "PREG" && $cell>=$::pread_count && $cell<$::pread_count+$::external_count} {return 0}
     return 1
 }
 proc report_utilization {args} {}
@@ -83,6 +84,13 @@ proc report_utilization {args} {}
         result,proof=self.resource_hook(109)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('DSP 109 preadd 52 add 56',proof)
+
+    def test_adder_classification_does_not_depend_on_register_packing(self):
+        for external in (0,4,56):
+            with self.subTest(external_registers=external):
+                result,proof=self.resource_hook(109,external_registers=external)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('add 56',proof)
     def test_fabric_fallback_cannot_pass_resource_gate(self):
         result,proof=self.resource_hook(0)
         self.assertNotEqual(result.returncode,0)
