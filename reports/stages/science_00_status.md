@@ -6,8 +6,8 @@
 
 冻结完整离线门禁34/34 PASS：三组件Python／Rust／网页、接收机、RTL数值／时序侧带／校时有效性及完整单音源检查均通过，[证据](../../build/science-software-20261111T072910Z/offline/queue-state.json)。源严格单路相位界0.0211°，默认总基线预算0.0564°；这些不替代整机时序或实机资格。
 
-部署：三端current软件已安装，Hub镜像／SPARK编译通过，数据库及原控制程序已备份；GPU整数零差异，离线吞吐3.37×实时。队列在固定闭环首次占用服务时失败，按规则停新组件；本次已启动current Hub／Agent用于对账，X保持停止，无回退。板端仍为已发布core38。待固定闭环通过后提交GUI完整构建及新固件160/320资格。候选[身份](../../config/t510/current_build.json)，发布由[清单](../../config/t510/current_release.json)描述。
+部署：三端current软件安装、Hub镜像／SPARK编译、显式遗留占用对账与Hub启动受管X均通过；数据库和原程序已备份。GPU整数零差异、离线吞吐3.37×实时。板端仍为已发布core38；core39 GUI构建及160/320新科学资格未执行。候选[身份](../../config/t510/current_build.json)，发布由[清单](../../config/t510/current_release.json)描述。
 
 完整单音资格计划186阶段／3122秒正式录制，尚未启动。最终完成仍需两种采样率自动资格、独立复读和Hub人工签核。标准流程见[控制合同](../../docs/science_control.md)，源细节见[寄存器合同](../../docs/science_source_registers.md)。
 
-软件队列[终态](../../build/science-software-20261111T074003Z/state.json)FAILED：旧Hub接收机记录无实例、实际FAILED，但期望仍RUNNING，控制权保护拒绝移交。已修复终态无实例STOP的期望收敛，并将显式Hub接口对账纳入完整队列；针对性5项及真实数据库临时表7种状态[检查PASS](../../build/science-software-20261111T074003Z/handoff-sql-check.log)，活动／PID／实例／控制权保护保留。固定阶跃与新固件资格尚未通过。
+软件队列[终态](../../build/science-software-20261111T080205Z/state.json)FAILED于F配置DAC0 RFDC state-6超时：Hub模板缺少clock_preserving，误走完整时钟重写。现场[时钟](../../build/science-software-20261111T080205Z/clock-after-configure-failure.json)为正确板载TCXO、双PLL锁、SYSREF请求遗留高；已补两种速率模板与入口检查，复用现有保持时钟恢复，不增加RFDC重试。另修复X未prepare时的空闲STOP，保留活动／prepared／旧owner保护，并通过Hub停止接口回收失败观测；7项针对测试、既有3项热配置及X端点回归通过。队列失败后停新组件，无回退；固定阶跃未取得数据。
