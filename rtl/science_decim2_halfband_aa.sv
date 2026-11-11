@@ -55,10 +55,12 @@ module science_decim2_halfband_aa #(
     // input beat.  Each component has one center product and fourteen
     // symmetric-pair products.
     wire signed [PROD_W-1:0] product_pipe [0:1][0:NINPUT-1][0:1][0:TERMS-1];
-    logic signed [ACC_W-1:0] sum_l1 [0:1][0:NINPUT-1][0:1][0:7];
-    logic signed [ACC_W-1:0] sum_l2 [0:1][0:NINPUT-1][0:1][0:3];
-    logic signed [ACC_W-1:0] sum_l3 [0:1][0:NINPUT-1][0:1][0:1];
-    logic signed [ACC_W-1:0] sum_l4 [0:1][0:NINPUT-1][0:1];
+    // Keep the exact 34-bit tree and its four CE stages, but put the adders
+    // in spare DSP ALUs. Fabric carry chains were the placed CLB hot spot.
+    (* use_dsp="yes" *) logic signed [ACC_W-1:0] sum_l1 [0:1][0:NINPUT-1][0:1][0:7];
+    (* use_dsp="yes" *) logic signed [ACC_W-1:0] sum_l2 [0:1][0:NINPUT-1][0:1][0:3];
+    (* use_dsp="yes" *) logic signed [ACC_W-1:0] sum_l3 [0:1][0:NINPUT-1][0:1][0:1];
+    (* use_dsp="yes" *) logic signed [ACC_W-1:0] sum_l4 [0:1][0:NINPUT-1][0:1];
 
     logic [PIPE_STAGES:0] pipe_valid;
     logic [USER_W-1:0] pipe_tuser [0:PIPE_STAGES];

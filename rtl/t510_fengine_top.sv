@@ -508,10 +508,13 @@ module t510_fengine_top (
         ((tracking_armed || tracking_active) && (source_fault_sync[0] || source_fault_sync[1]));
     wire tracking_selected=(tracking_armed || tracking_active || tracking_expired || tracking_time_invalid) && tracking_frame_sample0>=tracking_origin;
     function automatic signed [31:0] tracking_fine(input signed [31:0] code);
-        reg signed [31:0] whole;
+        reg round_up;
         begin
-            whole=(code >>> 16)+((code[15] && (!code[31] || |code[14:0])) ? 32'sd1 : 32'sd0);
-            tracking_fine=code-(whole <<< 16);
+            // Subtracting the rounded integer only changes the upper bits:
+            // the Q16 fraction is either [0,+0.5] or [-0.5,0). Preserve the
+            // negative tie (+0.5 fraction) without a second 32-bit carry chain.
+            round_up=code[15] && (!code[31] || |code[14:0]);
+            tracking_fine={{16{round_up}},code[15:0]};
         end
     endfunction
     always_ff @(posedge clk or negedge rst_n)

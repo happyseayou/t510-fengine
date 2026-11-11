@@ -149,7 +149,8 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
     logic signed [63:0] delays[0:7], delay_steps[0:7];
     logic [63:0] phases[0:7], phase_steps[0:7];
     wire [63:0] delay_next[0:7],phase_next[0:7];
-    logic [31:0] previous_codes[0:7];
+    logic signed [31:0] codes[0:7];
+    logic signed [15:0] coarse_codes[0:7], previous_coarse[0:7];
     logic [63:0] frame_ticks;
     logic [3:0] pending_age;
     logic [2:0] prepare_age;
@@ -202,14 +203,21 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
     generate for(g=0;g<8;g=g+1) begin : lane
         science_add64_pipeline delay_add(.clk(clk),.a(delays[g]),.b(delay_steps[g]),.sum(delay_next[g]));
         science_add64_pipeline phase_add(.clk(clk),.a(phases[g]),.b(phase_steps[g]),.sum(phase_next[g]));
-        assign delay_q16[g*32+:32]=quantize(delays[g]);
+        // The existing five-clock preparation window covers both rounding
+        // stages before any frame may consume them. Do not combine Q48->Q16
+        // and integer rounding with the streaming ring/metadata decisions.
+        always_ff @(posedge clk) begin
+            codes[g]<=quantize(delays[g]);
+            coarse_codes[g]<=coarse(codes[g]);
+        end
+        assign delay_q16[g*32+:32]=codes[g];
         assign phase_u64[g*64+:64]=phases[g];
     end endgenerate
     logic coarse_changed_next;
     always_comb begin
         coarse_changed_next=0;
         for(integer c=0;c<8;c=c+1)
-            if(coarse(previous_codes[c])!=coarse(quantize(delays[c]))) coarse_changed_next=1;
+            if(previous_coarse[c]!=coarse_codes[c]) coarse_changed_next=1;
     end
     // Parameter arithmetic settles inside prepare_age, before a frame may be
     // accepted. Register the transition flag there rather than combining its
@@ -227,7 +235,7 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
             model_id<=0; model_tag<=0;
             source_epoch<=0; source_model_id<=0; config_crc<=0;
             for(integer c=0;c<8;c=c+1) begin
-                delays[c]<=0; delay_steps[c]<=0; phases[c]<=0; phase_steps[c]<=0; previous_codes[c]<=0;
+                delays[c]<=0; delay_steps[c]<=0; phases[c]<=0; phase_steps[c]<=0; previous_coarse[c]<=0;
             end
         end else begin
             arm_sync<={arm_sync[0],arm_toggle}; cancel_sync<={cancel_sync[0],cancel_toggle}; reset_sync<={reset_sync[0],reset_toggle};
@@ -275,7 +283,7 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
                         time_invalid<=1; active<=0; armed<=0;
                     end else begin
                         active<=1; last_sample0<=frame_sample0;
-                        for(integer c=0;c<8;c=c+1) previous_codes[c]<=quantize(delays[c]);
+                        for(integer c=0;c<8;c=c+1) previous_coarse[c]<=coarse_codes[c];
                         relative_time<=relative_next;prepare_age<=5;
                         if(relative_next==relative_until) begin
                             if(descriptor_ready && !take && next_shape_valid && next_at_boundary && next_contiguous) begin

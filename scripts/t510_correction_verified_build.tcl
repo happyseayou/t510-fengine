@@ -164,7 +164,7 @@ proc ::t510_correction_build::poll {} {
                 if {[string match "synth_design Complete*" $status]} {
                     set proof [file join [get_property DIRECTORY [get_runs $memory_run]] science_source_ring.pass]
                     set f [open $proof r]; set result [string trim [read $f]]; close $f
-                    if {![string match {PASS URAM288 0 * DSP 53 preadd 52} $result]} {error "invalid tone/anti-alias mapping proof: $result"}
+                    if {![string match {PASS URAM288 0 * DSP 109 preadd 52 add 56} $result]} {error "invalid tone/anti-alias mapping proof: $result"}
                     start_validation_worker
                 }
             }

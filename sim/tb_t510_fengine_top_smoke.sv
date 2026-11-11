@@ -674,7 +674,28 @@ module tb_t510_fengine_top_smoke;
         end
     endtask
 
+    task automatic check_tracking_fine;
+        integer fraction,negative;
+        reg signed [31:0] code,expected;
+        reg signed [63:0] magnitude,whole;
+        begin
+            // Independently round the magnitude, including both half ties.
+            // Exercise the actual top-level function for every Q16 fraction.
+            for(negative=0;negative<2;negative=negative+1)
+                for(fraction=0;fraction<65536;fraction=fraction+1) begin
+                    code=(negative ? -32'sd1114112 : 32'sd1114112)+fraction;
+                    magnitude=code<0 ? -$signed({{32{code[31]}},code}) : code;
+                    whole=(magnitude+32768)>>>16;
+                    if(code<0) whole=-whole;
+                    expected=code-(whole<<<16);
+                    if(dut.tracking_fine(code)!==expected)
+                        $fatal(1,"fine split mismatch code %h expected %h",code,expected);
+                end
+        end
+    endtask
+
     initial begin
+        check_tracking_fine();
         check_stop_and_abort_flush_both_domains();
         check_default_waits_without_pps();
         run_production_spec_cmac();

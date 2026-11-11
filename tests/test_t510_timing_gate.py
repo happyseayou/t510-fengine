@@ -57,9 +57,9 @@ class TimingGateTests(unittest.TestCase):
         for row in ('','NA 0 0 100 0 0 0 100 0 0 0 100','0 0 0'):
             with self.subTest(row=row):self.assertNotEqual(self.parse(row).returncode,0)
 class ScienceResourceGateTests(unittest.TestCase):
-    def resource_hook(self,dsp,pread=None):
+    def resource_hook(self,dsp,pread=52,add=56):
         with tempfile.TemporaryDirectory() as temp:
-            script='set ::dsp_count '+str(dsp)+'\nset ::pread_count '+str(dsp-1 if pread is None else pread)+'\n'+r'''
+            script='set ::dsp_count '+str(dsp)+'\nset ::pread_count '+str(pread)+'\nset ::add_count '+str(add)+'\n'+r'''
 proc get_cells {args} {
     set filter [lindex $args end]
     foreach {name count} {URAM288 0 RAMB36E2 0 RAMB18E2 1} {
@@ -70,6 +70,7 @@ proc get_cells {args} {
 }
 proc get_property {key cell} {
     if {$key eq "AMULTSEL"} {return [expr {$cell<$::pread_count ? "AD" : "A"}]}
+    if {$key eq "USE_MULT"} {return [expr {$cell>=$::pread_count && $cell<$::pread_count+$::add_count ? "NONE" : "MULTIPLY"}]}
     return 1
 }
 proc report_utilization {args} {}
@@ -79,15 +80,20 @@ proc report_utilization {args} {}
             proof=Path(temp)/'science_source_ring.pass'
             return result,proof.read_text() if proof.exists() else None
     def test_production_dsp_mapping_is_required(self):
-        result,proof=self.resource_hook(53)
+        result,proof=self.resource_hook(109)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('DSP 53 preadd 52',proof)
+        self.assertIn('DSP 109 preadd 52 add 56',proof)
     def test_fabric_fallback_cannot_pass_resource_gate(self):
         result,proof=self.resource_hook(0)
         self.assertNotEqual(result.returncode,0)
         self.assertIsNone(proof)
     def test_dsp_count_alone_does_not_prove_internal_preadders(self):
-        result,proof=self.resource_hook(53,pread=0)
+        result,proof=self.resource_hook(109,pread=0)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIsNone(proof)
+
+    def test_product_dsps_alone_do_not_prove_adder_tree_offload(self):
+        result,proof=self.resource_hook(109,add=0)
         self.assertNotEqual(result.returncode,0)
         self.assertIsNone(proof)
 
