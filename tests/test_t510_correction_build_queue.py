@@ -257,11 +257,27 @@ set ::t510_correction_build::phase memory_synth
 set run_status(source_bank_synth_1) {synth_design Complete!}
 file mkdir [file join $::t510_correction_build::out memory-synth]
 set f [open [file join $::t510_correction_build::out memory-synth science_source_ring.pass] w]
-puts $f {PASS URAM288 1 FF 0 LUT 0}; close $f
+puts $f {PASS URAM288 0 FF 0 LUT 0 BRAM_tiles 1 DSP 53 preadd 52}; close $f
 ::t510_correction_build::poll
 check [expr {$::t510_correction_build::armed && $::t510_correction_build::phase eq "real_ip"}] "RAM mapping success lost complete continuation"
 check [expr {[llength $launches]==0 && [llength $resets]==0}] "RAM proof prematurely reset main runs"
 ''')
+
+    def test_old_broadband_or_incomplete_dsp_mapping_proof_is_rejected(self):
+        for proof in ('PASS URAM288 1 FF 0 LUT 0 BRAM_tiles 1 DSP 53 preadd 52',
+                      'PASS URAM288 0 FF 0 LUT 0 BRAM_tiles 1 DSP 52 preadd 52'):
+            with self.subTest(proof=proof):
+                self.run_tcl(r'''
+set ::t510_correction_build::memory_run source_bank_synth_1
+set ::t510_correction_build::phase memory_synth
+set run_status(source_bank_synth_1) {synth_design Complete!}
+file mkdir [file join $::t510_correction_build::out memory-synth]
+set f [open [file join $::t510_correction_build::out memory-synth science_source_ring.pass] w]
+puts $f {@PROOF@}; close $f
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "FAILED"}] "obsolete/incomplete source proof accepted"
+check [expr {[llength $launches]==0 && [llength $resets]==0}] "invalid source proof modified main runs"
+'''.replace('@PROOF@',proof))
 
     def test_qualification_keeps_both_cases_and_passes_scope_to_worker(self):
         self.run_tcl(r'''

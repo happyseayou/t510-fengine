@@ -1,4 +1,4 @@
-# SYNTH_DESIGN post-hook for the production RAM, dual-read ROM and FIR DSP adder.
+# SYNTH_DESIGN post-hook for the production tone lookup and anti-alias DSP lane.
 # Invoked only by a run launched from the attached GUI's complete build queue.
 set uram_count [llength [get_cells -hierarchical -filter {REF_NAME == URAM288}]]
 set ff_count [llength [get_cells -hierarchical -filter {REF_NAME =~ FD*}]]

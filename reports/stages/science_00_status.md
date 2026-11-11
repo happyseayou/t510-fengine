@@ -4,10 +4,14 @@
 
 已完成候选修改：移除DAC宽带FIR／源环形缓存／分数延迟插值及旧ROM；增加180/220/240MHz、25%幅度的专用插值单音源、PRBS15校时及非科学有效性保护；F完整粗细补偿、连续CORDIC和v5保留。Hub及X接口、频点身份、界面和资格队列同步收敛。
 
-冻结完整离线门禁34/34 PASS：三组件Python／Rust／网页、接收机、RTL数值／时序侧带／校时有效性及完整单音源检查均通过，[证据](../../build/science-software-20261111T072910Z/offline/queue-state.json)。源严格单路相位界0.0211°，默认总基线预算0.0564°；这些不替代整机时序或实机资格。
+冻结完整离线门禁34/34 PASS：三组件Python／Rust／网页、接收机、RTL数值／时序侧带／校时有效性及完整单音源检查均通过，[证据](../../build/science-software-20261111T081918Z/offline/queue-state.json)。源严格单路相位界0.0211°，默认总基线预算0.0564°；这些不替代整机时序或实机资格。
 
-部署：三端current软件安装、Hub镜像／SPARK编译、显式遗留占用对账与Hub启动受管X均通过；数据库和原程序已备份。GPU整数零差异、离线吞吐3.37×实时。板端仍为已发布core38；core39 GUI构建及160/320新科学资格未执行。候选[身份](../../config/t510/current_build.json)，发布由[清单](../../config/t510/current_release.json)描述。
+部署：三端current软件安装、Hub镜像／SPARK编译、显式遗留占用对账与Hub启动受管X均通过；数据库和原程序已备份。GPU整数零差异、离线吞吐达到≥1.2×实时门槛。板端仍为已发布core38；core39 GUI构建及160/320新科学资格未执行。候选[身份](../../config/t510/current_build.json)，发布由[清单](../../config/t510/current_release.json)描述。
 
 完整单音资格计划186阶段／3122秒正式录制，尚未启动。最终完成仍需两种采样率自动资格、独立复读和Hub人工签核。标准流程见[控制合同](../../docs/science_control.md)，源细节见[寄存器合同](../../docs/science_source_registers.md)。
 
-软件队列[终态](../../build/science-software-20261111T080205Z/state.json)FAILED于F配置DAC0 RFDC state-6超时：Hub模板缺少clock_preserving，误走完整时钟重写。现场[时钟](../../build/science-software-20261111T080205Z/clock-after-configure-failure.json)为正确板载TCXO、双PLL锁、SYSREF请求遗留高；已补两种速率模板与入口检查，复用现有保持时钟恢复，不增加RFDC重试。另修复X未prepare时的空闲STOP，保留活动／prepared／旧owner保护，并通过Hub停止接口回收失败观测；7项针对测试、既有3项热配置及X端点回归通过。队列失败后停新组件，无回退；固定阶跃未取得数据。
+软件部署／固定闭环[完整队列](../../build/science-software-20261111T081918Z/state.json)终态SOFTWARE_BRIDGE_PASS_PENDING_FIRMWARE，7/7自动通过：三次独立校准、基线、CH1 +90°／+1ns／归零均已真实采集及复读。[结果摘要](../../build/science-software-20261111T081918Z/fixed-bridge-summary.json)：相位误差≤0.428°、功率变化≤0.099dB、SNR≥51.98dB、相干幅度≥0.999992、稳定有效比例100%。范围仅320／220MHz固定接口与符号，不等于连续跟踪或core39资格；人工签核pending。
+
+下一步：通过已attach GUI提交core39完整数字／官方XFFT模型→综合→实现→bitstream链。单音资源证明已与post-hook对齐为URAM0、DSP53／preadd52，拒绝宽带旧证明，队列回归24项通过；整机布局资源／合法路由／原时序门禁仍须实测。
+
+当前已修复：终态遗留期望收敛、明确保持时钟模板／入口、X未prepare空闲STOP；对应针对测试及实际恢复通过。原[失败现场](../../build/science-software-20261111T080205Z/state.json)、[时钟读数](../../build/science-software-20261111T080205Z/clock-after-configure-failure.json)和[停流静音](../../build/science-software-20261111T080205Z/failure-stop-mute-final.json)保留；无回退，未发布core39。
