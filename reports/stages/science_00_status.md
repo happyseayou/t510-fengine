@@ -6,7 +6,7 @@
 
 软件交接基线的完整离线门禁34/34 PASS：三组件Python／Rust／网页、接收机、RTL数值／侧带／校时有效性及单音源检查通过，[证据](../../build/science-software-20261111T081918Z/offline/queue-state.json)。源严格单路相位界0.0211°，默认总基线预算0.0564°；最新插值位宽修改的完整门禁由新GUI链重跑，不能替代整机时序或实机资格。
 
-部署：三端current软件安装、Hub镜像／SPARK编译、显式遗留占用对账与Hub启动受管X均通过；数据库和原程序已备份。GPU整数零差异、离线吞吐达到≥1.2×实时门槛。板端仍为已发布core38；core39布局门禁失败，已修复候选待重建，160/320新科学资格未执行。候选[身份](../../config/t510/current_build.json)，发布由[清单](../../config/t510/current_release.json)描述。
+部署：三端current软件安装、Hub镜像／SPARK编译、显式遗留占用对账与Hub启动受管X均通过；数据库和原程序已备份。GPU整数零差异、离线吞吐达到≥1.2×实时门槛。板端仍为已发布core38；core39布局门禁失败，修复候选已提交GUI完整重建链，160/320新科学资格未执行。候选[身份](../../config/t510/current_build.json)，发布由[清单](../../config/t510/current_release.json)描述。
 
 完整单音资格计划186阶段／3122秒正式录制，尚未启动。最终完成仍需两种采样率自动资格、独立复读和Hub人工签核。标准流程见[控制合同](../../docs/science_control.md)，源细节见[寄存器合同](../../docs/science_source_registers.md)。
 
@@ -14,7 +14,7 @@
 
 core39[完整GUI链](../../build/science-tone-verified-20261111T103200Z/state.txt)终态FAILED于布局后CLB门禁：46,257／53,160（87.0%），超过85%预算；布局估算WNS −0.639ns，未布线。此前34项科学门禁、13项数字RTL、两组真实XFFT／官方模型（131,072复数值零差异）和整机综合均PASS。[失败报告及检查点](../../build/science-tone-verified-20261111T103200Z/review-snapshot/manifest.json)已独立保留。
 
-当前候选将抗混叠滤波的四级加法树移至DSP ALU，寄存模型量化／粗延迟判断，并简化细延迟提取；保持数值、延迟窗口、吞吐及时序约束。前置综合须证明52个预加乘法DSP＋56个加法DSP＋1个单音查表DSP；CLB 85%及最终时序／合法路由门槛保持。[针对数值与门禁检查PASS](../../build/science-placed-fix-20261111/result.json)，[诊断](../../build/science-placed-fix-20261111/diagnosis.json)。新完整构建待提交；物理资源改善、新bitstream及连续跟踪实机资格pending，不发布。
+当前候选将抗混叠滤波的四级加法树移至DSP ALU，寄存模型量化／粗延迟判断，并简化细延迟提取；保持数值、延迟窗口、吞吐及时序约束。前置综合须证明52个预加乘法DSP＋56个加法DSP＋1个单音查表DSP；CLB 85%及最终时序／合法路由门槛保持。[针对数值与门禁检查PASS](../../build/science-placed-fix-20261111/result.json)，[诊断](../../build/science-placed-fix-20261111/diagnosis.json)。[新完整GUI链](../../build/science-tone-verified-20261111T132940Z/state.txt)已确认健康启动（armed=1，memory_synth Running synth_design），资源映射→数字／官方模型→综合→实现→bitstream、失败即停；[GUI确认](../../build/science-tone-verified-20261111T132940Z/healthy-handoff.json)后按规则停止轮询并交还控制。物理资源改善、新bitstream及连续跟踪实机资格pending，不发布。
 
 Board Agent候选补齐取消的F／DAC双时钟确认、CANCELLED回读及owner释放；未确认保留UNKNOWN，旧请求重放不影响后续观测。导出入口拒绝候选与发布身份不一致；未改core38发布清单。[87项针对检查PASS](../../build/science-fengine-agent-review-20261111/result.json)。这些新增修复尚未部署，随新固件资格流程交付。
 
