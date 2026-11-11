@@ -232,6 +232,9 @@ module science_tone_lookup #(parameter FILE="rtl/science_source_tone_quarter.mem
     logic peak_a,peak_b,negative,negative_d;
     logic [15:0] fraction;
     wire signed [17:0] va=peak_a ? 18'sd65536 : qa,vb=peak_b ? 18'sd65536 : qb;
+    // Keep the subtraction self-contained at its exact width. Context-widening
+    // it inside the multiply otherwise infers a 36-bit subtractor/two DSPs.
+    wire signed [18:0] difference=$signed({vb[17],vb})-$signed({va[17],va});
     logic signed [35:0] product;
     wire signed [36:0] mag=product<0 ? -$signed({product[35],product}) : $signed({product[35],product});
     wire signed [19:0] rounded=product<0 ? -$signed((mag+37'd32768)>>>16) : $signed((mag+37'd32768)>>>16);
@@ -239,7 +242,7 @@ module science_tone_lookup #(parameter FILE="rtl/science_source_tone_quarter.mem
     always_ff @(posedge clk) begin
         qa<=table_q[a[9:0]];qb<=table_q[b[9:0]];peak_a<=a[10];peak_b<=b[10];
         fraction<=phase[51:36];negative<=phase[63];
-        product<=($signed({vb[17],vb})-$signed({va[17],va}))*$signed({1'b0,fraction});
+        product<=difference*$signed({1'b0,fraction});
         base<=va;negative_d<=negative;
         voltage<=negative_d ? -result : result;
     end

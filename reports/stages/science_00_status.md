@@ -12,6 +12,6 @@
 
 软件部署／固定闭环[完整队列](../../build/science-software-20261111T081918Z/state.json)终态SOFTWARE_BRIDGE_PASS_PENDING_FIRMWARE，7/7自动通过：三次独立校准、基线、CH1 +90°／+1ns／归零均已真实采集及复读。[结果摘要](../../build/science-software-20261111T081918Z/fixed-bridge-summary.json)：相位误差≤0.428°、功率变化≤0.099dB、SNR≥51.98dB、相干幅度≥0.999992、稳定有效比例100%。范围仅320／220MHz固定接口与符号，不等于连续跟踪或core39资格；人工签核pending。
 
-下一步：通过已attach GUI提交core39完整数字／官方XFFT模型→综合→实现→bitstream链。单音资源证明已与post-hook对齐为URAM0、DSP53／preadd52，拒绝宽带旧证明，队列回归24项通过；整机布局资源／合法路由／原时序门禁仍须实测。
+core39[原GUI队列](../../build/science-tone-verified-20261111T093517Z/state.txt)终态FAILED：前置资源DSP54而非合同53，整机综合／布线尚未启动。GUI检查点确认多出的DSP位于单音插值乘法；已明确19位中间差值，保持流水延迟和数值不变，[两用例15,744复样本零差异](../../build/science-tone-product-width-20261111/results.json)。资源门槛保持URAM0、DSP53／preadd52，待重新提交完整GUI链实测；不得据此前置数值通过发布固件。
 
 当前已修复：终态遗留期望收敛、明确保持时钟模板／入口、X未prepare空闲STOP；对应针对测试及实际恢复通过。原[失败现场](../../build/science-software-20261111T080205Z/state.json)、[时钟读数](../../build/science-software-20261111T080205Z/clock-after-configure-failure.json)和[停流静音](../../build/science-software-20261111T080205Z/failure-stop-mute-final.json)保留；无回退，未发布core39。
