@@ -24,7 +24,7 @@ sys.path.insert(0,str(ROOT))
 def fingerprint():
     result={}
     selections=[(ROOT,('rtl','sim','python','tests','scripts','config/t510','rust/t510_board_agent/src','rust/t510_board_agent/assets','rust/t510_board_agent/Cargo.toml','rust/t510_board_agent/Cargo.lock','rust/t510_time_rx/src','rust/t510_time_rx/cuda','rust/t510_time_rx/Cargo.toml','rust/t510_time_rx/Cargo.lock')),
-                (HUB,('science','crates','web/src','scripts','docs/science-wire-contract-v1.json','Cargo.toml','Cargo.lock','web/package.json','web/package-lock.json')),
+                (HUB,('science','crates','web/src','scripts','deploy','compose.yaml','.dockerignore','web/Dockerfile','docs/science-wire-contract-v1.json','Cargo.toml','Cargo.lock','web/package.json','web/package-lock.json')),
                 (XENGINE,('apps','crates','src','scripts','tests','configs','Cargo.lock','Cargo.toml','proto'))]
     for root,folders in selections:
         for relative in folders:
