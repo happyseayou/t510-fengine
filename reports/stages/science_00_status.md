@@ -9,3 +9,5 @@
 待办：先执行完整软件部署／core38固定闭环队列，再提交GUI完整构建链；Hub SSH访问已恢复，新固件160/320实机资格未执行。SPARK旧current仍运行，未移交接收器；板端仍为已发布core38，未重标或回退。当前候选[身份](../../config/t510/current_build.json)，真实发布仍由[清单](../../config/t510/current_release.json)描述。
 
 完整单音资格计划186阶段／3122秒正式录制，尚未启动。最终完成仍需两种采样率自动资格、独立复读和Hub人工签核。标准流程见[控制合同](../../docs/science_control.md)，源细节见[寄存器合同](../../docs/science_source_registers.md)。
+
+软件队列[原证据](../../build/science-software-20261111T0615Z/state.json)终态FAILED：新增两条API漏列帮助页，未进入部署。文档已补齐，Agent完整12项测试通过；此前F Python、Hub后端／网页及X Rust／浏览器门禁通过。完整队列将按当前源码重新提交，覆盖冻结离线门禁→候选构建→数据库备份／受管移交→core38固定闭环与封存，失败即停，无自动回退。本队列不发布core39；F候选基于9cf696a、Hub 55bc992、X f5efe24。
