@@ -10,6 +10,8 @@ Hub是唯一写控制者，网页／MCP共用观测、owner generation及operati
 
 Board Agent沿用`/api/v2/correction`及`/api/v2/tracking/{load,commit,status,cancel}`。`/api/v2/source`只接受tone、中心200MHz、频点180/220/240MHz、amplitude_percent=25、接线wiring_id和expected_source_epoch；宽带／种子／旧RMS配置明确拒绝。寄存器和数值见[源合同](science_source_registers.md)。
 
+取消回读明确显示`CANCELLED`；确认F／DAC两个执行时钟域均停止模型、F停止输出后才释放观测owner。取消未确认则保留owner和UNKNOWN事务，禁止新观测写入。旧operation重放只返回原结果，不会取消后续观测。
+
 `/api/v2/diagnostics/timing/marker`开启／关闭非科学校时标记；随后经`timing`抓取、`timing/qualify`资格、关闭标记，再预约模型。所有写携带owner_id／owner_generation／observation_id／operation_id／expected_board_id；marker操作还检查expected_source_epoch。64位字段用十进制字符串。
 
 校时不依赖宽带源：PRBS15相位编码单音＋两次独立CH0抓取。映射绑定固件SHA、启动身份、RFDC／采样率／IQ／频率／接线与波形身份，配置变化重新资格。仪器校准另做三个独立零几何epoch，换频点不能转移校准。

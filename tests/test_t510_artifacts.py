@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -165,6 +166,37 @@ class T510ArtifactVerifierTests(unittest.TestCase):
         self.assertIn("build vivado latest", exporter)
         self.assertIn("file delete -force $build_dir", exporter)
         self.assertIn('release=latest', wrapper + exporter)
+
+    @unittest.skipUnless(shutil.which('tclsh'), 'Tcl runtime required')
+    def test_export_rejects_stale_identity_before_replacing_previous_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            scripts=root/'scripts';scripts.mkdir()
+            exporter=scripts/'t510_export_current_project.tcl'
+            shutil.copyfile(ROOT/'scripts'/exporter.name,exporter)
+            config=root/'config/t510';config.mkdir(parents=True)
+            metadata=json.loads((ROOT/'config/t510/current_release.json').read_text())
+            metadata.update(core_version='0x00010039',spec_header_version=5,spec_header_bytes=192)
+            candidate=dict(target_core_version='0x00010039',spec_header_version=5,spec_header_bytes=192)
+            (config/'current_build.json').write_text(json.dumps(candidate))
+            previous=root/'build/vivado/latest/overlay/t510_fengine.bit'
+            previous.parent.mkdir(parents=True);previous.write_bytes(b'previous-export')
+            for field,stale in [('core_version','0x00010038'),('spec_header_version',4),('spec_header_bytes',160)]:
+                with self.subTest(field=field):
+                    (config/'current_release.json').write_text(json.dumps(dict(metadata,**{field:stale})))
+                    # Run the actual Tcl entry, without Vivado: identity must be
+                    # checked before any project command or destructive export.
+                    program='if {[catch {source {'+str(exporter)+'}} message]} {puts stderr $message; exit 1}\n'
+                    result=subprocess.run(['tclsh'],input=program,text=True,capture_output=True)
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertIn('candidate and release identity differ',result.stderr)
+                    self.assertEqual(previous.read_bytes(),b'previous-export')
+            (config/'current_release.json').write_text(json.dumps(metadata))
+            result=subprocess.run(['tclsh'],input='proc current_project {args} {return ""}\n'+program,
+                                  text=True,capture_output=True)
+            self.assertIn('requires the existing demo-ant project',result.stderr)
+            self.assertNotIn('identity differ',result.stderr)
+            self.assertEqual(previous.read_bytes(),b'previous-export')
 
 
 if __name__ == "__main__":

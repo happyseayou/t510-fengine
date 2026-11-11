@@ -46,6 +46,7 @@ class FakeMMIO:
         self.capture_number = 0
         self.async_arm_fault = False
         self.prefetch_reads = 0
+        self.cancel_stuck = False
 
     def put64(self, mapping, address, value):
         value &= (1<<64)-1
@@ -145,6 +146,12 @@ class FakeMMIO:
             elif value == 4:
                 self.values[tr.STATUS] = 3
                 self.live[S+8] |= 16 if self.async_arm_fault else 2
+            elif value == 8:
+                self.values[tr.STATUS] = self.values.get(tr.STATUS,0)|32
+                if not self.cancel_stuck:
+                    self.values[tr.STATUS] &= ~4
+                    self.values[tr.BASE+0x78] = 4
+                    self.live[S+8] = (self.live[S+8]&~6)|16
             elif value == 16:
                 self.values[tr.PUBLISHED] = self.values[tr.F_CONSUMED] = self.values[tr.SOURCE_CONSUMED] = 0
             elif value == 32:
@@ -272,6 +279,37 @@ class ScienceControlTransactions(unittest.TestCase):
         self.assertEqual(self.mmio.values[tr.PUBLISHED],2)
         self.assertEqual(self.mmio.writes.count((tr.COMMAND,3)),1)
         self.assertEqual(first,second,"idempotent operation must return the same public response")
+
+    def test_cancel_releases_owner_after_both_readers_stop_and_replay_is_readonly(self):
+        control.execute(self.core,self.journal,'tracking-load',self.load_body())
+        body=dict(envelope('cancel'),plan_tag='77')
+        result=control.execute(self.core,self.journal,'tracking-cancel',body)
+        self.assertEqual(result['state'],'CANCELLED')
+        self.assertTrue(self.core.stopped)
+        self.assertIsNone(control.load(self.journal)['owner'])
+        next_source=dict(self.source_body(),operation_id='next-source',observation_id='observation-2',owner_generation='2')
+        control.execute(self.core,self.journal,'source-configure',next_source)
+        count=len(self.mmio.writes)
+        self.assertEqual(control.execute(self.core,self.journal,'tracking-cancel',body),result)
+        self.assertEqual(len(self.mmio.writes),count)
+        self.assertEqual(control.load(self.journal)['owner']['observation_id'],'observation-2')
+
+    def test_cancel_missing_cross_clock_ack_keeps_owner_and_unknown_transaction(self):
+        control.execute(self.core,self.journal,'tracking-load',self.load_body())
+        self.mmio.cancel_stuck=True
+        ticks=iter(i*.05 for i in range(1000))
+        with patch.object(control.time,'monotonic',side_effect=lambda:next(ticks)):
+            with self.assertRaisesRegex(RuntimeError,'both execution clocks'):
+                control.execute(self.core,self.journal,'tracking-cancel',dict(envelope('cancel'),plan_tag='77'))
+        state=control.load(self.journal)
+        self.assertEqual(state['state'],'UNKNOWN')
+        self.assertEqual(state['owner']['observation_id'],'observation-1')
+        self.assertEqual(state['operations']['cancel']['state'],'UNKNOWN')
+        count=len(self.mmio.writes)
+        next_source=dict(self.source_body(),operation_id='next-source',observation_id='observation-2')
+        with self.assertRaisesRegex(RuntimeError,'another controller'):
+            control.execute(self.core,self.journal,'source-configure',next_source)
+        self.assertEqual(len(self.mmio.writes),count)
 
     def test_same_operation_id_with_changed_body_is_rejected_without_write(self):
         body=self.load_body()

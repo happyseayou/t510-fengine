@@ -372,6 +372,22 @@ def execute(core, journal_path, action, body):
         elif action=='tracking-cancel':
             c.write(tr.COMMAND,8)
             core.stop()
+            # CANCEL crosses both execution clocks. A queued register write
+            # alone does not prove either reader has stopped using the model.
+            deadline=time.monotonic()+1
+            while True:
+                result=tr.status(core)
+                source=source_status(core)
+                stopped=core.read_status()
+                if (result['state']=='CANCELLED' and result['snapshot_f_state']&4 and
+                        not result['snapshot_f_state']&1 and source['status']&16 and
+                        not source['status']&(2|4) and not stopped.get('streaming',False) and
+                        not stopped.get('armed',False)):
+                    break
+                if time.monotonic()>deadline:
+                    raise RuntimeError('tracking cancellation did not acknowledge on both execution clocks')
+                time.sleep(.001)
+            state['owner']=None
         if result is None: result=tr.status(core)
         state['state']='CANCELLED' if action=='tracking-cancel' else 'VERIFIED'
         response=dict(result,operation_id=body['operation_id'],owner=owner)

@@ -491,6 +491,7 @@ module t510_fengine_top (
     wire pfb_spec_cmac_tvalid, pfb_spec_cmac_tready;
     wire [1343:0] delayed_spec_extra, corrected_spec_extra;
     wire [1343:0] qualified_delayed_extra;
+    wire delayed_spec_valid, delayed_spec_ready;
     feng_source_validity_guard u_source_validity_guard (
         .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),.calibrating(source_calibrating),
         .accepted(delayed_spec_valid && delayed_spec_ready),
@@ -571,7 +572,6 @@ module t510_fengine_top (
     wire [17:0] correction_coeff_data;
     wire [1023:0] delayed_spec_data;
     wire [63:0] delayed_spec_sample0;
-    wire delayed_spec_valid, delayed_spec_ready;
     wire [135:0] gain_time_bank, gain_spec_bank, time_gain_active, spec_gain_active;
     wire gain_request, gain_snapshot_request;
     wire [1:0] gain_ack, gain_snapshot_ack;

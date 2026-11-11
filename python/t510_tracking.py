@@ -187,7 +187,7 @@ def status(core):
         time.sleep(.001)
     flags = int(core.ctrl.read(STATUS))
     if not flags&128: raise RuntimeError('tracking time snapshot is not valid')
-    return dict(capabilities=cap, state=('TIME_INVALID' if flags & 16 else 'EXPIRED' if flags & 8 else
+    return dict(capabilities=cap, state=('CANCELLED' if flags & 32 else 'TIME_INVALID' if flags & 16 else 'EXPIRED' if flags & 8 else
                 'ACTIVE' if flags & 4 else 'QUEUED' if flags & 2 else 'LOADED' if flags & 1 else 'EMPTY'),
                 model_expired=bool(flags & 8), time_valid=not bool(flags & 16),
                 origin_sample0=str(read_u64(core.ctrl, ORIGIN)), active_segment_id=str(read_u64(core.ctrl, ACTIVE_ID)),

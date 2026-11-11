@@ -135,7 +135,7 @@ def run(output):
                 'tests.test_t510_science_bridge','tests.test_t510_correction','tests.test_t510_correction_hardware',
                 'tests.test_t510_correction_packets','tests.test_t510_gain','tests.test_t510_scaling',
                 'tests.test_t510_control','tests.test_t510_release_qualification','tests.test_t510_correction_build_queue',
-                'tests.test_t510_timing_gate','-v'])
+                'tests.test_t510_timing_gate','tests.test_t510_artifacts','-v'])
         execute('hub-python',[hub_python,'-m','unittest','discover','-s','science/tests','-v'],HUB)
         execute('hub-rust',['cargo','test','-p','center-hub','-p','center-hub-protocol','-p','processor-agent'],HUB)
         execute('hub-web-tests',['npm','test'],HUB/'web')

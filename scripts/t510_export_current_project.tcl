@@ -26,6 +26,29 @@ foreach key {core_version scaling_profile pfb_output_shift coefficient_fraction_
     set release($key) [json_scalar $metadata_json $key]
 }
 
+# The published manifest can still describe the preceding hardware while a
+# candidate is being built. Never label its new bitstream with that identity.
+# Review the completed GUI build and prepare its actual SHA/pending catalog
+# before exporting; this guard runs before replacing the previous export.
+set candidate_path [file join $repo_root config t510 current_build.json]
+if {[file exists $candidate_path]} {
+    set candidate_fh [open $candidate_path r]
+    set candidate_json [read $candidate_fh]
+    close $candidate_fh
+    foreach {candidate_key release_key} {
+        target_core_version core_version
+        spec_header_version spec_header_version
+        spec_header_bytes spec_header_bytes
+    } {
+        if {[json_scalar $candidate_json $candidate_key] ne [json_scalar $metadata_json $release_key]} {
+            error "candidate and release identity differ ($release_key); review the completed GUI build and update the actual bitstream SHA and pending qualifications before export"
+        }
+    }
+    foreach key {spec_header_version spec_header_bytes} {
+        set release($key) [json_scalar $metadata_json $key]
+    }
+}
+
 if {[current_project -quiet] eq ""} {
     error "current T510 release export requires the existing demo-ant project to be open"
 }
@@ -122,6 +145,10 @@ set manifest [file join $overlay_dir t510_fengine.manifest.txt]
 set fh [open $manifest w]
 puts $fh "release=latest"
 puts $fh "core_version=$release(core_version)"
+if {[info exists release(spec_header_version)]} {
+    puts $fh "spec_header_version=$release(spec_header_version)"
+    puts $fh "spec_header_bytes=$release(spec_header_bytes)"
+}
 puts $fh "scaling_profile=$release(scaling_profile)"
 puts $fh "pfb_output_shift=$release(pfb_output_shift)"
 puts $fh "coefficient_fraction_bits=$release(coefficient_fraction_bits)"
