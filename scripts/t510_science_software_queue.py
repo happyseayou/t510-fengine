@@ -14,7 +14,7 @@ from scripts.t510_science_gate import fingerprint
 PLAN=['frozen-offline-gates','build-board-agent','stage-candidates','build-hub-images',
       'build-spark-binaries-and-science-environment','quiesce-old-receiver',
       'GPU-package-gate','update-agent-preserving-core38','backup-and-migrate-hub',
-      'install-managed-X-and-processor-agent','core38-Hub-fixed-bridge','seal']
+      'install-managed-X-and-processor-agent','reconcile-inactive-legacy-intent','core38-Hub-fixed-bridge','seal']
 HOSTS={'hub':'root@192.168.99.119','spark':'astrolab@192.168.100.162','board':'xilinx@192.168.100.117'}
 CACHE='/home/astrolab/.cache/science-candidate'
 
@@ -81,7 +81,17 @@ python3 -m venv .venv-science
 '''
   step('spark-builds',ssh('spark',commands))
   # Preserve the old live status, and never interrupt an active recording.
-  check="python3 - <<'CHECK'\nimport json,urllib.request\nv=json.load(urllib.request.urlopen('http://127.0.0.1:50053/api/record/status',timeout=10))\nprint(json.dumps(v))\nassert v.get('state') not in ('armed','recording','draining'),'active recording prevents handoff'\nCHECK"
+  check="""python3 - <<'CHECK'
+import json,subprocess,urllib.request,urllib.error
+try:
+ v=json.load(urllib.request.urlopen('http://127.0.0.1:50053/api/record/status',timeout=10))
+ assert v.get('state') not in ('armed','recording','draining'),'active recording prevents handoff'
+except (urllib.error.URLError,TimeoutError):
+ state=dict(line.split('=',1) for line in subprocess.check_output(['systemctl','show','xengine.service','--property=ActiveState,MainPID'],text=True).splitlines())
+ assert state.get('ActiveState') in ('inactive','failed') and state.get('MainPID')=='0','unavailable running receiver must be reconciled'
+ v={'state':'stopped','service':state,'record_status_unavailable':True}
+print(json.dumps(v))
+CHECK"""
   step('old-state',ssh('spark',check))
   step('quiesce',ssh('spark','sudo -n systemctl stop xengine.service && sudo -n systemctl stop t510-time-rx.service'))
   live['quiesced']=True
@@ -139,6 +149,8 @@ scripts/install_current.sh build/current
   # Bridge uses existing approved loopback wiring; scientific qualification remains pending.
   cfg=out/'bridge-config.json';write(cfg,config)
   step('bridge-config',['scp',cfg,HOSTS['spark']+':'+CACHE+'/bridge-config.json'])
+  code="import os,sys,subprocess;os.environ['CENTER_HUB_PASSWORD']=sys.stdin.readline().rstrip('\\n');sys.exit(subprocess.call(['.venv-science/bin/python','science/handoff.py','--config','"+CACHE+"/bridge-config.json','--output','/var/lib/xengine/qualification/hub-handoff-"+out.name+"']))"
+  step('hub-handoff',ssh('spark','cd '+CACHE+'/hub && .venv-science/bin/python -c '+shlex.quote(code)),input=password+'\n')
   # Use a separately quoted Python program instead of interpolating any credential.
   code="import os,sys,subprocess;os.environ['CENTER_HUB_PASSWORD']=sys.stdin.readline().rstrip('\\n');sys.exit(subprocess.call(['.venv-science/bin/python','scripts/qualify_science.py','--run','--profile','fixed_bridge','--config','"+CACHE+"/bridge-config.json','--directory','/var/lib/xengine/qualification/hub-fixed-bridge-"+out.name+"']))"
   step('fixed-bridge',ssh('spark','cd '+CACHE+'/hub && .venv-science/bin/python -c '+shlex.quote(code)),input=password+'\n')
