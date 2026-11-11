@@ -12,7 +12,7 @@
 
 软件部署／固定闭环[完整队列](../../build/science-software-20261111T081918Z/state.json)终态SOFTWARE_BRIDGE_PASS_PENDING_FIRMWARE，7/7自动通过：三次独立校准、基线、CH1 +90°／+1ns／归零均已真实采集及复读。[结果摘要](../../build/science-software-20261111T081918Z/fixed-bridge-summary.json)：相位误差≤0.428°、功率变化≤0.099dB、SNR≥51.98dB、相干幅度≥0.999992、稳定有效比例100%。范围仅320／220MHz固定接口与符号，不等于连续跟踪或core39资格；人工签核pending。
 
-core39最新[原GUI链](../../build/science-tone-verified-20261111T100438Z/state.txt)终态FAILED：单音资源综合已PASS（URAM0、DSP53／preadd52），后续数字门禁被顶层握手信号声明顺序阻断。声明已修正，[Vivado严格编译PASS](../../build/science-fengine-top-declaration-20261111/result.json)；新完整链待重新提交。整机时序／新bitstream／连续跟踪资格仍pending，不发布。
+core39最新[原GUI链](../../build/science-tone-verified-20261111T100438Z/state.txt)终态FAILED：单音资源综合已PASS（URAM0、DSP53／preadd52），后续数字门禁被顶层握手信号声明顺序阻断。声明已修正，[Vivado严格编译PASS](../../build/science-fengine-top-declaration-20261111/result.json)；[新完整GUI链](../../build/science-tone-verified-20261111T103200Z/state.txt)已确认健康启动（armed=1，memory_synth Running synth_design）：自动数字／官方模型→综合→实现→bitstream，失败即停；[GUI确认](../../build/science-tone-verified-20261111T103200Z/healthy-handoff.json)后已停止轮询并交还控制。整机时序／新bitstream／连续跟踪资格仍pending，不发布。
 
 Board Agent候选补齐取消的F／DAC双时钟确认、CANCELLED回读及owner释放；未确认保留UNKNOWN，旧请求重放不影响后续观测。导出入口拒绝候选与发布身份不一致；未改core38发布清单。[87项针对检查PASS](../../build/science-fengine-agent-review-20261111/result.json)。这些新增修复尚未部署，随新固件资格流程交付。
 
