@@ -30,6 +30,16 @@ def load_object(path: Path) -> dict[str, Any]:
     return value
 
 
+def validate_source_identity(metadata_path: Path, candidate_path: Path) -> None:
+    """Never package new source with the previous, correctly labelled bitstream."""
+    candidate = load_object(candidate_path)
+    published = load_object(metadata_path)
+    if (candidate.get('target_core_version') != published.get('core_version') or
+            candidate.get('spec_header_version') != published.get('spec_header_version') or
+            candidate.get('spec_header_bytes') != published.get('spec_header_bytes')):
+        raise ValueError('source candidate and published bitstream differ; complete GUI build/review/export before packaging')
+
+
 def validate_current_release(
     metadata_path: Path,
     catalog_path: Path,
@@ -107,7 +117,11 @@ def main() -> int:
     )
     parser.add_argument("--require-reference", choices=REFERENCES)
     parser.add_argument("--allow-unqualified", action="store_true")
+    parser.add_argument("--source-build", type=Path,
+                        help="require the source candidate to match the published artifact")
     args = parser.parse_args()
+    if args.source_build is not None:
+        validate_source_identity(args.metadata, args.source_build)
     result = validate_current_release(
         args.metadata,
         args.catalog,

@@ -1,0 +1,13 @@
+{
+  "date": "2026-11-07",
+  "previous_queue": "build/science-verified-20261106T114042Z",
+  "previous_outcome": "FAIL before RTL simulation/synthesis: help did not enumerate full timing qualification route",
+  "change": "Enumerate all eight science route paths and semantics in embedded help; HTTP implementation and RTL unchanged",
+  "verification": {
+    "board_agent_unit_tests": 12,
+    "status": "PASS",
+    "preflight": "READY"
+  },
+  "next_queue": "build/science-verified-20261107T060237Z",
+  "publication": "NOT_PUBLISHED"
+}

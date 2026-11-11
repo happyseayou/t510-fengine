@@ -103,6 +103,24 @@ module t510_fengine_top (
     output wire [255:0] dac_tone_phase_inject_vec,
     output wire [15:0]  dac_tone_mode_vec,
     output wire [31:0]  dac_phase_epoch,
+    input wire source_model_clk,
+    input wire [12:0] source_model_rd_addr,
+    output wire [31:0] source_model_rd_data,
+    output wire [5:0] science_published_gray,
+    output wire science_arm_toggle, science_cancel_toggle, science_reset_toggle,
+    input wire [5:0] source_consumed_gray,
+    input wire source_active, source_expired, source_time_invalid, source_saturated,
+    input wire [63:0] source_invalid_start_adc, source_invalid_until_adc, source_current_epoch,
+    output wire source_wr_en,
+    output wire [7:0] source_wr_addr, source_rd_addr,
+    output wire [31:0] source_wr_data,
+    output wire [3:0] source_wr_strb,
+    input wire [31:0] source_rd_data,
+    output wire capture_wr_en,
+    output wire [7:0] capture_wr_addr, capture_rd_addr,
+    output wire [31:0] capture_wr_data,
+    output wire [3:0] capture_wr_strb,
+    input wire [31:0] capture_rd_data,
     output wire         irq
 );
 
@@ -451,6 +469,88 @@ module t510_fengine_top (
     wire [63:0]  time_sample0_sideband;
     wire         time_tvalid;
     wire         time_tlast;
+    wire tracking_wr_en;
+    wire [7:0] tracking_wr_addr, tracking_rd_addr;
+    wire [31:0] tracking_wr_data, tracking_rd_data;
+    wire [3:0] tracking_wr_strb;
+    wire [12:0] tracking_read_addr;
+    wire [31:0] tracking_read_data;
+    wire [5:0] tracking_consumed_gray;
+    wire tracking_pending, tracking_take, tracking_armed, tracking_active, tracking_expired, tracking_time_invalid;
+    wire tracking_ready, tracking_coarse_changed, tracking_frame_accept;
+    wire [63:0] tracking_frame_sample0, tracking_origin, tracking_target_origin;
+    wire [63:0] next_tracking_tag, next_tracking_id, next_tracking_ref, next_tracking_until, next_source_epoch, next_source_id;
+    wire [31:0] next_tracking_crc, next_tracking_rate;
+    wire [511:0] next_tracking_delay, next_tracking_delay_rate, next_tracking_phase, next_tracking_phase_rate;
+    wire [255:0] tracking_delay;
+    wire [511:0] tracking_phase;
+    wire [63:0] tracking_id, tracking_tag, tracking_reference, tracking_until, tracking_source_epoch, tracking_source_id;
+    wire [31:0] tracking_crc;
+    (* ASYNC_REG="TRUE" *) logic [1:0] correction_rate_meta, correction_rate_mode;
+    wire pfb_spec_cmac_tvalid, pfb_spec_cmac_tready;
+    wire [1343:0] delayed_spec_extra, corrected_spec_extra;
+    logic [1343:0] tracking_extra;
+    logic [63:0] tracking_last_frame, tracking_output_id, tracking_live_id;
+    (* ASYNC_REG="TRUE" *) logic [2:0] tracking_time_sync;
+    (* ASYNC_REG="TRUE" *) logic [1:0] science_stop_sync;
+    (* ASYNC_REG="TRUE" *) logic [2:0] source_fault_meta, source_fault_sync;
+    logic [63:0] source_invalid_start_meta, source_invalid_start_sync, source_invalid_until_meta, source_invalid_until_sync;
+    logic [63:0] source_epoch_meta, source_epoch_sync;
+    wire science_stop=tracking_expired || tracking_time_invalid ||
+        ((tracking_armed || tracking_active) && (source_fault_sync[0] || source_fault_sync[1]));
+    wire tracking_selected=(tracking_armed || tracking_active || tracking_expired || tracking_time_invalid) && tracking_frame_sample0>=tracking_origin;
+    function automatic signed [31:0] tracking_fine(input signed [31:0] code);
+        reg signed [31:0] whole;
+        begin
+            whole=(code >>> 16)+((code[15] && (!code[31] || |code[14:0])) ? 32'sd1 : 32'sd0);
+            tracking_fine=code-(whole <<< 16);
+        end
+    endfunction
+    always_ff @(posedge clk or negedge rst_n)
+        if(!rst_n) science_stop_sync<=0;
+        else science_stop_sync<={science_stop_sync[0],science_stop};
+    always_ff @(posedge cmac_tx_clk or negedge cmac_tx_rst_n) begin
+        if(!cmac_tx_rst_n) begin
+            tracking_time_sync<=0; source_fault_meta<=0; source_fault_sync<=0; source_epoch_meta<=0; source_epoch_sync<=0;
+            source_invalid_start_meta<=0; source_invalid_start_sync<=0;
+            source_invalid_until_meta<=0; source_invalid_until_sync<=0;
+            tracking_last_frame<=0; tracking_output_id<=0; tracking_live_id<=0;
+        end else begin
+            tracking_time_sync<={tracking_time_sync[1:0],ref_lock_in && rfdc_ready_in};
+            source_fault_meta<={source_saturated === 1'b1,source_time_invalid === 1'b1,source_expired === 1'b1};
+            source_fault_sync<=source_fault_meta;source_epoch_meta<=source_current_epoch;source_epoch_sync<=source_epoch_meta;
+            source_invalid_start_meta<=source_invalid_start_adc; source_invalid_start_sync<=source_invalid_start_meta;
+            source_invalid_until_meta<=source_invalid_until_adc; source_invalid_until_sync<=source_invalid_until_meta;
+            if(tracking_frame_accept) begin
+                tracking_last_frame<=tracking_frame_sample0;
+                if(tracking_selected && tracking_ready) tracking_live_id<=tracking_id;
+            end
+            if(pfb_spec_cmac_tvalid && pfb_spec_cmac_tready && corrected_spec_extra[255:224]==1)
+                tracking_output_id<=corrected_spec_extra[63:0];
+        end
+    end
+    always_comb begin
+        tracking_extra='0;
+        tracking_extra[63:0]=tracking_id; tracking_extra[127:64]=tracking_tag;
+        tracking_extra[191:128]=tracking_reference; tracking_extra[223:192]=tracking_crc;
+        tracking_extra[255:224]=32'd1;
+        if(tracking_coarse_changed) tracking_extra[255:224]=32'd2;
+        if(!tracking_ready) tracking_extra[255:224]=
+            (tracking_expired || (tracking_until>tracking_reference && tracking_frame_sample0>=tracking_until)) ? 32'd32 : 32'd64;
+        if(source_fault_sync[0]) tracking_extra[255:224]=32'd32;
+        if(source_fault_sync[1]) tracking_extra[255:224]=32'd64;
+        if(source_fault_sync[2]) tracking_extra[255:224]=(tracking_extra[255:224]&~32'd1)|32'd8;
+        // Conservative coverage of every per-input ring read plus the complete
+        // current input frame. PFB further unions all eight contributing frames.
+        if(source_invalid_until_sync>source_invalid_start_sync &&
+           tracking_frame_sample0+(correction_rate_mode==1 ? 64'd16382 : 64'd8191)>source_invalid_start_sync &&
+           tracking_frame_sample0<source_invalid_until_sync+(correction_rate_mode==1 ? 64'd8190 : 64'd4095))
+            tracking_extra[255:224]=(tracking_extra[255:224]&~32'd1)|32'd4;
+        tracking_extra[319:256]=tracking_reference; tracking_extra[383:320]=tracking_until;
+        tracking_extra[447:384]=tracking_source_epoch; tracking_extra[511:448]=tracking_source_id;
+        for(integer ch=0;ch<8;ch=ch+1) tracking_extra[512+ch*32+:32]=tracking_fine($signed(tracking_delay[ch*32+:32]));
+        tracking_extra[1279:768]=tracking_phase; tracking_extra[1280]=1;
+    end
     wire correction_wr_en, correction_request, correction_ack;
     wire [7:0] correction_wr_addr, correction_rd_addr;
     wire [31:0] correction_wr_data, correction_rd_data, correction_crc;
@@ -464,9 +564,7 @@ module t510_fengine_top (
     wire [17:0] correction_coeff_data;
     wire [1023:0] delayed_spec_data;
     wire [63:0] delayed_spec_sample0;
-    wire [255:0] delayed_spec_extra, corrected_spec_extra;
     wire delayed_spec_valid, delayed_spec_ready;
-    (* ASYNC_REG="TRUE" *) logic [1:0] correction_rate_meta, correction_rate_mode;
     wire [135:0] gain_time_bank, gain_spec_bank, time_gain_active, spec_gain_active;
     wire gain_request, gain_snapshot_request;
     wire [1:0] gain_ack, gain_snapshot_ack;
@@ -507,14 +605,12 @@ module t510_fengine_top (
     wire [31:0]  spec_feng_cmac_rd_level_words;
     wire [SCIENCE_DATA_W-1:0] pfb_spec_cmac_tdata;
     wire [63:0]  pfb_spec_cmac_sample0;
-    wire         pfb_spec_cmac_tvalid;
-    wire         pfb_spec_cmac_tready;
     wire         pfb_spec_cmac_to_data_fifo_full;
     wire         pfb_spec_cmac_to_data_fifo_empty;
     wire [31:0]  pfb_spec_cmac_to_data_wr_level_words;
     wire [31:0]  pfb_spec_cmac_to_data_rd_level_words;
-    wire [447:0] pfb_spec_cmac_sideband;
-    wire [447:0] pfb_spec_sideband;
+    wire [703:0] pfb_spec_cmac_sideband;
+    wire [703:0] pfb_spec_sideband;
     wire [SCIENCE_DATA_W-1:0] pfb_spec_tdata;
     wire [63:0]  pfb_spec_sample0;
     wire         pfb_spec_tvalid;
@@ -2167,7 +2263,7 @@ module t510_fengine_top (
         .clk(clk),
         .rst_n(rst_n),
         .arm_req(arm_latched),
-        .stop_req(stop_pulse),
+        .stop_req(stop_pulse || science_stop_sync[1]),
         .soft_epoch_req(soft_epoch_pulse),
         .soft_reset_req(soft_reset_pulse),
         .sync_mode(sync_mode),
@@ -2394,7 +2490,7 @@ module t510_fengine_top (
     );
 
     assign pfb_spec_cmac_sideband = {
-        corrected_spec_extra,
+        corrected_spec_extra[511:0],
         pfb_status,
         pfb_fft_shift_cmac,
         16'd8,
@@ -2478,14 +2574,66 @@ module t510_fengine_top (
         .clk(cmac_tx_clk), .rst_n(cmac_tx_rst_n), .request(correction_snapshot_request),
         .live_counts(correction_clip_counts), .held_counts(correction_held_counts), .ack(correction_snapshot_ack)
     );
-    feng_coarse_delay u_correction_delay (
+    science_model_queue u_science_queue (
+        .clk(ctrl_clk),.rst_n(ctrl_rst_n),.wr_en(tracking_wr_en),.wr_addr(tracking_wr_addr),
+        .wr_data(tracking_wr_data),.wr_strb(tracking_wr_strb),.rd_addr(tracking_rd_addr),.rd_data(tracking_rd_data),
+        .f_clk(cmac_tx_clk),.source_clk(source_model_clk),.adc_clk(clk),
+        .f_rd_addr(tracking_read_addr),.f_rd_data(tracking_read_data),
+        .source_rd_addr(source_model_rd_addr),.source_rd_data(source_model_rd_data),
+        .f_consumed_gray(tracking_consumed_gray),.source_consumed_gray(source_consumed_gray),
+        .published_gray(science_published_gray),.arm_toggle(science_arm_toggle),
+        .cancel_toggle(science_cancel_toggle),.reset_toggle(science_reset_toggle),
+        .f_origin(tracking_origin),.f_active_id(tracking_live_id),.f_output_id(tracking_output_id),
+        .f_frame_sample0(tracking_last_frame),.adc_sample0(s_axis_adc_sample0),.target_origin_sample0(tracking_target_origin),
+        .f_active(tracking_active),.f_expired(tracking_expired),.f_time_invalid(tracking_time_invalid),
+        .source_expired(source_expired),.source_time_invalid(source_time_invalid)
+    );
+    science_model_reader #(.SOURCE_BANK(0)) u_science_reader (
+        .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),.reset_toggle(science_reset_toggle),
+        .published_gray(science_published_gray),.consumed_gray(tracking_consumed_gray),
+        .rd_addr(tracking_read_addr),.rd_data(tracking_read_data),.take(tracking_take),.pending(tracking_pending),
+        .plan_tag(next_tracking_tag),.segment_id(next_tracking_id),.reference_offset(next_tracking_ref),.until_offset(next_tracking_until),
+        .source_epoch(next_source_epoch),.source_model_id(next_source_id),.config_crc(next_tracking_crc),.sample_rate_msps(next_tracking_rate),
+        .delay_q48(next_tracking_delay),.delay_rate_q48(next_tracking_delay_rate),.phase_u64(next_tracking_phase),.phase_rate_i64(next_tracking_phase_rate)
+    );
+    science_f_model u_science_model (
+        .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),.arm_toggle(science_arm_toggle),
+        .cancel_toggle(science_cancel_toggle),.reset_toggle(science_reset_toggle),
+        .time_valid(tracking_time_sync[2]),.target_origin_sample0(tracking_target_origin),
+        .frame_accept(tracking_frame_accept),.frame_sample0(tracking_frame_sample0),.pending(tracking_pending),
+        .next_tag(next_tracking_tag),.next_id(next_tracking_id),.next_ref(next_tracking_ref),.next_until(next_tracking_until),
+        .next_epoch(next_source_epoch),.next_source_id(next_source_id),.next_crc(next_tracking_crc),.next_rate(next_tracking_rate),
+        .next_delay(next_tracking_delay),.next_delay_rate(next_tracking_delay_rate),.next_phase(next_tracking_phase),.next_phase_rate(next_tracking_phase_rate),
+        .take(tracking_take),.armed(tracking_armed),.active(tracking_active),.expired(tracking_expired),.time_invalid(tracking_time_invalid),
+        .origin_sample0(tracking_origin),.model_id(tracking_id),.model_tag(tracking_tag),.source_epoch(tracking_source_epoch),
+        .source_model_id(tracking_source_id),.reference_sample0(tracking_reference),.valid_until_sample0(tracking_until),
+        .model_ready(tracking_ready),.config_crc(tracking_crc),.delay_q16(tracking_delay),.phase_u64(tracking_phase),.coarse_changed(tracking_coarse_changed)
+    );
+    wire [1023:0] correction_ingress_data;
+    wire [63:0] correction_ingress_sample0, correction_ingress_reference;
+    wire correction_ingress_valid, correction_ingress_ready;
+    feng_correction_ingress u_correction_ingress (
+        .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),
+        .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac || !spec_enable_cmac),
+        .sample_rate_mode(correction_rate_mode),
+        .s_data(spec_feng_cmac_tdata),.s_sample0(spec_feng_cmac_sample0),
+        .s_valid(spec_feng_cmac_tvalid && spec_enable_cmac),.s_ready(spec_feng_cmac_tready),
+        .m_data(correction_ingress_data),.m_sample0(correction_ingress_sample0),
+        .m_reference_sample0(correction_ingress_reference),
+        .m_valid(correction_ingress_valid),.m_ready(correction_ingress_ready)
+    );
+    feng_coarse_delay #(.PREPARED_REFERENCE(1)) u_correction_delay (
         .clk(cmac_tx_clk), .rst_n(cmac_tx_rst_n),
         .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac || !spec_enable_cmac),
-        .request(correction_request), .cfg_delay(correction_delay_bank),
+        .dynamic_selected(tracking_selected),.dynamic_valid(tracking_ready),.dynamic_extra(tracking_extra),
+        .static_source_epoch(source_epoch_sync),
+        .frame_accept(tracking_frame_accept),.frame_sample0(tracking_frame_sample0),
+        .request(correction_request), .cfg_delay(tracking_armed || tracking_active ? tracking_delay : correction_delay_bank),
         .cfg_id(correction_id), .cfg_tag(correction_tag), .cfg_crc(correction_crc),
-        .sample_rate_mode(correction_rate_mode), .s_data(spec_feng_cmac_tdata),
-        .s_sample0(spec_feng_cmac_sample0), .s_valid(spec_feng_cmac_tvalid && spec_enable_cmac),
-        .s_ready(spec_feng_cmac_tready), .m_data(delayed_spec_data),
+        .sample_rate_mode(correction_rate_mode), .s_data(correction_ingress_data),
+        .s_sample0(correction_ingress_sample0), .s_reference_sample0(correction_ingress_reference),
+        .s_valid(correction_ingress_valid && spec_enable_cmac),
+        .s_ready(correction_ingress_ready), .m_data(delayed_spec_data),
         .m_sample0(delayed_spec_sample0), .m_extra(delayed_spec_extra),
         .m_valid(delayed_spec_valid), .m_ready(delayed_spec_ready)
     );
@@ -2555,7 +2703,7 @@ module t510_fengine_top (
 
     axis_sideband_async_fifo #(
         .DATA_W(SCIENCE_DATA_W),
-        .SIDE_W(448),
+        .SIDE_W(704),
         .DEPTH(4096),
         .COUNT_W(13)
     ) u_spec_feng_output_cdc (
@@ -2607,7 +2755,7 @@ module t510_fengine_top (
         .TOKEN_FIFO_DEPTH(64),
         .TOKEN_COUNT_W(7)
     ) u_spec_udp_cmac512 (
-        .correction_extra(pfb_spec_sideband[192+:256]),
+        .correction_extra(pfb_spec_sideband[192+:512]),
         .s_clk(clk),
         .s_rst_n(rst_n),
         .s_clear(packet_stream_reset_pulse || tx_clear_pulse),
@@ -2896,6 +3044,12 @@ module t510_fengine_top (
         .correction_wr_en(correction_wr_en), .correction_wr_addr(correction_wr_addr),
         .correction_wr_data(correction_wr_data), .correction_wr_strb(correction_wr_strb),
         .correction_rd_addr(correction_rd_addr), .correction_rd_data(correction_rd_data),
+        .tracking_wr_en(tracking_wr_en), .tracking_wr_addr(tracking_wr_addr), .tracking_wr_data(tracking_wr_data),
+        .tracking_wr_strb(tracking_wr_strb), .tracking_rd_addr(tracking_rd_addr), .tracking_rd_data(tracking_rd_data),
+        .source_wr_en(source_wr_en), .source_wr_addr(source_wr_addr), .source_wr_data(source_wr_data),
+        .source_wr_strb(source_wr_strb), .source_rd_addr(source_rd_addr), .source_rd_data(source_rd_data),
+        .capture_wr_en(capture_wr_en), .capture_wr_addr(capture_wr_addr), .capture_wr_data(capture_wr_data),
+        .capture_wr_strb(capture_wr_strb), .capture_rd_addr(capture_rd_addr), .capture_rd_data(capture_rd_data),
         .gain_time_bank(gain_time_bank), .gain_spec_bank(gain_spec_bank),
         .gain_request(gain_request), .gain_snapshot_request(gain_snapshot_request),
         .gain_ack(gain_ack), .gain_snapshot_ack(gain_snapshot_ack),

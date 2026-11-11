@@ -1,3 +1,25 @@
+// Parameter-window validity only; no FFT/data arithmetic. Source restarts
+// always invalidate a mixed window, including fixed correction ID zero.
+module feng_window_metadata #(parameter integer TAPS=8)(
+    input wire [TAPS*1344-1:0] frames,
+    output logic [1343:0] extra,
+    output logic [31:0] invalid_flags
+);
+    always_comb begin
+        extra=frames[0+:1344]; invalid_flags=0;
+        for(integer x=0;x<TAPS;x=x+1) begin
+            invalid_flags=invalid_flags | (frames[x*1344+224+:32] & ~32'd1);
+            if(frames[x*1344+384+:64] != frames[384+:64]) invalid_flags=invalid_flags | 32'd2;
+            if(frames[x*1344+:64] != frames[0+:64] &&
+               !(frames[x*1344+1280] && frames[1280] &&
+                 frames[x*1344+64+:64]==frames[64+:64] &&
+                 frames[x*1344+192+:32]==frames[192+:32] &&
+                 frames[x*1344+384+:64]==frames[384+:64])) invalid_flags=invalid_flags | 32'd2;
+        end
+        extra[255:224]=invalid_flags==0 ? 32'd1 : invalid_flags;
+    end
+endmodule
+
 `ifdef T510_SIM_FFT_MODEL
 module t510_fengine_xfft_4096_sim_model (
     input  wire         aclk,
@@ -435,8 +457,8 @@ module feng_channelizer_4096_streaming #(
     output logic [31:0]         coeff_active_id,
     output logic [31:0]         coeff_active_checksum,
     output logic [31:0]         coeff_error_count,
-    input wire [255:0] s_axis_extra,
-    output wire [255:0] m_axis_extra,
+    input wire [1343:0] s_axis_extra,
+    output wire [1343:0] m_axis_extra,
     input wire correction_cfg_clk, correction_coeff_write, correction_coeff_bank,
     input wire [15:0] correction_coeff_index,
     input wire [17:0] correction_coeff_data,
@@ -509,12 +531,12 @@ module feng_channelizer_4096_streaming #(
     end
 
     logic [DATA_W-1:0] fill_word;
-    logic [255:0] fill_frame_extra, prefetch_extra;
-    logic [255:0] frame_extra_buf [0:PFB_TAPS-1];
-    logic [255:0] feed_extra;
-    logic [255:0] output_extra;
-    logic [255:0] frame_extra_fifo [0:FRAME_FIFO_DEPTH-1];
-    logic [255:0] next_feed_extra;
+    logic [1343:0] fill_frame_extra, prefetch_extra;
+    (* ram_style="distributed" *) logic [1343:0] frame_extra_buf [0:PFB_TAPS-1];
+    logic [1343:0] feed_extra;
+    logic [1343:0] output_extra;
+    logic [1343:0] frame_extra_fifo [0:FRAME_FIFO_DEPTH-1];
+    logic [1343:0] next_feed_extra;
     logic [31:0] next_feed_flags;
     logic [63:0]       fill_frame_sample0;
     logic [PACK_IDX_W-1:0] fill_subidx;
@@ -530,16 +552,14 @@ module feng_channelizer_4096_streaming #(
     logic [2:0]        new_frame_buf;
     logic              new_frame_ready;
     logic              shift_pending;
-    logic [63:0]       frame_sample0_buf [0:PFB_TAPS-1];
-    always_comb begin
-        next_feed_extra=frame_extra_buf[win_buf[0]];
-        next_feed_flags=0;
-        for (integer x=0;x<PFB_TAPS;x=x+1) begin
-            next_feed_flags=next_feed_flags | (frame_extra_buf[win_buf[x]][255:224] & ~32'd1);
-            if (frame_extra_buf[win_buf[x]][63:0] != frame_extra_buf[win_buf[0]][63:0]) next_feed_flags=next_feed_flags | 32'd2;
-        end
-        next_feed_extra[255:224]=(next_feed_flags == 0) ? 32'd1 : next_feed_flags;
-    end
+    (* ram_style="distributed" *) logic [63:0] frame_sample0_buf [0:PFB_TAPS-1];
+    wire [PFB_TAPS*1344-1:0] window_metadata;
+    genvar metadata_tap;
+    generate for(metadata_tap=0;metadata_tap<PFB_TAPS;metadata_tap=metadata_tap+1) begin : metadata_window
+        assign window_metadata[metadata_tap*1344+:1344]=frame_extra_buf[win_buf[metadata_tap]];
+    end endgenerate
+    feng_window_metadata #(.TAPS(PFB_TAPS)) u_window_metadata(
+        .frames(window_metadata),.extra(next_feed_extra),.invalid_flags(next_feed_flags));
 
     logic              feed_active;
     logic [12:0]       feed_read_addr;
@@ -669,7 +689,7 @@ module feng_channelizer_4096_streaming #(
     wire [255:0] xfft_raw_data;
     wire [15:0] xfft_raw_user;
     wire xfft_raw_valid, xfft_raw_last;
-    wire [319:0] rotated_side;
+    wire [1407:0] rotated_side;
     wire [11:0] rotated_bin;
     wire [255:0] xfft_m_axis_tdata;
     wire [23:0]  xfft_m_axis_tuser;
@@ -757,7 +777,7 @@ module feng_channelizer_4096_streaming #(
     wire frame_sample0_pop = frame_sample0_dequeue && !frame_fifo_empty;
     wire [63:0] current_output_frame_sample0 =
         !frame_fifo_empty ? frame_sample0_fifo[frame_fifo_rd_ptr] : feed_sample0;
-    wire [255:0] current_output_frame_extra = !frame_fifo_empty ? frame_extra_fifo[frame_fifo_rd_ptr] : feed_extra;
+    wire [1343:0] current_output_frame_extra = !frame_fifo_empty ? frame_extra_fifo[frame_fifo_rd_ptr] : feed_extra;
 
     wire feng_busy =
         fill_word_valid ||
@@ -1201,15 +1221,29 @@ module feng_channelizer_4096_streaming #(
 `endif
 
     assign xfft_m_axis_tuser = {4'd0,rotated_bin};
-    feng_spectral_rotate u_correction_rotate (
+    wire [255:0] coefficient_data;
+    wire [11:0] coefficient_bin;
+    wire [1407:0] coefficient_side;
+    wire coefficient_valid, coefficient_last;
+    wire [143:0] dynamic_re, dynamic_im;
+    science_spectral_coefficients u_science_coefficients (
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
+        .s_data(xfft_raw_data),.s_bin(xfft_raw_user[11:0]),
+        .s_side({current_output_frame_extra,current_output_frame_sample0}),
+        .s_valid(xfft_raw_valid),.s_last(xfft_raw_last),
+        .m_data(coefficient_data),.m_bin(coefficient_bin),.m_side(coefficient_side),
+        .m_valid(coefficient_valid),.m_last(coefficient_last),
+        .coefficients_re(dynamic_re),.coefficients_im(dynamic_im)
+    );
+    feng_spectral_rotate #(.SIDE_W(1408)) u_correction_rotate (
         .cfg_clk(correction_cfg_clk), .coeff_write(correction_coeff_write),
         .coeff_bank(correction_coeff_bank), .coeff_index(correction_coeff_index),
         .coeff_data(correction_coeff_data), .clk(clk), .rst_n(rst_n), .clear(clear || !enable),
         .request(correction_request), .cfg_id(correction_id), .ack(correction_ack),
         .effective_sample0(correction_effective_sample0), .clip_counts(correction_clip_counts),
-        .s_data(xfft_raw_data), .s_bin(xfft_raw_user[11:0]),
-        .s_side({current_output_frame_extra,current_output_frame_sample0}),
-        .s_valid(xfft_raw_valid), .s_last(xfft_raw_last),
+        .s_data(coefficient_data), .s_bin(coefficient_bin), .s_side(coefficient_side),
+        .s_valid(coefficient_valid), .s_last(coefficient_last),
+        .dynamic_mode(coefficient_side[1344]),.dynamic_re(dynamic_re),.dynamic_im(dynamic_im),
         .m_data(xfft_m_axis_tdata), .m_bin(rotated_bin), .m_side(rotated_side),
         .m_valid(xfft_m_axis_tvalid), .m_last(xfft_m_axis_tlast)
     );
@@ -1222,6 +1256,96 @@ module feng_channelizer_4096_streaming #(
 
     wire [13:0] output_occupancy_reserved =
         {1'b0, output_fifo_level[12:0]} + {1'b0, reserved_output_beats};
+
+
+    // Payload storage has no reset semantics. The original valid bits, window
+    // count and FIFO pointers invalidate it on clear/disable/config changes.
+    // Keeping the wide buses outside those control branches removes reset and
+    // enable fanout without moving a sample, coefficient or frame identity.
+    always_ff @(posedge clk) if(fill_cell_fire && fill_last_frame_cell) begin
+        frame_sample0_buf[fill_buf]<=fill_frame_sample0;
+        frame_extra_buf[fill_buf]<=fill_frame_extra;
+    end
+    always_ff @(posedge clk) begin
+        if(start_feed) begin
+            feed_sample0<=frame_sample0_buf[win_buf[0]];
+            feed_extra<=next_feed_extra;
+        end
+        if(fill_cell_fire) begin
+            if(!fill_last_frame_cell) begin
+                if(fill_last_cell) begin
+                    if(prefetch_word_valid) begin
+                        fill_word<=prefetch_word;
+                        if((fill_bin_idx+12'd1)==12'd0) begin
+                            fill_frame_sample0<=prefetch_sample0;
+                            fill_frame_extra<=prefetch_extra;
+                        end
+                    end else if(input_word_fire) begin
+                        fill_word<=s_axis_tdata;
+                        if((fill_bin_idx+12'd1)==12'd0) begin
+                            fill_frame_sample0<=s_axis_sample0;
+                            fill_frame_extra<=s_axis_extra;
+                        end
+                    end
+                end else if(input_word_fire) begin
+                    prefetch_word<=s_axis_tdata;
+                    prefetch_sample0<=s_axis_sample0;
+                    prefetch_extra<=s_axis_extra;
+                end
+            end
+        end else if(input_word_fire) begin
+            fill_word<=s_axis_tdata;
+            if(fill_first_cell) begin
+                fill_frame_sample0<=s_axis_sample0;
+                fill_frame_extra<=s_axis_extra;
+            end
+        end
+        case({xfft_q_push,xfft_q_pop})
+            2'b10: if(xfft_q_empty) xfft_q_head_data<=pfb_s6_cell;
+                   else xfft_q_tail_data<=pfb_s6_cell;
+            2'b01: if(xfft_q_full) xfft_q_head_data<=xfft_q_tail_data;
+            2'b11: xfft_q_head_data<=pfb_s6_cell;
+            default: begin end
+        endcase
+        if(pfb_pipe_advance) begin
+            // Rotate the 18-bit coefficients, keeping each physical frame
+            // RAM connected directly to its 256-bit sample registers.
+            for(integer tap=0;tap<PFB_TAPS;tap=tap+1) begin
+                pfb_r0_dout[tap]<=frame_dout[tap];
+                pfb_r0_coeff[tap]<=active_bank ? coeff_dout[1][tap[2:0]-win_buf[0]] : coeff_dout[0][tap[2:0]-win_buf[0]];
+                pfb_s0_data[tap]<=pfb_r0_dout[tap];
+                pfb_s0_coeff[tap]<=pfb_r0_coeff[tap];
+            end
+            for(integer comp=0;comp<PFB_COMPONENTS;comp=comp+1) begin
+                for(integer pair=0;pair<4;pair=pair+1)
+                    pfb_s2_pair[comp][pair]<=
+                        $signed({pfb_s1_prod[comp][pair*2][35],pfb_s1_prod[comp][pair*2]})+
+                        $signed({pfb_s1_prod[comp][pair*2+1][35],pfb_s1_prod[comp][pair*2+1]});
+                for(integer pair=0;pair<2;pair=pair+1)
+                    pfb_s3_quad[comp][pair]<=
+                        $signed({pfb_s2_pair[comp][pair*2][36],pfb_s2_pair[comp][pair*2]})+
+                        $signed({pfb_s2_pair[comp][pair*2+1][36],pfb_s2_pair[comp][pair*2+1]});
+                pfb_s4_acc[comp]<=
+                    $signed({pfb_s3_quad[comp][0][37],pfb_s3_quad[comp][0]})+
+                    $signed({pfb_s3_quad[comp][1][37],pfb_s3_quad[comp][1]});
+                pfb_s5_magnitude[comp]<=round_gain_product(pfb_gain_product[comp]);
+                pfb_s5_negative[comp]<=pfb_gain_product[comp][56];
+            end
+            for(integer lane=0;lane<NINPUT;lane=lane+1) begin
+                pfb_s6_cell[lane*32+:16]<=saturate_signed_magnitude(pfb_s5_negative[lane*2],pfb_s5_magnitude[lane*2]);
+                pfb_s6_cell[lane*32+16+:16]<=saturate_signed_magnitude(pfb_s5_negative[lane*2+1],pfb_s5_magnitude[lane*2+1]);
+            end
+        end
+        if(xfft_output_fire) begin
+            pack_word<=pack_word_next;
+            if(pack_last_cell) begin
+                output_word<=pack_word_next;
+                output_sample0<=rotated_side[63:0];
+                output_extra<=rotated_side[1407:64];
+                output_extra[255:224]<=pack_correction_flags | rotated_side[319:288];
+            end
+        end
+    end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1248,13 +1372,8 @@ module feng_channelizer_4096_streaming #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            fill_word <= {DATA_W{1'b0}};
-            fill_frame_extra<=256'd0; prefetch_extra<=256'd0; feed_extra<=256'd0; output_extra<=256'd0;
-            fill_frame_sample0 <= 64'd0;
             fill_subidx <= {PACK_IDX_W{1'b0}};
             fill_word_valid <= 1'b0;
-            prefetch_word <= {DATA_W{1'b0}};
-            prefetch_sample0 <= 64'd0;
             prefetch_word_valid <= 1'b0;
             fill_buf <= 3'd0;
             fill_bin_idx <= 12'd0;
@@ -1265,13 +1384,8 @@ module feng_channelizer_4096_streaming #(
             new_frame_buf <= 3'd0;
             new_frame_ready <= 1'b0;
             shift_pending <= 1'b0;
-            for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS; pfb_tap_idx = pfb_tap_idx + 1) begin
-                frame_sample0_buf[pfb_tap_idx] <= 64'd0;
-                frame_extra_buf[pfb_tap_idx] <= 256'd0;
-            end
             feed_active <= 1'b0;
             feed_read_addr <= 13'd0;
-            feed_sample0 <= 64'd0;
             read_cmd_valid <= 1'b0;
             read_cmd_idx <= 12'd0;
             read_valid <= 1'b0;
@@ -1280,10 +1394,6 @@ module feng_channelizer_4096_streaming #(
             read_dout_idx <= 12'd0;
             pfb_r0_valid <= 1'b0;
             pfb_r0_idx <= 12'd0;
-            for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS; pfb_tap_idx = pfb_tap_idx + 1) begin
-                pfb_r0_dout[pfb_tap_idx] <= {CELL_W{1'b0}};
-                pfb_r0_coeff[pfb_tap_idx] <= 18'sd0;
-            end
             pfb_s0_valid <= 1'b0;
             pfb_mul_valid <= 1'b0;
             pfb_s1_valid <= 1'b0;
@@ -1302,23 +1412,13 @@ module feng_channelizer_4096_streaming #(
             pfb_gain_idx <= 0;
             pfb_s5_idx <= 12'd0;
             pfb_s6_idx <= 12'd0;
-            for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS; pfb_tap_idx = pfb_tap_idx + 1) begin
-                pfb_s0_data[pfb_tap_idx] <= {CELL_W{1'b0}};
-                pfb_s0_coeff[pfb_tap_idx] <= 18'sd0;
-            end
-            pfb_s6_cell <= {CELL_W{1'b0}};
-            xfft_q_head_data <= {CELL_W{1'b0}};
-            xfft_q_tail_data <= {CELL_W{1'b0}};
             xfft_q_head_idx <= 12'd0;
             xfft_q_tail_idx <= 12'd0;
             xfft_q_count <= 2'd0;
             xfft_config_tvalid <= 1'b0;
             xfft_configured <= 1'b0;
             pack_correction_flags <= 0;
-            pack_word <= {DATA_W{1'b0}};
             pack_subidx <= {PACK_IDX_W{1'b0}};
-            output_word <= {DATA_W{1'b0}};
-            output_sample0 <= 64'd0;
             output_valid <= 1'b0;
             packet_chan0_reg <= 32'd0;
             frame_fifo_wr_ptr <= {FRAME_FIFO_AW{1'b0}};
@@ -1410,7 +1510,6 @@ module feng_channelizer_4096_streaming #(
                     coeff_command_error <= 1'b0;
                 end
             end
-
             if (!config_valid) begin
                 fill_word_valid <= 1'b0;
                 prefetch_word_valid <= 1'b0;
@@ -1437,7 +1536,6 @@ module feng_channelizer_4096_streaming #(
                 xfft_config_tvalid <= 1'b0;
                 xfft_configured <= 1'b0;
                 pack_subidx <= {PACK_IDX_W{1'b0}};
-                pack_word <= {DATA_W{1'b0}};
                 output_valid <= 1'b0;
                 frame_fifo_wr_ptr <= {FRAME_FIFO_AW{1'b0}};
                 frame_fifo_rd_ptr <= {FRAME_FIFO_AW{1'b0}};
@@ -1460,7 +1558,6 @@ module feng_channelizer_4096_streaming #(
                         xfft_configured <= 1'b1;
                     end
                 end
-
                 if (clear || !enable) begin
                     fill_word_valid <= 1'b0;
                     prefetch_word_valid <= 1'b0;
@@ -1491,7 +1588,6 @@ module feng_channelizer_4096_streaming #(
                     pfb_s6_valid <= 1'b0;
                     xfft_q_count <= 2'd0;
                     pack_subidx <= {PACK_IDX_W{1'b0}};
-                    pack_word <= {DATA_W{1'b0}};
                     output_valid <= 1'b0;
                     frame_fifo_wr_ptr <= {FRAME_FIFO_AW{1'b0}};
                     frame_fifo_rd_ptr <= {FRAME_FIFO_AW{1'b0}};
@@ -1515,8 +1611,6 @@ module feng_channelizer_4096_streaming #(
                 end else begin
                     if (start_feed) begin
                         feed_active <= 1'b1;
-                        feed_sample0 <= frame_sample0_buf[win_buf[0]];
-                        feed_extra <= next_feed_extra;
                         feed_read_addr <= 13'd0;
                         fill_buf <= win_buf[0];
                     end else if (read_issue) begin
@@ -1525,15 +1619,11 @@ module feng_channelizer_4096_streaming #(
                             feed_active <= 1'b0;
                         end
                     end
-
                     if (output_fire && !(xfft_output_fire && pack_last_cell)) begin
                         output_valid <= 1'b0;
                     end
-
                     if (fill_cell_fire) begin
                         if (fill_last_frame_cell) begin
-                            frame_sample0_buf[fill_buf] <= fill_frame_sample0;
-                            frame_extra_buf[fill_buf] <= fill_frame_extra;
                             fill_bin_idx <= 12'd0;
                             fill_subidx <= {PACK_IDX_W{1'b0}};
                             fill_word_valid <= 1'b0;
@@ -1558,70 +1648,46 @@ module feng_channelizer_4096_streaming #(
                             if (fill_last_cell) begin
                                 fill_subidx <= {PACK_IDX_W{1'b0}};
                                 if (prefetch_word_valid) begin
-                                    fill_word <= prefetch_word;
                                     fill_word_valid <= 1'b1;
                                     prefetch_word_valid <= 1'b0;
-                                    if ((fill_bin_idx + 12'd1) == 12'd0) begin
-                                        fill_frame_sample0 <= prefetch_sample0;
-                                        fill_frame_extra <= prefetch_extra;
-                                    end
                                 end else if (input_word_fire) begin
                                     // Simultaneous consume/replace is the
                                     // empty-prefetch fall-through case.
-                                    fill_word <= s_axis_tdata;
                                     fill_word_valid <= 1'b1;
-                                    if ((fill_bin_idx + 12'd1) == 12'd0) begin
-                                        fill_frame_sample0 <= s_axis_sample0;
-                            fill_frame_extra <= s_axis_extra;
-                                    end
                                 end else begin
                                     fill_word_valid <= 1'b0;
                                 end
                             end else begin
                                 fill_subidx <= fill_subidx + {{(PACK_IDX_W-1){1'b0}}, 1'b1};
                                 if (input_word_fire) begin
-                                    prefetch_word <= s_axis_tdata;
-                                    prefetch_sample0 <= s_axis_sample0;
-                                    prefetch_extra <= s_axis_extra;
                                     prefetch_word_valid <= 1'b1;
                                 end
                             end
                         end
                     end else if (input_word_fire) begin
-                        fill_word <= s_axis_tdata;
                         fill_word_valid <= 1'b1;
                         fill_subidx <= {PACK_IDX_W{1'b0}};
-                        if (fill_first_cell) begin
-                            fill_frame_sample0 <= s_axis_sample0;
-                            fill_frame_extra <= s_axis_extra;
-                        end
                     end
-
 	                    unique case ({xfft_q_push, xfft_q_pop})
 	                        2'b10: begin
 	                            if (xfft_q_empty) begin
-	                                xfft_q_head_data <= pfb_s6_cell;
 	                                xfft_q_head_idx <= pfb_s6_idx;
 	                            end else begin
-	                                xfft_q_tail_data <= pfb_s6_cell;
 	                                xfft_q_tail_idx <= pfb_s6_idx;
 	                            end
 	                            xfft_q_count <= xfft_q_count + 2'd1;
 	                        end
 	                        2'b01: begin
 	                            if (xfft_q_full) begin
-	                                xfft_q_head_data <= xfft_q_tail_data;
 	                                xfft_q_head_idx <= xfft_q_tail_idx;
 	                            end
 	                            xfft_q_count <= xfft_q_count - 2'd1;
 	                        end
 	                        2'b11: begin
-	                            xfft_q_head_data <= pfb_s6_cell;
 	                            xfft_q_head_idx <= pfb_s6_idx;
 	                        end
 	                        default: xfft_q_count <= xfft_q_count;
 	                    endcase
-
 	                    if (pfb_pipe_advance) begin
 	                        read_cmd_valid <= read_issue;
 	                        if (read_issue) begin
@@ -1631,96 +1697,28 @@ module feng_channelizer_4096_streaming #(
 	                        read_idx <= read_cmd_idx;
 	                        read_dout_valid <= read_valid;
 	                        read_dout_idx <= read_idx;
-
 	                        pfb_r0_valid <= read_dout_valid;
 	                        pfb_r0_idx <= read_dout_idx;
-	                        for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS; pfb_tap_idx = pfb_tap_idx + 1) begin
-	                            pfb_r0_dout[pfb_tap_idx] <= frame_dout[pfb_tap_idx];
-	                            pfb_r0_coeff[pfb_tap_idx] <= active_bank
-	                                ? coeff_dout[1][pfb_tap_idx[2:0] - win_buf[0]]
-	                                : coeff_dout[0][pfb_tap_idx[2:0] - win_buf[0]];
-	                        end
-
 	                        pfb_s0_valid <= pfb_r0_valid;
 	                        pfb_s0_idx <= pfb_r0_idx;
-	                        for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS; pfb_tap_idx = pfb_tap_idx + 1) begin
-	                            // Sum order is independent of tap identity.  Pair
-	                            // each physical frame RAM directly with the tap
-	                            // selected by the oldest-buffer pointer.  This
-	                            // moves the rotating 8:1 mux from 256-bit sample
-	                            // cells to 18-bit coefficients and avoids a large
-	                            // high-fanout datapath at 322.265625 MHz.
-	                            pfb_s0_data[pfb_tap_idx] <= pfb_r0_dout[pfb_tap_idx];
-	                            pfb_s0_coeff[pfb_tap_idx] <= pfb_r0_coeff[pfb_tap_idx];
-	                        end
 
 	                        pfb_mul_valid <= pfb_s0_valid;
 	                        pfb_mul_idx <= pfb_s0_idx;
-
 	                        pfb_s1_valid <= pfb_mul_valid;
 	                        pfb_s1_idx <= pfb_mul_idx;
-
 	                        pfb_s2_valid <= pfb_s1_valid;
 	                        pfb_s2_idx <= pfb_s1_idx;
-	                        for (pfb_comp_idx = 0; pfb_comp_idx < PFB_COMPONENTS; pfb_comp_idx = pfb_comp_idx + 1) begin
-	                            pfb_s2_pair[pfb_comp_idx][0] <=
-	                                $signed({pfb_s1_prod[pfb_comp_idx][0][35], pfb_s1_prod[pfb_comp_idx][0]}) +
-	                                $signed({pfb_s1_prod[pfb_comp_idx][1][35], pfb_s1_prod[pfb_comp_idx][1]});
-	                            pfb_s2_pair[pfb_comp_idx][1] <=
-	                                $signed({pfb_s1_prod[pfb_comp_idx][2][35], pfb_s1_prod[pfb_comp_idx][2]}) +
-	                                $signed({pfb_s1_prod[pfb_comp_idx][3][35], pfb_s1_prod[pfb_comp_idx][3]});
-	                            pfb_s2_pair[pfb_comp_idx][2] <=
-	                                $signed({pfb_s1_prod[pfb_comp_idx][4][35], pfb_s1_prod[pfb_comp_idx][4]}) +
-	                                $signed({pfb_s1_prod[pfb_comp_idx][5][35], pfb_s1_prod[pfb_comp_idx][5]});
-	                            pfb_s2_pair[pfb_comp_idx][3] <=
-	                                $signed({pfb_s1_prod[pfb_comp_idx][6][35], pfb_s1_prod[pfb_comp_idx][6]}) +
-	                                $signed({pfb_s1_prod[pfb_comp_idx][7][35], pfb_s1_prod[pfb_comp_idx][7]});
-	                        end
-
 	                        pfb_s3_valid <= pfb_s2_valid;
 	                        pfb_s3_idx <= pfb_s2_idx;
-	                        for (pfb_comp_idx = 0; pfb_comp_idx < PFB_COMPONENTS; pfb_comp_idx = pfb_comp_idx + 1) begin
-	                            pfb_s3_quad[pfb_comp_idx][0] <=
-	                                $signed({pfb_s2_pair[pfb_comp_idx][0][36], pfb_s2_pair[pfb_comp_idx][0]}) +
-	                                $signed({pfb_s2_pair[pfb_comp_idx][1][36], pfb_s2_pair[pfb_comp_idx][1]});
-	                            pfb_s3_quad[pfb_comp_idx][1] <=
-	                                $signed({pfb_s2_pair[pfb_comp_idx][2][36], pfb_s2_pair[pfb_comp_idx][2]}) +
-	                                $signed({pfb_s2_pair[pfb_comp_idx][3][36], pfb_s2_pair[pfb_comp_idx][3]});
-	                        end
-
 	                        pfb_s4_valid <= pfb_s3_valid;
 	                        pfb_s4_idx <= pfb_s3_idx;
-	                        for (pfb_comp_idx = 0; pfb_comp_idx < PFB_COMPONENTS; pfb_comp_idx = pfb_comp_idx + 1) begin
-	                            pfb_s4_acc[pfb_comp_idx] <=
-	                                $signed({pfb_s3_quad[pfb_comp_idx][0][37], pfb_s3_quad[pfb_comp_idx][0]}) +
-	                                $signed({pfb_s3_quad[pfb_comp_idx][1][37], pfb_s3_quad[pfb_comp_idx][1]});
-	                        end
-
                             pfb_gain0_valid <= pfb_s4_valid; pfb_gain0_idx <= pfb_s4_idx;
                             pfb_gain1_valid <= pfb_gain0_valid; pfb_gain1_idx <= pfb_gain0_idx;
                             pfb_gain_valid <= pfb_gain1_valid; pfb_gain_idx <= pfb_gain1_idx;
 	                        pfb_s5_valid <= pfb_gain_valid;
 	                        pfb_s5_idx <= pfb_gain_idx;
-	                        for (pfb_comp_idx = 0; pfb_comp_idx < PFB_COMPONENTS; pfb_comp_idx = pfb_comp_idx + 1) begin
-	                            pfb_s5_magnitude[pfb_comp_idx] <=
-	                                round_gain_product(pfb_gain_product[pfb_comp_idx]);
-	                            pfb_s5_negative[pfb_comp_idx] <= pfb_gain_product[pfb_comp_idx][56];
-	                        end
-
 	                        pfb_s6_valid <= pfb_s5_valid;
 	                        pfb_s6_idx <= pfb_s5_idx;
-	                        for (pfb_lane_idx = 0; pfb_lane_idx < NINPUT; pfb_lane_idx = pfb_lane_idx + 1) begin
-	                            pfb_s6_cell[pfb_lane_idx*32 +: 16] <=
-	                                saturate_signed_magnitude(
-	                                    pfb_s5_negative[pfb_lane_idx*2],
-	                                    pfb_s5_magnitude[pfb_lane_idx*2]
-	                                );
-	                            pfb_s6_cell[pfb_lane_idx*32 + 16 +: 16] <=
-	                                saturate_signed_magnitude(
-	                                    pfb_s5_negative[pfb_lane_idx*2 + 1],
-	                                    pfb_s5_magnitude[pfb_lane_idx*2 + 1]
-	                                );
-	                        end
                             if (pfb_s5_valid) begin
                                 for (integer ch=0;ch<NINPUT;ch=ch+1) begin
                                     if (gain_clip_counts[ch*32+:32] < 32'hfffffffe)
@@ -1735,9 +1733,7 @@ module feng_channelizer_4096_streaming #(
 	                        if (pfb_s5_valid && pfb_s5_any_saturation) begin
 	                            tile_overflow_count <= tile_overflow_count + 32'd1;
 	                        end
-
 	                    end
-
                     if (feed_done) begin
                         if (new_frame_ready) begin
                             for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS-1; pfb_tap_idx = pfb_tap_idx + 1) begin
@@ -1750,15 +1746,9 @@ module feng_channelizer_4096_streaming #(
                             shift_pending <= 1'b1;
                         end
                     end
-
                     if (xfft_output_fire) begin
                         pack_correction_flags <= pack_first_cell ? rotated_side[319:288] : (pack_correction_flags | rotated_side[319:288]);
-                        pack_word <= pack_word_next;
                         if (pack_last_cell) begin
-                            output_word <= pack_word_next;
-                            output_sample0 <= rotated_side[63:0];
-                            output_extra <= rotated_side[319:64];
-                            output_extra[255:224] <= pack_correction_flags | rotated_side[319:288];
                             output_valid <= 1'b1;
                             packet_chan0_reg <= {20'd0, xfft_bin[11:8], 8'd0};
                             pack_subidx <= {PACK_IDX_W{1'b0}};
@@ -1769,7 +1759,6 @@ module feng_channelizer_4096_streaming #(
                             frame_count <= frame_count + 32'd1;
                         end
                     end
-
                     if (frame_sample0_push) begin
                         frame_fifo_wr_ptr <= frame_fifo_wr_ptr + {{(FRAME_FIFO_AW-1){1'b0}}, 1'b1};
                     end
@@ -1785,7 +1774,6 @@ module feng_channelizer_4096_streaming #(
                         end
                         default: frame_fifo_count <= frame_fifo_count;
                     endcase
-
                     if (xfft_event_tlast_unexpected ||
                         xfft_event_tlast_missing ||
                         xfft_event_fft_overflow ||
@@ -1827,7 +1815,6 @@ module feng_channelizer_4096_streaming #(
             end
         end
     end
-
     assign status = {
         xfft_config_ready_debug,
         xfft_config_done_debug,
@@ -1877,8 +1864,8 @@ module pfb_channelizer #(
     output wire [31:0]          coeff_active_id,
     output wire [31:0]          coeff_active_checksum,
     output wire [31:0]          coeff_error_count,
-    input wire [255:0] s_axis_extra,
-    output wire [255:0] m_axis_extra,
+    input wire [1343:0] s_axis_extra,
+    output wire [1343:0] m_axis_extra,
     input wire correction_cfg_clk, correction_coeff_write, correction_coeff_bank,
     input wire [15:0] correction_coeff_index,
     input wire [17:0] correction_coeff_data,

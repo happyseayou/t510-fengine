@@ -3084,7 +3084,7 @@ class T510FEngine:
     def configure_digital_scaling(self) -> dict[str, Any]:
         """Reapply the version-bound QMC profile after stopped RFDC/MTS setup."""
         if int(self.ctrl.read(self.regs.CORE_VERSION)) != CURRENT_CORE_VERSION:
-            raise RuntimeError("current QMC profile requires core 0x00010038")
+            raise RuntimeError(f"current QMC profile requires core 0x{CURRENT_CORE_VERSION:08x}")
         if self.read_status()["streaming"]:
             raise RuntimeError("QMC configuration requires stopped streaming")
         import xrfdc
@@ -4444,6 +4444,7 @@ class T510FEngine:
             time.sleep(0.05)
 
         rate_scale = 0.5 if sample_rate_msps == 160 else 1.0
+        spec_header_bytes = 192 if int(self.ctrl.read(self.regs.CORE_VERSION)) == 0x00010039 else 160
         result.update(
             {
                 "science_status": self.read_science_output_status(),
@@ -4464,10 +4465,15 @@ class T510FEngine:
                 "expected_packet_rates": {
                     "time_pps": 1_250_000.0 * rate_scale if expects_time else 0.0,
                     "spec_pps": 1_250_000.0 * rate_scale if expects_spec else 0.0,
-                    "combined_t510_udp_payload_mbps": 83_200.0 * rate_scale * (2.0 if expects_time and expects_spec else 1.0),
+                    "combined_t510_udp_payload_mbps": 1_250_000.0 * rate_scale * 8 / 1e6 * (
+                        ((8192 + 128) if expects_time else 0) +
+                        ((8192 + spec_header_bytes) if expects_spec else 0)),
                 },
                 "payload_contract": {
                     "product": "FENGINE_IQ16",
+                    "time_header_bytes": 128,
+                    "spec_header_bytes": spec_header_bytes,
+                    "spec_header_version": 5 if spec_header_bytes == 192 else 4,
                     "nchan": 4096,
                     "block_count": 16,
                     "chan_count": 256,

@@ -1,0 +1,64 @@
+{
+  "failed_queue": "build/science-verified-20261108T055701Z",
+  "failure": "post-synthesis LUT budget",
+  "synth_resources": {
+    "LUT": 560191,
+    "LUT_available": 425280,
+    "FF": 282941,
+    "URAM": 64
+  },
+  "linked_resource_report": "build/science-verified-20261108T055701Z/failure-artifacts/utilization-hierarchical.rpt",
+  "linked_resources": {
+    "LUT": 600271,
+    "FF": 343006,
+    "BRAM36": 763,
+    "BRAM18": 204,
+    "URAM": 64,
+    "DSP": 2816
+  },
+  "source_hierarchy": {
+    "controller_lut": 366783,
+    "producer_lut": 257982,
+    "reader_attributed_lut": 107614
+  },
+  "cause": "The 65536 x 18 fractional coefficient table had 128 independently synthesized LUT ROM reads.",
+  "repair": "Exact 4096 x 288 packing, four dual-read block ROM instances serving eight channels; unchanged Q16 coefficients and one-cycle lookup.",
+  "coefficient_oracle": "Original scalar table and independent numeric model remain unchanged.",
+  "short_checks": "build/science-fraction-preflight-20261108T101654Z/results.json",
+  "python_tests": {
+    "source": 8,
+    "queue_and_resources": 23,
+    "status": "PASS"
+  },
+  "next_queue": "build/science-verified-20261108T102914Z",
+  "hardware_mapping": {
+    "status": "PASS",
+    "URAM288": 1,
+    "RAMB36E2": 21,
+    "RAMB18E2": 1,
+    "BRAM_tiles": 21.5,
+    "FF": 0,
+    "LUT": 0,
+    "proof": "build/science-verified-20261108T102914Z/memory-synth/science_ring_science-verified-20261108T102914Z_synth_1/science_source_ring.pass"
+  },
+  "full_device_resources": {
+    "status": "PASS",
+    "scope": "top-level synthesis before IP linking",
+    "LUT": 299837,
+    "FF": 283178,
+    "BRAM_tiles": 899,
+    "URAM": 64,
+    "DSP": 2696,
+    "proof": "build/science-verified-20261108T102914Z/synth-resource-gate.txt"
+  },
+  "routed_timing": {
+    "status": "PENDING",
+    "latest_intermediate_WNS_ns": -1.627,
+    "congestion_warning": true
+  },
+  "queue_state": "RUNNING_IMPLEMENTATION_ROUTE",
+  "queue_worker_pid": 963328,
+  "checked_cst": "2026-11-08 23:12",
+  "handoff": "Complete failure-stop numerical -> synthesis -> implementation -> bitstream continuation armed; memory gate PASS and validation worker launched; stop polling.",
+  "digital_gates": "PASS"
+}

@@ -8,11 +8,16 @@ use serde::{Deserialize, Serialize};
 pub const MAGIC: u32 = 0x5435_3130;
 pub const HEADER_BYTES: usize = 128;
 pub const SPEC_HEADER_BYTES_V4: usize = 160;
+pub const SPEC_HEADER_BYTES_V5: usize = 192;
+pub const CORRECTION_VALID: u32 = 1;
+pub const CORRECTION_MODEL_EXPIRED: u32 = 32;
+pub const CORRECTION_TIME_INVALID: u32 = 64;
 pub const TIME_PAYLOAD_BYTES: usize = 8192;
 pub const TIME_UDP_PAYLOAD_BYTES: usize = HEADER_BYTES + TIME_PAYLOAD_BYTES;
 pub const SPEC_PAYLOAD_BYTES: usize = 8192;
 pub const SPEC_UDP_PAYLOAD_BYTES: usize = HEADER_BYTES + SPEC_PAYLOAD_BYTES;
 pub const SPEC_UDP_PAYLOAD_BYTES_V4: usize = SPEC_HEADER_BYTES_V4 + SPEC_PAYLOAD_BYTES;
+pub const SPEC_UDP_PAYLOAD_BYTES_V5: usize = SPEC_HEADER_BYTES_V5 + SPEC_PAYLOAD_BYTES;
 pub const TIME_NINPUT: usize = 8;
 pub const TIME_SUBSAMPLES_PER_BEAT: usize = 4;
 pub const TIME_WORD64_PER_BEAT: usize = 16;
@@ -210,16 +215,37 @@ pub struct T510Header {
     #[serde(default)] pub correction_effective_sample0: u64,
     #[serde(default)] pub correction_crc32: u32,
     #[serde(default = "correction_valid_default")] pub correction_flags: u32,
+    #[serde(default)] pub model_reference_sample0: u64,
+    #[serde(default = "model_until_default")] pub model_valid_until_sample0: u64,
+    #[serde(default)] pub source_epoch: u64,
+    #[serde(default)] pub source_model_id: u64,
 }
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionIdentity {
+    pub correction_id:u64, pub model_tag:u64, pub crc32:u32, pub effective_sample0:u64,
+    pub model_reference_sample0:u64, pub model_valid_until_sample0:u64,
+    pub source_epoch:u64, pub source_model_id:u64,
+}
+fn model_until_default() -> u64 {u64::MAX}
 fn correction_valid_default() -> u32 { 1 }
 impl T510Header {
-    pub fn correction_valid(&self) -> bool { self.version < 4 || self.correction_flags == 1 }
-    pub fn correction_identity(&self) -> (u64,u64,u32) { (self.correction_id,self.correction_model_tag,self.correction_crc32) }
+    pub fn correction_valid(&self) -> bool {
+        (self.version < 4 || self.correction_flags == CORRECTION_VALID) &&
+        (self.version < 5 || (self.model_reference_sample0 <= self.sample0 && self.sample0 < self.model_valid_until_sample0))
+    }
+    pub fn correction_identity(&self) -> CorrectionIdentity {
+        CorrectionIdentity {correction_id:self.correction_id,model_tag:self.correction_model_tag,
+            crc32:self.correction_crc32,effective_sample0:self.correction_effective_sample0,
+            model_reference_sample0:self.model_reference_sample0,model_valid_until_sample0:self.model_valid_until_sample0,
+            source_epoch:self.source_epoch,source_model_id:self.source_model_id}
+    }
 }
-fn correction_words(payload: &[u8], version: u16, stream: u16, bytes: u16) -> Option<[u64;4]> {
-    if version != 4 { return (bytes as usize == HEADER_BYTES).then_some([0,0,0,1]); }
-    if stream != STREAM_SPEC || bytes as usize != SPEC_HEADER_BYTES_V4 || payload.len() < SPEC_HEADER_BYTES_V4 { return None; }
-    Some(std::array::from_fn(|i| u64::from_le_bytes(payload[128+i*8..136+i*8].try_into().unwrap())))
+fn correction_words(payload: &[u8], version: u16, stream: u16, bytes: u16) -> Option<[u64;8]> {
+    let mut words=[0,0,0,1,0,u64::MAX,0,0];
+    let expected=match version {2|3=>HEADER_BYTES,4=>SPEC_HEADER_BYTES_V4,5=>SPEC_HEADER_BYTES_V5,_=>return None};
+    if bytes as usize != expected || payload.len() < expected || (version>=4 && stream!=STREAM_SPEC) {return None;}
+    if version>=4 {for (i, word) in words.iter_mut().take((expected-128)/8).enumerate() {*word=u64::from_le_bytes(payload[128+i*8..136+i*8].try_into().unwrap());}}
+    Some(words)
 }
 
 
@@ -390,16 +416,20 @@ pub fn parse_t510_header(udp_payload: &[u8]) -> Result<T510Header, String> {
         sync_observation_tag: words[13],
         sync_metadata: words[14],
         sync_status: words[15],
-        correction_id: extension.unwrap_or([0;4])[0],
-        correction_model_tag: extension.unwrap_or([0;4])[1],
-        correction_effective_sample0: extension.unwrap_or([0;4])[2],
-        correction_crc32: (extension.unwrap_or([0;4])[3] >> 32) as u32,
-        correction_flags: extension.unwrap_or([0;4])[3] as u32,
+        correction_id: extension.unwrap_or([0;8])[0],
+        correction_model_tag: extension.unwrap_or([0;8])[1],
+        correction_effective_sample0: extension.unwrap_or([0;8])[2],
+        correction_crc32: (extension.unwrap_or([0;8])[3] >> 32) as u32,
+        correction_flags: extension.unwrap_or([0;8])[3] as u32,
+        model_reference_sample0: extension.unwrap_or([0;8])[4],
+        model_valid_until_sample0: extension.unwrap_or([0;8])[5],
+        source_epoch: extension.unwrap_or([0;8])[6],
+        source_model_id: extension.unwrap_or([0;8])[7],
     };
     if header.magic != MAGIC {
         return Err(format!("bad T510 magic 0x{:08x}", header.magic));
     }
-    if header.version != 2 && header.version != 3 && header.version != 4 {
+    if ![2,3,4,5].contains(&header.version) {
         return Err(format!(
             "unsupported T510 header version {}",
             header.version
@@ -598,16 +628,20 @@ pub fn parse_t510_header_fast(udp_payload: &[u8]) -> Result<T510Header, FastPack
         sync_observation_tag: words[13],
         sync_metadata: words[14],
         sync_status: words[15],
-        correction_id: extension.unwrap_or([0;4])[0],
-        correction_model_tag: extension.unwrap_or([0;4])[1],
-        correction_effective_sample0: extension.unwrap_or([0;4])[2],
-        correction_crc32: (extension.unwrap_or([0;4])[3] >> 32) as u32,
-        correction_flags: extension.unwrap_or([0;4])[3] as u32,
+        correction_id: extension.unwrap_or([0;8])[0],
+        correction_model_tag: extension.unwrap_or([0;8])[1],
+        correction_effective_sample0: extension.unwrap_or([0;8])[2],
+        correction_crc32: (extension.unwrap_or([0;8])[3] >> 32) as u32,
+        correction_flags: extension.unwrap_or([0;8])[3] as u32,
+        model_reference_sample0: extension.unwrap_or([0;8])[4],
+        model_valid_until_sample0: extension.unwrap_or([0;8])[5],
+        source_epoch: extension.unwrap_or([0;8])[6],
+        source_model_id: extension.unwrap_or([0;8])[7],
     };
     if header.magic != MAGIC {
         return Err(FastPacketError::BadT510Magic);
     }
-    if header.version != 2 && header.version != 3 && header.version != 4 {
+    if ![2,3,4,5].contains(&header.version) {
         return Err(FastPacketError::UnsupportedT510Version);
     }
     if extension.is_none() {
@@ -1288,8 +1322,8 @@ mod tests {
 mod correction_protocol_tests {
     use super::*;
     fn packet(version:u16)->Vec<u8> {
-        let bytes=if version==4 {160} else {128};
-        let mut words=[0u64;20];
+        let bytes=match version {5=>192,4=>160,_=>128};
+        let mut words=[0u64;24];
         words[0]=((MAGIC as u64)<<32)|((version as u64)<<16)|bytes as u64;
         words[1]=1u64<<48;
         words[7]=(256u64<<48)|(1u64<<32)|(8u64<<16);
@@ -1299,6 +1333,7 @@ mod correction_protocol_tests {
         words[11]=320_000_000u64<<32;
         words[16]=u64::MAX-1;words[17]=u64::MAX;words[18]=4096;
         words[19]=(0x12345678u64<<32)|1;
+        words[4]=8192;words[20]=4096;words[21]=u64::MAX;words[22]=9;words[23]=u64::MAX-4;
         let mut result=words[..bytes/8].iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
         result.resize(bytes+8192,0);result[bytes..bytes+2].copy_from_slice(&123i16.to_le_bytes());result
     }
@@ -1315,6 +1350,23 @@ mod correction_protocol_tests {
         assert_eq!(first,Some(123.0));
         assert!(parse_t510_header_fast(&packet[..159]).is_err());
         assert!(validate_spec_header_fast(&header,packet.len()-1).is_err());
+    }
+    #[test]
+    fn v5_validity_source_identity_and_payload_offset() {
+        let mut p=packet(5);let h=parse_t510_header(&p).unwrap();
+        assert_eq!(h,parse_t510_header_fast(&p).unwrap());
+        assert_eq!(h.source_epoch,9);assert_eq!(h.source_model_id,u64::MAX-4);
+        assert_eq!(h.model_reference_sample0,4096);assert_eq!(h.model_valid_until_sample0,u64::MAX);
+        assert!(h.correction_valid());assert_eq!(spec_payload_complex_offset(&h,0,0,0).unwrap(),192);
+        assert!(parse_t510_header_fast(&p[..191]).is_err());
+        for flag in [0u32,2,4,8,16,32,64,33,65] {
+            p[152..156].copy_from_slice(&flag.to_le_bytes());
+            assert!(!parse_t510_header_fast(&p).unwrap().correction_valid());
+        }
+        p[152..156].copy_from_slice(&1u32.to_le_bytes());p[168..176].copy_from_slice(&8192u64.to_le_bytes());
+        assert!(!parse_t510_header_fast(&p).unwrap().correction_valid());
+        let mut reset=h;reset.source_epoch+=1;assert_ne!(h.correction_identity(),reset.correction_identity());
+        reset=h;reset.model_reference_sample0+=1;assert_ne!(h.correction_identity(),reset.correction_identity());
     }
     #[test]
     fn historical_headers_have_unity_correction_and_transition_is_invalid() {

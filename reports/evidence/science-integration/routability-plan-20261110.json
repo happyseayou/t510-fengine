@@ -1,0 +1,113 @@
+{
+  "review_date": "2026-11-10",
+  "scope": "research and proposal only; no RTL, build script, constraints, or deployed service changes; no new build submitted",
+  "latest_queue": "build/science-verified-20261110T102145Z",
+  "failure_manifest": "build/science-verified-20261110T102145Z/failure-artifacts/manifest.json",
+  "latest_placed": {
+    "LUT_percent": 62.91,
+    "CLB_percent": 93.65,
+    "DSP_percent": 89.7,
+    "BRAM_percent": 90.28,
+    "URAM_percent": 80.0,
+    "CLB_used": 49782,
+    "CLB_total": 53160
+  },
+  "conclusion": "routing congestion / packing / connectivity issue remains; whole-device resource counts and physical placement must drive next iteration",
+  "not_yet_verified": "Latest congested-window module attribution needs an audit of the current placed checkpoint; previous hierarchical module counts are not current measurements",
+  "global_settings_observed": {
+    "synthesis_base": "Flow_PerfOptimized_high",
+    "synthesis_directive": "LogicCompaction",
+    "NoCombineLuts": 1,
+    "KeepEquivalentRegisters": 1,
+    "ResourceSharing": "off",
+    "ShregMinSize": 5,
+    "implementation": "Performance_WLBlockPlacementFanoutOpt"
+  },
+  "current_source_bounds": {
+    "fir": {
+      "abs_bound": 105001350,
+      "current_bits": 40,
+      "sufficient_signed_bits": 28
+    },
+    "ring_IQ_component": {
+      "abs_bound": 1602,
+      "current_bits": 16,
+      "sufficient_signed_bits": 12
+    },
+    "fraction_sum": {
+      "abs_bound": 214940340,
+      "current_bits": 48,
+      "sufficient_signed_bits": 29
+    },
+    "rotation_input": {
+      "abs_bound": 3280,
+      "current_bits": 32,
+      "sufficient_signed_bits": 13
+    },
+    "rotation_sum": {
+      "abs_bound": 429916160,
+      "current_bits": 51,
+      "sufficient_signed_bits": 30
+    },
+    "amplitude_product": {
+      "abs_bound": 28174555545600,
+      "current_bits": 67,
+      "sufficient_signed_bits": 46
+    }
+  },
+  "fraction_L1_max": 134170,
+  "scalar_and_packed_ROM_identity_checked": true,
+  "bound_scope": "current frozen source coefficient files, valid source history, full unsigned 16-bit amplitude; no reduction of ADC input, IQ16 payload, delay Q48, phase u64 or timestamp precision",
+  "coefficient_sha256": {
+    "rtl/science_source_fir.mem": "b3bd89663abe06036fe1b3d8efa98b954c3c8f2c710426b920cc208a4105d92d",
+    "rtl/science_source_fraction.mem": "fb0ce034baa77a79a35e9744a98205b8f1c9ea9997cf285816f548aa48ceffae",
+    "rtl/science_source_fraction_wide.mem": "92e26ca3731181db364ed663619044ad0559589535cf69e3e827be779fe56485",
+    "rtl/science_source_sine_quarter.mem": "d01c4d4ddf978dc7a0bbc4f857d83ade9406ef2f25d5e98d0feb5a958fd2dfdb"
+  },
+  "preferred_plan": [
+    {
+      "step": 1,
+      "action": "Audit full post-opt/placed checkpoint: hierarchy resources, congestion-window module attribution, pin density, control sets, high-fanout/cross-region buses, timing and linked IP costs; capture diagnostics before route and on direct run failure",
+      "gate": "evidence-backed whole-device budget and at most two justified strategy candidates"
+    },
+    {
+      "step": 2,
+      "action": "Lossless source voltage arithmetic specialization using proved bounds; retain all original rounding points, saturation and valid-history semantics",
+      "gate": "bit-for-bit original IQ16 output, actual primitive mapping and measured module resource improvement"
+    },
+    {
+      "step": 3,
+      "action": "Prototype paired FIR adders: TWO24 low halves plus exact upper-bit/carry handling; pair 1016 full DSP ALU additions into about 508 DSPs",
+      "gate": "full signed arithmetic and official DSP model agreement; accept only if combined CLB/DSP/routing budget improves",
+      "DSP_saving_estimate": 508,
+      "estimate_is_not_a_result": true
+    },
+    {
+      "step": 4,
+      "action": "Replace full 1408-bit per-cell pipeline contexts by immutable per-frame contexts plus narrow tokens; start within coefficient/rotation pipeline, preserve all v5 fields",
+      "gate": "zero bit changes, no context reuse before retirement, exact bin0/4095 and all-16-block identity under transitions/stalls/clear"
+    },
+    {
+      "step": 5,
+      "action": "Review preservation/MAX_FANOUT settings locally; evaluate congestion-directed placement/routing. Use light floorplan guidance only after module attribution",
+      "gate": "aim CLB <=85% and DSP around <=80% as engineering targets, not a guarantee; no frequency/exception/throughput or scientific threshold relaxation"
+    },
+    {
+      "step": 6,
+      "action": "Separate logical numeric-proof identity from physical build settings; reuse only when RTL, IP, coefficients, parameters and clock/protocol contracts are unchanged; final candidate gets full gates and hardware qualification",
+      "gate": "complete GUI-owned synth -> impl -> bitstream fail-stop queue; receiver-first release, no fallback"
+    }
+  ],
+  "conditional_alternative": {
+    "action": "Evaluate LUT plus interpolation for the eight CORDIC coefficient generators only if preferred exact-arithmetic route cannot meet budget; this changes the previously approved numerical implementation and needs a new bit-accurate reference",
+    "preliminary_bound_deg": 0.000648757916713013,
+    "status": "analytic feasibility only, not an RTL/resource/timing qualification"
+  },
+  "references": [
+    "https://docs.amd.com/r/2022.2-English/ug949-vivado-design-methodology/Addressing-Congestion",
+    "https://docs.amd.com/r/2022.2-English/ug949-vivado-design-methodology/Congestion-in-the-Router-Log",
+    "https://docs.amd.com/r/2022.2-English/ug904-vivado-implementation/Directives-Used-by-phys_opt_design-and-route_design-in-Implementation-Strategies",
+    "https://docs.amd.com/r/2022.2-English/ug974-vivado-ultrascale-libraries/DSP48E2",
+    "https://docs.amd.com/r/2022.2-English/ug949-vivado-design-methodology/Follow-Control-Set-Guidelines"
+  ]
+}

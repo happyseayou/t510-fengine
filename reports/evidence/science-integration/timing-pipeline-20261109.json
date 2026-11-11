@@ -1,0 +1,61 @@
+{
+  "failed_queue": "build/science-verified-20261108T102914Z",
+  "preserved_failure": "build/science-verified-20261108T102914Z/failure-artifacts/manifest.json",
+  "WNS_ns": -4.775,
+  "WHS_ns": -0.606,
+  "routing_conflicts": 32159,
+  "critical_paths": [
+    {
+      "source": "F-model rate_reg[27]",
+      "destination": "delays_reg[1][35]",
+      "data_path_ns": 7.889,
+      "logic_levels": 12,
+      "take_fanout": 979
+    },
+    {
+      "source": "DAC source tag_reg[18]",
+      "destination": "producer expired_pipe",
+      "data_path_ns": 14.319,
+      "logic_levels": 19
+    }
+  ],
+  "changes": [
+    "F-model two-cycle 16-bit-group arithmetic and cached frame increments/time bounds",
+    "Registered model apply/advance controls; descriptor qualification and frame preparation",
+    "DAC descriptor/deadline preparation and removal of serial boundary-to-parameter selection",
+    "Separate carrier/slow-phase sum stages within unchanged 40-tick pipeline",
+    "Staged per-lane range validity and removal of redundant data-path resets/enables under validity masks",
+    "Fail-stop routing-conflict gate before post-route physical optimization"
+  ],
+  "short_checks": {
+    "directory": "build/science-timing-preflight-20261109T034353Z",
+    "arithmetic_vectors": 4096,
+    "eight_lane_rates_msps": [
+      160,
+      320
+    ],
+    "python_tests": 49,
+    "tone_complex_samples": 2752,
+    "wide_complex_samples": 5280,
+    "mismatches": 0,
+    "status": "PASS"
+  },
+  "constraints_changed": false,
+  "clock_periods_changed": false,
+  "throughput_changed": false,
+  "next_queue": "build/science-verified-20261109T035444Z",
+  "final_timing": "PENDING",
+  "hardware_qualification": "PENDING",
+  "queue_state": "RUNNING_COMPLETE_DIGITAL_GATES",
+  "queue_worker_pid": 881650,
+  "checked_cst": "2026-11-09 12:00",
+  "memory_gate": {
+    "status": "PASS",
+    "URAM288": 1,
+    "BRAM_tiles": 21.5,
+    "FF": 0,
+    "LUT": 0
+  },
+  "post_route_gate_armed": true,
+  "handoff": "Complete fail-stop validation -> synthesis -> implementation -> bitstream queue confirmed healthy; return control and stop polling."
+}

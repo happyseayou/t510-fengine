@@ -132,6 +132,7 @@ set mock_root {%s}
 set mock_fingerprint frozen
 set mock_worker_status RUNNING
 set mock_dead 0
+set mock_resource_error 0
 set launches {}
 set resets {}
 set spawned {}
@@ -141,7 +142,10 @@ proc current_project {} {return project}
 proc get_runs {name} {return $name}
 proc get_property {key object} {
     if {$key eq "NAME"} {return demo-ant}
-    if {$key eq "DIRECTORY"} {return $::mock_root}
+    if {$key eq "DIRECTORY"} {
+        if {$object eq "source_bank_synth_1"} {return [file join $::t510_correction_build::out memory-synth]}
+        return $::mock_root
+    }
     if {$key eq "STATUS"} {return $::run_status($object)}
     error "unexpected property $key"
 }
@@ -149,6 +153,9 @@ proc reset_run {name} {lappend ::resets $name;set ::run_status($name) Not-starte
 proc launch_runs {args} {lappend ::launches $args;set ::run_status([lindex $args 0]) Running}
 proc after {args} {return mock-timer}
 proc ::t510_correction_build::prepare_project {} {}
+proc ::t510_correction_build::check_synth_resources {} {
+    if {$::mock_resource_error} {error "synthesis resource gate failed"}
+}
 proc ::t510_correction_build::python {args} {
     if {[lindex $args 0] eq "--fingerprint"} {return $::mock_fingerprint}
     if {[lindex $args 0] eq "--status"} {return $::mock_worker_status}
@@ -190,7 +197,10 @@ check [expr {[string first real-XFFT-unity $::t510_correction_build::plan]<0}] "
 ::t510_correction_build::poll
 check [expr {[llength $launches]==0}] "running numeric gate cannot launch synth"
 # Re-sourcing must preserve an active queue's phase and protection.
+rename ::t510_correction_build::check_synth_resources mock_check_synth_resources
 source [file join $mock_root scripts t510_correction_verified_build.tcl]
+rename ::t510_correction_build::check_synth_resources {}
+rename mock_check_synth_resources ::t510_correction_build::check_synth_resources
 check [expr {$::t510_correction_build::phase eq "real_ip"}] "re-source changed queue phase"
 set mock_worker_status PASS
 ::t510_correction_build::poll
@@ -221,6 +231,38 @@ check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase
 check [expr {[llength $launches]==0 && [llength $resets]==0}] "numeric failure modified existing runs"
 ''')
 
+    def test_memory_mapping_failure_preserves_existing_runs(self):
+        self.run_tcl(r'''
+set ::t510_correction_build::memory_run source_bank_synth_1
+set ::t510_correction_build::phase memory_synth
+set run_status(source_bank_synth_1) {synth_design ERROR}
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "FAILED"}] "RAM mapping failure not terminal"
+check [expr {[llength $launches]==0 && [llength $resets]==0}] "RAM mapping failure modified existing runs"
+''')
+
+    def test_memory_mapping_proof_is_required_before_validation(self):
+        self.run_tcl(r'''
+set ::t510_correction_build::memory_run source_bank_synth_1
+set ::t510_correction_build::phase memory_synth
+set run_status(source_bank_synth_1) {synth_design Complete!}
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "FAILED"}] "missing RAM proof accepted"
+''')
+
+    def test_memory_mapping_success_resumes_the_complete_queue(self):
+        self.run_tcl(r'''
+set ::t510_correction_build::memory_run source_bank_synth_1
+set ::t510_correction_build::phase memory_synth
+set run_status(source_bank_synth_1) {synth_design Complete!}
+file mkdir [file join $::t510_correction_build::out memory-synth]
+set f [open [file join $::t510_correction_build::out memory-synth science_source_ring.pass] w]
+puts $f {PASS URAM288 1 FF 0 LUT 0}; close $f
+::t510_correction_build::poll
+check [expr {$::t510_correction_build::armed && $::t510_correction_build::phase eq "real_ip"}] "RAM mapping success lost complete continuation"
+check [expr {[llength $launches]==0 && [llength $resets]==0}] "RAM proof prematurely reset main runs"
+''')
+
     def test_qualification_keeps_both_cases_and_passes_scope_to_worker(self):
         self.run_tcl(r'''
 check [expr {$::t510_correction_build::verification_profile eq "qualification"}] "qualification scope lost"
@@ -236,6 +278,16 @@ set mock_worker_status PASS
 set run_status(synth_1) {synth_design ERROR}
 ::t510_correction_build::poll
 check [expr {!$::t510_correction_build::armed && [llength $launches]==1}] "failed synth launched implementation"
+''')
+
+    def test_resource_failure_prevents_implementation(self):
+        self.run_tcl(r'''
+set mock_worker_status PASS
+::t510_correction_build::poll
+set mock_resource_error 1
+set run_status(synth_1) {synth_design Complete!}
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && [llength $launches]==1}] "oversized synthesis launched implementation"
 ''')
 
     def test_source_drift_prevents_the_next_stage(self):
@@ -254,6 +306,48 @@ set mock_dead 1
 ::t510_correction_build::poll
 check [expr {$::t510_correction_build::phase eq "synth"}] "missed PASS published just before worker exit"
 ''')
+
+
+class SynthesisResourceTests(unittest.TestCase):
+    def check_report(self, rows, expected):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'t510_fengine_board_top_utilization_synth.rpt').write_text('\n'.join(rows))
+            program=r'''
+source {%s/scripts/t510_correction_verified_build.tcl}
+set ::t510_correction_build::out {%s}
+proc get_runs {name} {return $name}
+proc get_property {key run} {return {%s}}
+set failed [catch {::t510_correction_build::check_synth_resources} reason]
+puts [list FAILED $failed REASON $reason]
+''' % (ROOT,root,root)
+            result=subprocess.run(['tclsh'],input=program,text=True,capture_output=True)
+            self.assertEqual(result.stderr,'',result.stderr)
+            self.assertIn('FAILED '+str(int(expected)),result.stdout)
+            self.assertTrue((root/'synth-resource-gate.txt').is_file())
+
+    def rows(self):
+        return ['| CLB LUTs* | 200000 | 0 | 0 | 425280 | 47.03 |',
+                '| CLB Registers | 300000 | 0 | 0 | 850560 | 35.27 |',
+                '| Block RAM Tile | 787 | 0 | 0 | 1080 | 72.87 |',
+                '| URAM | 64 | 0 | 0 | 80 | 80.00 |',
+                '| DSPs | 2696 | 0 | 0 | 4272 | 63.11 |']
+
+    def test_all_resources_must_fit(self):
+        self.check_report(self.rows(),False)
+
+    def test_half_block_ram_tiles_are_valid_counts(self):
+        rows=self.rows();rows[2]='| Block RAM Tile | 917.5 | 0 | 0 | 1080 | 84.95 |'
+        self.check_report(rows,False)
+
+    def test_ignored_ram_inference_scale_is_rejected(self):
+        rows=self.rows();rows[1]='| CLB Registers | 4478361 | 0 | 0 | 850560 | 526.52 |'
+        self.check_report(rows,True)
+
+    def test_missing_resource_and_prohibited_capacity_fail_closed(self):
+        self.check_report(self.rows()[:-1],True)
+        rows=self.rows();rows[3]='| URAM | 64 | 0 | 20 | 80 | 80.00 |'
+        self.check_report(rows,True)
 
 
 if __name__=='__main__':unittest.main()

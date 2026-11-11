@@ -67,6 +67,10 @@ const HEADER_CORRECTION_ID: usize = 3072;
 const HEADER_CORRECTION_TAG: usize = 3080;
 const HEADER_CORRECTION_CRC: usize = 3088;
 const HEADER_CORRECTION_EFFECTIVE: usize = 3096;
+const HEADER_MODEL_REFERENCE:usize=3104;
+const HEADER_MODEL_UNTIL:usize=3112;
+const HEADER_SOURCE_EPOCH:usize=3120;
+const HEADER_SOURCE_MODEL:usize=3128;
 
 const STATE_INITIALIZING: u64 = 0;
 const STATE_READY: u64 = 1;
@@ -183,7 +187,7 @@ struct RingMapping {
     pointer: NonNull<u8>,
     bytes: usize,
     _file: File,
-    correction_identity: std::sync::OnceLock<(u64,u64,u32)>,
+    correction_identity: std::sync::OnceLock<crate::CorrectionIdentity>,
 }
 
 // The mapping contains only fixed-width POD records and atomics. Each SPEC
@@ -356,6 +360,10 @@ impl RingMapping {
             self.store(HEADER_CORRECTION_ID, header.correction_id, Ordering::Relaxed);
             self.store(HEADER_CORRECTION_TAG, header.correction_model_tag, Ordering::Relaxed);
             self.store(HEADER_CORRECTION_CRC, u64::from(header.correction_crc32), Ordering::Relaxed);
+            self.store(HEADER_MODEL_REFERENCE,header.model_reference_sample0,Ordering::Relaxed);
+            self.store(HEADER_MODEL_UNTIL,header.model_valid_until_sample0,Ordering::Relaxed);
+            self.store(HEADER_SOURCE_EPOCH,header.source_epoch,Ordering::Relaxed);
+            self.store(HEADER_SOURCE_MODEL,header.source_model_id,Ordering::Relaxed);
             self.store(HEADER_CORRECTION_EFFECTIVE, header.correction_effective_sample0, Ordering::Release);
             header.correction_identity()
         });
@@ -1042,6 +1050,7 @@ mod tests {
             sync_metadata: 0,
             sync_status: 0,
             correction_id: 0, correction_model_tag: 0, correction_effective_sample0: 0, correction_crc32: 0, correction_flags: 1,
+            model_reference_sample0:0,model_valid_until_sample0:u64::MAX,source_epoch:0,source_model_id:0,
         };
         let payload = vec![0u8; 128 + CROSSCORRELATION_PAYLOAD_BYTES];
         mapping.store(HEADER_WARM_READY_MASK, 0xffff, Ordering::Release);

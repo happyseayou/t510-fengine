@@ -1340,7 +1340,7 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
     status = core.read_status()
     core_version = f"0x{int(status.get('core_version', 0)):08x}"
     digital_scaling = None
-    if int(status.get("core_version", 0)) in (0x00010036, 0x00010038):
+    if int(status.get("core_version", 0)) in (0x00010036, 0x00010038, 0x00010039):
         try:
             digital_scaling = core.read_digital_scaling(require=False)
         except Exception as exc:
@@ -1418,8 +1418,8 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
         "captured_at_unix_ms": time.time_ns() // 1_000_000,
         "core_version": core_version,
         "digital_scaling": digital_scaling,
-        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) == 0x00010038 else None,
-        "correction": _correction_snapshot(controller) if int(status.get('core_version', 0)) == 0x00010038 else None,
+        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039) else None,
+        "correction": _correction_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039) else None,
         "board_id": int(status.get("board_id", 0)),
         "streaming": streaming,
         "error_flags": int(status.get("error_flags", 0)),
@@ -1996,10 +1996,10 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
     )
     output_load = _mark_output_load_production()
     rfdc_power = _mark_rfdc_power_normal()
-    if int(applied_core_status.get('core_version', 0)) == 0x00010038:
+    if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039):
         applied_core.read_digital_scaling(require=True)
         _write_json_atomic(GAIN_STATE_PATH, dict(state='VALID', settings=applied_core.read_gain_settings()))
-        if int(applied_core_status.get('core_version', 0)) == 0x00010038:
+        if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039):
             correction = applied_core.read_correction()
             _write_json_atomic(CORRECTION_STATE_PATH, dict(state='VALID',
                 correction_id=correction['correction_id'], model_tag=correction['model_tag'],
@@ -2067,9 +2067,9 @@ def _gain_validated(controller) -> dict[str, Any]:
 
 
 def _require_gain_start(controller) -> None:
-    if int(controller.require_core().read_status().get('core_version', 0)) == 0x00010038:
+    if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039):
         _gain_validated(controller)
-        if int(controller.require_core().read_status().get('core_version', 0)) == 0x00010038:
+        if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039):
             if not _correction_snapshot(controller)['valid']:
                 raise HelperError('CORRECTION_RECONFIGURE_REQUIRED', 'correction journal or registers are inconsistent', exit_code=EXIT_STATE_CONFLICT)
 
@@ -3862,10 +3862,43 @@ def _reset(request: dict[str, Any]) -> dict[str, Any]:
     return {"reset": True, "snapshot": _status_snapshot(controller)}
 
 
+def _science_stop_cancel_required(core):
+    from python import t510_science_control as science
+    from python import t510_tracking as tracking
+    state = tracking.status(core)
+    source = science.source_status(core)
+    return state['state'] in ('QUEUED','ACTIVE','EXPIRED','TIME_INVALID') or bool(source['status'] & (2 | 4))
+
+
+def _prepare_legacy_dac(core):
+    """Explicit source selection clears a stopped dynamic queue, never on STOP itself."""
+    from python import t510_science_control as science
+    from python import t510_tracking as tracking
+    source=science.source_status(core);state=tracking.status(core)
+    reset=state['state']!='EMPTY';selected=bool(source['flags']&1)
+    if reset or selected:
+        status=core.read_status()
+        if status.get('streaming') or status.get('armed') or core.read_scheduled_sync_status().get('armed') or source['status']&(2|4):
+            raise HelperError('SCIENCE_SOURCE_ACTIVE','stop tracking before selecting legacy DAC',exit_code=EXIT_STATE_CONFLICT)
+        if selected:science.source_command(core,2)
+        if reset:
+            core.ctrl.write(tracking.COMMAND,16)
+            deadline=time.monotonic()+1
+            while tracking.status(core)['state']!='EMPTY':
+                if time.monotonic()>deadline:raise HelperError('SCIENCE_QUEUE_RESET_FAILED','stopped queue did not acknowledge explicit legacy source selection',exit_code=EXIT_STATE_CONFLICT)
+                time.sleep(.001)
+    return selected,reset
+
+
 def _set_dac(request: dict[str, Any]) -> dict[str, Any]:
     body = _body(request)
     controller = _controller(request)
     _expected_board(controller, body)
+    previous_science_source_disabled = False
+    science_queue_reset = False
+    core = controller.require_core()
+    if int(core.read_status().get('core_version',0)) == 0x00010039:
+        previous_science_source_disabled,science_queue_reset = _prepare_legacy_dac(core)
     assert DacChannelConfig is not None
     channels = tuple(
         DacChannelConfig(
@@ -3890,10 +3923,99 @@ def _set_dac(request: dict[str, Any]) -> dict[str, Any]:
                 },
             ) from exc
         raise
-    return {"updated": True, **result}
+    return {"updated": True, "previous_science_source_disabled": previous_science_source_disabled, "science_queue_reset":science_queue_reset, **result}
+
+
+def _science_path():
+    return CORRECTION_STATE_PATH.parent / 'science.json'
+
+
+def _science_operation(request, action):
+    from python import t510_science_control as science
+    controller = _controller(request)
+    core = controller.require_core()
+    if action == 'tracking-status': return science.tracking_status(core, _science_path())
+    if action == 'source-status': return science.source_status(core)
+    if action == 'timing-status': return science.timing_status(core, _science_path())
+    return science.execute(core, _science_path(), action, _body(request))
+
+
+_SCIENCE_READS = {'status', 'correction-status', 'gain-status', 'calibration-status',
+    'ocb1-status', 'clock-diagnostic-status', 'output-load-status', 'rfdc-power-status',
+    'sync-status', 'tracking-status', 'source-status', 'timing-status'}
+_SCIENCE_WRITES = {'tracking-load', 'tracking-commit', 'tracking-cancel',
+    'source-configure', 'timing-capture', 'timing-qualify', 'timing-reuse'}
+
+
+def _science_dispatch(command, request):
+    """Apply owner fencing inside the same exclusive lock as every hardware write.
+
+    Legacy JSON bodies remain unchanged; the HTTP bridge carries owner context
+    separately. Unknown outcomes stay in the journal and are never replayed.
+    """
+    if command in _SCIENCE_READS:
+        return COMMANDS[command](request)
+    from python import t510_science_control as science
+    context = request.get('science_context')
+    body = _body(request)
+    keys = ('owner_id', 'owner_generation', 'observation_id')
+    if command in _SCIENCE_WRITES:
+        claimed = {k: body.get(k) for k in (*keys, 'operation_id')}
+        if context is not None and claimed != context:
+            raise HelperError('SCIENCE_OWNER_MISMATCH', 'HTTP owner context differs from body', exit_code=EXIT_STATE_CONFLICT)
+        return COMMANDS[command](request)
+    journal = science.load(_science_path())
+    owner = {k: context.get(k) for k in keys} if context else None
+    if journal.get('owner') is not None and owner != journal['owner']:
+        raise HelperError('SCIENCE_OWNED', 'hardware belongs to another science observation', exit_code=EXIT_STATE_CONFLICT)
+    if context is None:
+        return COMMANDS[command](request)
+    for k in (*keys, 'operation_id'):
+        if not isinstance(context.get(k), str) or not 1 <= len(context[k]) <= 160:
+            raise ValueError('invalid science context ' + k)
+    generation=context['owner_generation']
+    if not generation.isdigit() or str(int(generation))!=generation or not 0<int(generation)<1<<64:
+        raise ValueError('invalid owner generation')
+    digest=hashlib.sha256(science.canonical({'command':command,'body':body,'owner':owner}).encode()).hexdigest()
+    records=journal.setdefault('legacy_operations', {})
+    previous=records.get(context['operation_id'])
+    if previous:
+        if previous['sha256']!=digest: raise HelperError('OPERATION_CONFLICT','operation ID reused with different request',exit_code=EXIT_STATE_CONFLICT)
+        if previous['state']=='DONE': return previous['result']
+        raise HelperError('OUTCOME_UNKNOWN','interrupted operation requires readback and controlled stop',exit_code=EXIT_STATE_CONFLICT)
+    if journal.get('state') in ('MUTATING','UNKNOWN','FAULT') and command!='stop':
+        raise HelperError('SCIENCE_RECONCILIATION_REQUIRED','read back and stop before another mutation',exit_code=EXIT_STATE_CONFLICT)
+    record={'sha256':digest,'command':command,'request':body,'state':'MUTATING'}
+    records[context['operation_id']]=record
+    journal.update(owner=owner,state='MUTATING',last_operation=context['operation_id'])
+    science.save(_science_path(),journal)
+    try:
+        if command=='stop':
+            core=_controller(request).require_core()
+            if int(core.ctrl.read(0))==0x00010039 and _science_stop_cancel_required(core):
+                cancel={**context,'operation_id':context['operation_id']+':cancel','expected_board_id':int(core.ctrl.read(core.regs.BOARD_ID)),'plan_tag':str(journal.get('plan_tag','0'))}
+                science.execute(core,_science_path(),'tracking-cancel',cancel)
+        result=COMMANDS[command](request)
+        journal=science.load(_science_path())
+        record=journal['legacy_operations'][context['operation_id']]
+        record.update(state='DONE',result=result)
+        journal.update(state='VERIFIED')
+        if command in ('configure','set-dac'):
+            journal['state']='EMPTY';journal.pop('plan_tag',None)
+        if command=='stop':
+            journal.update(owner=None,state='CANCELLED')
+        science.save(_science_path(),journal)
+        return result
+    except Exception as exc:
+        record.update(state='UNKNOWN',error=str(exc));journal['state']='UNKNOWN'
+        science.save(_science_path(),journal)
+        raise
 
 
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    **{name:(lambda request,action=name:_science_operation(request,action)) for name in
+       ('tracking-status','tracking-load','tracking-commit','tracking-cancel',
+        'source-status','source-configure','timing-status','timing-capture','timing-qualify','timing-reuse')},
     "status": _status,
     "correction-status": _correction_status,
     "correction-apply": _correction_apply,
@@ -3950,7 +4072,7 @@ def main(argv: list[str] | None = None) -> int:
                 with _configure_hardware_guard(args[0] in (
                     "configure", "clock-diagnostic-prepare", "clock-diagnostic-restore",
                     "rfdc-power-dac-shutdown", "rfdc-power-restore")):
-                    result = COMMANDS[args[0]](request)
+                    result = _science_dispatch(args[0], request)
     except HelperError as exc:
         payload: dict[str, Any] = {
             "ok": False,

@@ -1,0 +1,53 @@
+{
+  "failed_queue": "build/science-verified-20261107T070346Z",
+  "failed_phase": "place_design",
+  "errors": [
+    "DRC UTLZ-1",
+    "Synth 8-7186"
+  ],
+  "synth_resources": {
+    "CLB_LUTs": {
+      "used": 1969837,
+      "available": 425280
+    },
+    "CLB_Registers": {
+      "used": 4478361,
+      "available": 850560
+    },
+    "URAM": {
+      "used": 32,
+      "available": 80
+    }
+  },
+  "cause": "The 8 x 4 x 4096 x 32-bit two-dimensional source ring was not inferred as UltraRAM and became 4194304 storage flip-flops plus selection logic.",
+  "repair": "Actual datapath now instantiates 32 single-dimensional science_source_ring_bank memories with unchanged read latency and history masking.",
+  "guards": [
+    "Production bank UltraRAM inference before complete numerical gates",
+    "Synth 8-7186 is now ERROR",
+    "Full synthesis resource table checked before implementation"
+  ],
+  "preserved_failure": "build/science-verified-20261107T070346Z/failure-artifacts/manifest.json",
+  "short_checks": "build/science-memory-preflight-20261108T055057Z/results.json",
+  "next_queue": "build/science-verified-20261108T055701Z",
+  "hardware_mapping": {
+    "status": "PASS",
+    "production_bank": {
+      "URAM288": 1,
+      "FF": 0,
+      "LUT": 0
+    },
+    "proof": "build/science-verified-20261108T055701Z/memory-synth/science_ring_science-verified-20261108T055701Z_synth_1/science_source_ring.pass"
+  },
+  "hardware_qualification": "PENDING",
+  "queue_state": "RUNNING_FULL_SYNTHESIS",
+  "launch_api_validation": "Vivado GUI generated the production bank synthesis script successfully with SRCSET and -mode out_of_context; launch directory uses launch_runs -dir.",
+  "memory_run_log": "build/science-verified-20261108T055701Z/memory-synth/science_ring_science-verified-20261108T055701Z_synth_1/runme.log",
+  "handoff": "Complete failure-stop queue armed and production-bank synthesis confirmed healthy; stop polling and return control.",
+  "digital_gate": {
+    "status": "PASS",
+    "proof": "build/science-verified-20261108T055701Z/real-ip/queue-state.json"
+  },
+  "checked_cst": "2026-11-08 16:32",
+  "full_device_resources": "PENDING",
+  "routed_timing": "PENDING"
+}

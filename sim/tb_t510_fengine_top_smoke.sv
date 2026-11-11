@@ -178,6 +178,11 @@ module tb_t510_fengine_top_smoke;
         .dac_tone_phase_inject_vec(),
         .dac_tone_mode_vec(),
         .dac_phase_epoch(),
+        .source_model_clk(clk), .source_model_rd_addr(13'd0),
+        .source_consumed_gray(6'd0), .source_active(1'b0),
+        .source_expired(1'b0), .source_time_invalid(1'b0), .source_saturated(1'b0),
+        .source_invalid_start_adc(64'd0), .source_invalid_until_adc(64'd0), .source_current_epoch(64'd0),
+        .source_rd_data(32'd0), .capture_rd_data(32'd0),
         .irq(irq)
     );
 
@@ -605,8 +610,8 @@ module tb_t510_fengine_top_smoke;
             `TB_CHECK_EQ(beat0[35*8 +: 8], 8'ha8, "top production SPEC udp src port low")
             `TB_CHECK_EQ(beat0[36*8 +: 8], 8'h10, "top production SPEC udp dst port high")
             `TB_CHECK_EQ(beat0[37*8 +: 8], 8'hd4, "top production SPEC udp dst port low")
-            `TB_CHECK_EQ(beat0[42*8 +: 8], 8'ha0, "top production SPEC T510 header bytes low")
-            `TB_CHECK_EQ(beat0[44*8 +: 8], 8'h04, "top production SPEC T510 version low")
+            `TB_CHECK_EQ(beat0[42*8 +: 8], 8'hc0, "top production SPEC T510 header bytes low")
+            `TB_CHECK_EQ(beat0[44*8 +: 8], 8'h05, "top production SPEC T510 version low")
             `TB_CHECK_EQ(beat0[46*8 +: 8], 8'h30, "top production SPEC T510 magic byte0")
             `TB_CHECK_EQ(beat0[49*8 +: 8], 8'h54, "top production SPEC T510 magic byte3")
             `TB_CHECK_EQ(beat1[(98-64)*8 +: 8], 8'h00, "top production SPEC quant low")
@@ -632,6 +637,10 @@ module tb_t510_fengine_top_smoke;
             `TB_CHECK_EQ(beat2[(178-128)*8+:64],64'd0,"top reset correction model tag")
             `TB_CHECK_EQ(beat3[(194-192)*8+:32],32'd1,"top reset correction spectrum valid")
             `TB_CHECK_EQ(beat3[(198-192)*8+:32],32'd0,"top reset correction config CRC")
+            `TB_CHECK_EQ(beat3[(202-192)*8+:64],64'd0,"top fixed model reference")
+            `TB_CHECK_EQ(beat3[(210-192)*8+:64],64'hffffffffffffffff,"top fixed model has no dynamic expiry")
+            `TB_CHECK_EQ(beat3[(218-192)*8+:64],64'd0,"top source epoch")
+            `TB_CHECK_EQ(beat3[(226-192)*8+:64],64'd0,"top fixed source segment")
         end
     endtask
 

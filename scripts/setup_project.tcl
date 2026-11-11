@@ -21,6 +21,13 @@ set rtl_files [list \
     [file join $repo_root rtl science_rate_selector.sv] \
     [file join $repo_root rtl adc_gain.sv] \
     [file join $repo_root rtl fengine_correction.sv] \
+    [file join $repo_root rtl science_model_queue.sv] \
+    [file join $repo_root rtl science_model_reader.sv] \
+    [file join $repo_root rtl science_cordic.sv] \
+    [file join $repo_root rtl science_spectral_coefficients.sv] \
+    [file join $repo_root rtl science_dac_source.sv] \
+    [file join $repo_root rtl science_source_controller.sv] \
+    [file join $repo_root rtl science_timing_capture.sv] \
     [file join $repo_root rtl requantizer.sv] \
     [file join $repo_root rtl monitor_counters.sv] \
     [file join $repo_root rtl pfb_channelizer.sv] \
@@ -57,6 +64,8 @@ set sim_files [list \
     [file join $repo_root sim tb_t510_dac_loopback_source.sv] \
     [file join $repo_root sim tb_rfdc_adc_axis_adapter.sv] \
     [file join $repo_root sim tb_science_rate_selector.sv] \
+    [file join $repo_root sim tb_science_aa_dsp.sv] \
+    [file join $repo_root sim tb_science_aa_exact.sv] \
     [file join $repo_root sim tb_rfdc_fullrate_preview.sv] \
     [file join $repo_root sim tb_axis_stream_duplicator.sv] \
     [file join $repo_root sim tb_pfb_channelizer.sv] \

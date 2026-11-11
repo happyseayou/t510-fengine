@@ -614,6 +614,9 @@ impl AutocorrelationController {
                     correction_model_tag: header.correction_model_tag,
                     correction_crc32: header.correction_crc32,
                     correction_effective_sample0: header.correction_effective_sample0,
+                    model_reference_sample0:header.model_reference_sample0,
+                    model_valid_until_sample0:header.model_valid_until_sample0,
+                    source_epoch:header.source_epoch,source_model_id:header.source_model_id,
                     product_id: header.product_id,
                     pfb_taps: header.pfb_taps,
                     fft_shift: header.fft_shift,
@@ -806,7 +809,7 @@ fn validate_live_header(header: &T510Header, config: &HotConfig) -> Result<(), S
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CaptureIdentity {
-    correction: (u64,u64,u32),
+    correction: crate::CorrectionIdentity,
     board_id: u16,
     product_id: u16,
     pfb_taps: u16,
@@ -1511,6 +1514,8 @@ struct CaptureStart {
     correction_model_tag: u64,
     correction_crc32: u32,
     correction_effective_sample0: u64,
+    model_reference_sample0:u64, model_valid_until_sample0:u64,
+    source_epoch:u64,source_model_id:u64,
 }
 
 #[derive(Debug)]
@@ -2679,6 +2684,7 @@ mod tests {
             sync_metadata: 0,
             sync_status: 0,
             correction_id: 0, correction_model_tag: 0, correction_effective_sample0: 0, correction_crc32: 0, correction_flags: 1,
+            model_reference_sample0:0,model_valid_until_sample0:u64::MAX,source_epoch:0,source_model_id:0,
         }
     }
 

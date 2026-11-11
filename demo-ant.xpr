@@ -221,6 +221,20 @@
           <Attr Name="UsedIn" Val="simulation"/>
         </FileInfo>
       </File>
+      <File Path="$PPRDIR/rtl/science_cordic.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -228,7 +242,42 @@
           <Attr Name="UsedIn" Val="simulation"/>
         </FileInfo>
       </File>
+      <File Path="$PPRDIR/rtl/science_model_queue.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_model_reader.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
       <File Path="$PPRDIR/rtl/science_rate_selector.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_source_controller.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_spectral_coefficients.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_timing_capture.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
           <Attr Name="UsedIn" Val="implementation"/>
@@ -484,6 +533,22 @@
           <Attr Name="UsedIn" Val="simulation"/>
         </FileInfo>
       </File>
+      <File Path="$PPRDIR/sim/tb_science_aa_dsp.sv">
+        <FileInfo>
+          <Attr Name="AutoDisabled" Val="1"/>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/sim/tb_science_aa_exact.sv">
+        <FileInfo>
+          <Attr Name="AutoDisabled" Val="1"/>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
       <Config>
         <Option Name="DesignMode" Val="RTL"/>
         <Option Name="TopModule" Val="tb_t510_cmac_pause"/>
@@ -514,6 +579,13 @@
           <Attr Name="UsedIn" Val="synthesis"/>
           <Attr Name="UsedIn" Val="implementation"/>
           <Attr Name="UsedIn" Val="simulation"/>
+          <Attr Name="UsedInSteps" Val="science_ring_science-verified-20261108T055158Z_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_science-verified-20261108T055701Z_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_science-verified-20261108T102914Z_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_science-verified-20261109T035444Z_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_science-verified-20261109T135849Z_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_science-verified-20261110T025640Z_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_science-verified-20261110T102145Z_synth_1;SYNTH_DESIGN;TCL.PRE"/>
           <Attr Name="UsedInSteps" Val="synth_1;SYNTH_DESIGN;TCL.PRE"/>
         </FileInfo>
       </File>
@@ -707,6 +779,139 @@
         <Option Name="xsim.simulate.xsim.more_options" Val="-testplusarg GAIN_CASE=2 -testplusarg DUMP=/home/astrolab/demo-ant/build/gain-build-20260922-04/case2"/>
       </Config>
     </FileSet>
+    <FileSet Name="science_ring_science-verified-20261108T055158Z" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261108T055158Z" RelGenDir="$PGENDIR/science_ring_science-verified-20261108T055158Z">
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_ring_bank"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261108T055158Z_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261108T055158Z_constraints" RelGenDir="$PGENDIR/science_ring_science-verified-20261108T055158Z_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261108T055701Z" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261108T055701Z" RelGenDir="$PGENDIR/science_ring_science-verified-20261108T055701Z">
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_ring_bank"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261108T055701Z_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261108T055701Z_constraints" RelGenDir="$PGENDIR/science_ring_science-verified-20261108T055701Z_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261108T102914Z" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261108T102914Z" RelGenDir="$PGENDIR/science_ring_science-verified-20261108T102914Z">
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261108T102914Z_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261108T102914Z_constraints" RelGenDir="$PGENDIR/science_ring_science-verified-20261108T102914Z_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261109T035444Z" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261109T035444Z" RelGenDir="$PGENDIR/science_ring_science-verified-20261109T035444Z">
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261109T035444Z_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261109T035444Z_constraints" RelGenDir="$PGENDIR/science_ring_science-verified-20261109T035444Z_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261109T135849Z" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261109T135849Z" RelGenDir="$PGENDIR/science_ring_science-verified-20261109T135849Z">
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261109T135849Z_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261109T135849Z_constraints" RelGenDir="$PGENDIR/science_ring_science-verified-20261109T135849Z_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261110T025640Z" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261110T025640Z" RelGenDir="$PGENDIR/science_ring_science-verified-20261110T025640Z">
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261110T025640Z_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261110T025640Z_constraints" RelGenDir="$PGENDIR/science_ring_science-verified-20261110T025640Z_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261110T102145Z" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261110T102145Z" RelGenDir="$PGENDIR/science_ring_science-verified-20261110T102145Z">
+      <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_science-verified-20261110T102145Z_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_science-verified-20261110T102145Z_constraints" RelGenDir="$PGENDIR/science_ring_science-verified-20261110T102145Z_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
   </FileSets>
   <Simulators>
     <Simulator Name="XSim">
@@ -736,7 +941,7 @@
         <Step Id="synth_design" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="NoCombineLuts">1</Option>
           <Option Id="FsmExtraction">1</Option>
-          <Option Id="Directive">3</Option>
+          <Option Id="Directive">8</Option>
           <Option Id="ResourceSharing">2</Option>
           <Option Id="ShregMinSize">5</Option>
           <Option Id="KeepEquivalentRegisters">1</Option>
@@ -851,6 +1056,104 @@
       <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
       <RQSFiles/>
     </Run>
+    <Run Id="science_ring_science-verified-20261108T055158Z_synth_1" Type="Ft3:Synth" SrcSet="science_ring_science-verified-20261108T055158Z" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_science-verified-20261108T055158Z_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/science-verified-20261108T055158Z/memory-script-check/science_ring_science-verified-20261108T055158Z_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261108T055158Z_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261108T055158Z_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_science-verified-20261108T055701Z_synth_1" Type="Ft3:Synth" SrcSet="science_ring_science-verified-20261108T055701Z" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_science-verified-20261108T055701Z_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/science-verified-20261108T055701Z/memory-synth/science_ring_science-verified-20261108T055701Z_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261108T055701Z_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261108T055701Z_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_science-verified-20261108T102914Z_synth_1" Type="Ft3:Synth" SrcSet="science_ring_science-verified-20261108T102914Z" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_science-verified-20261108T102914Z_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/science-verified-20261108T102914Z/memory-synth/science_ring_science-verified-20261108T102914Z_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261108T102914Z_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261108T102914Z_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_science-verified-20261109T035444Z_synth_1" Type="Ft3:Synth" SrcSet="science_ring_science-verified-20261109T035444Z" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_science-verified-20261109T035444Z_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/science-verified-20261109T035444Z/memory-synth/science_ring_science-verified-20261109T035444Z_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261109T035444Z_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261109T035444Z_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_science-verified-20261109T135849Z_synth_1" Type="Ft3:Synth" SrcSet="science_ring_science-verified-20261109T135849Z" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_science-verified-20261109T135849Z_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/science-verified-20261109T135849Z/memory-synth/science_ring_science-verified-20261109T135849Z_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261109T135849Z_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261109T135849Z_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_science-verified-20261110T025640Z_synth_1" Type="Ft3:Synth" SrcSet="science_ring_science-verified-20261110T025640Z" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_science-verified-20261110T025640Z_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/science-verified-20261110T025640Z/memory-synth/science_ring_science-verified-20261110T025640Z_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261110T025640Z_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261110T025640Z_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_science-verified-20261110T102145Z_synth_1" Type="Ft3:Synth" SrcSet="science_ring_science-verified-20261110T102145Z" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_science-verified-20261110T102145Z_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/science-verified-20261110T102145Z/memory-synth/science_ring_science-verified-20261110T102145Z_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261110T102145Z_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_science-verified-20261110T102145Z_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
     <Run Id="impl_1" Type="Ft2:EntireDesign" Part="xczu47dr-ffve1156-2-i" ConstrsSet="constrs_1" Description="Ignore timing constraints for placing Block RAM and DSPs, use wirelength instead, and perform aggressive replication of high fanout drivers." AutoIncrementalCheckpoint="false" WriteIncrSynthDcp="false" State="current" Dir="$PRUNDIR/impl_1" SynthRun="synth_1" IncludeInArchive="true" IsChild="false" GenFullBitstream="true" AutoIncrementalDir="$PSRCDIR/utils_1/imports/impl_1" AutoRQSDir="$PSRCDIR/utils_1/imports/impl_1">
       <Strategy Version="1" Minor="2">
         <StratHandle Name="Performance_WLBlockPlacementFanoutOpt" Flow="Vivado Implementation 2022">
@@ -866,7 +1169,7 @@
         <Step Id="phys_opt_design">
           <Option Id="Directive">4</Option>
         </Step>
-        <Step Id="route_design">
+        <Step Id="route_design" PostStepTclHook="$PPRDIR/scripts/t510_post_route_gate.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-tns_cleanup]]></Option>
           <Option Id="Directive">8</Option>
         </Step>

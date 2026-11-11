@@ -9,7 +9,7 @@ module spec_udp_cmac512 #(
     parameter integer TOKEN_FIFO_DEPTH   = 16,
     parameter integer TOKEN_COUNT_W      = 5
 ) (
-    input wire [255:0] correction_extra,
+    input wire [511:0] correction_extra,
     input  wire                         s_clk,
     input  wire                         s_rst_n,
     input  wire                         s_clear,
@@ -86,7 +86,7 @@ module spec_udp_cmac512 #(
 
     localparam integer PAYLOAD_BEATS       = 64;
     localparam integer PAYLOAD_BYTES       = 8192;
-    localparam integer T510_HEADER_BYTES   = 160;
+    localparam integer T510_HEADER_BYTES   = 192;
     localparam integer UDP_PAYLOAD_BYTES   = T510_HEADER_BYTES + PAYLOAD_BYTES;
     localparam integer UDP_HEADER_BYTES    = 8;
     localparam integer IPV4_HEADER_BYTES   = 20;
@@ -98,6 +98,8 @@ module spec_udp_cmac512 #(
     localparam integer FRAME_BYTES         = ETH_HEADER_BYTES + IPV4_TOTAL_BYTES;
     localparam integer FRAME_BEATS         = (FRAME_BYTES + 63) / 64;
     localparam integer FRAME_TAIL_BYTES    = FRAME_BYTES - ((FRAME_BEATS - 1) * 64);
+    localparam integer PREFIX_BITS = (SAMPLE_PAYLOAD_OFF % 64) * 8;
+    localparam integer PAYLOAD_A_BITS = 512 - PREFIX_BITS;
     localparam [15:0] PAYLOAD_BEATS16      = PAYLOAD_BEATS;
     localparam [15:0] T510_HEADER_BYTES16  = T510_HEADER_BYTES;
     localparam [31:0] PAYLOAD_BYTES32      = PAYLOAD_BYTES;
@@ -111,7 +113,7 @@ module spec_udp_cmac512 #(
     localparam [15:0] STREAM_SPEC          = 16'd0;
     localparam [15:0] PRODUCT_FENGINE_IQ16 = 16'hf101;
     localparam [15:0] LOCAL_NINPUT         = 16'd8;
-    localparam integer TOKEN_W             = 1344;
+    localparam integer TOKEN_W             = 1600;
 
     localparam integer TOK_SAMPLE0_LSB     = 0;
     localparam integer TOK_UNIX_LSB        = 64;
@@ -173,7 +175,7 @@ module spec_udp_cmac512 #(
     logic        route_endpoint_enabled_comb;
     logic [31:0] packet_chan_end_comb;
     logic [31:0] route_chan_end_comb;
-    logic [255:0] packet_correction;
+    logic [511:0] packet_correction;
     logic [47:0] selected_dst_mac_comb;
     logic [31:0] selected_dst_ip_comb;
     logic [15:0] selected_src_port_comb;
@@ -205,7 +207,7 @@ module spec_udp_cmac512 #(
     wire [DATA_COUNT_W-1:0] data_rd_data_count;
     wire [DATA_W-1:0] data_fifo_dout;
     logic        data_wr_en;
-    (* keep = "true", DONT_TOUCH = "true" *) logic data_rd_en = 1'b0;
+    (* keep = "true", max_fanout = 64 *) logic data_rd_en = 1'b0;
     wire         data_fifo_full;
     wire         data_fifo_empty;
 
@@ -226,12 +228,12 @@ module spec_udp_cmac512 #(
     logic              data_prefetch_valid;
     logic              data_prefetch_pop;
     logic              payload_sel;
-    logic [431:0]      payload_a0;
-    logic [431:0]      payload_a1;
+    logic [PAYLOAD_A_BITS-1:0]      payload_a0;
+    logic [PAYLOAD_A_BITS-1:0]      payload_a1;
     logic [511:0]      payload_b0;
     logic [511:0]      payload_b1;
-    logic [79:0]      payload_c0;
-    logic [79:0]      payload_c1;
+    logic [PREFIX_BITS-1:0]      payload_c0;
+    logic [PREFIX_BITS-1:0]      payload_c1;
     logic [7:0]  payload_base_idx;
     logic [7:0]  m_out_beat;
     logic [511:0] out_tdata;
@@ -363,7 +365,7 @@ module spec_udp_cmac512 #(
 
     always_comb begin
         token_din = {TOKEN_W{1'b0}};
-        token_din[1088+:256] = packet_correction;
+        token_din[1088+:512] = packet_correction;
         token_din[1312+:32] = packet_correction[255:224] | correction_extra[255:224];
         token_din[TOK_SAMPLE0_LSB +: 64] = packet_sample0;
         token_din[TOK_UNIX_LSB +: 64] = unix_seconds;
@@ -775,7 +777,7 @@ module spec_udp_cmac512 #(
         begin
             case (idx)
                 0:  t510_word_from_token = {T510_MAGIC,
-                    16'd4,
+                    16'd5,
                     T510_HEADER_BYTES16};
                 1:  t510_word_from_token = {token_board(token), STREAM_SPEC, token_epoch(token), token_flags(token)};
                 2:  t510_word_from_token = token_unix(token);
@@ -796,6 +798,10 @@ module spec_udp_cmac512 #(
                 17: t510_word_from_token = token[1152+:64];
                 18: t510_word_from_token = token[1216+:64];
                 19: t510_word_from_token = {token[1280+:32],token[1312+:32]};
+                20: t510_word_from_token = token[1344+:64];
+                21: t510_word_from_token = token[1408+:64];
+                22: t510_word_from_token = token[1472+:64];
+                23: t510_word_from_token = token[1536+:64];
                 default: t510_word_from_token = 64'd0;
             endcase
         end
@@ -894,42 +900,42 @@ module spec_udp_cmac512 #(
         end
     endfunction
 
-    function automatic [431:0] payload_seg_a(input [1023:0] payload);
+    function automatic [PAYLOAD_A_BITS-1:0] payload_seg_a(input [1023:0] payload);
         begin
-            payload_seg_a = payload[0 +: 432];
+            payload_seg_a = payload[0 +: PAYLOAD_A_BITS];
         end
     endfunction
 
     function automatic [511:0] payload_seg_b(input [1023:0] payload);
         begin
-            payload_seg_b = payload[432 +: 512];
+            payload_seg_b = payload[PAYLOAD_A_BITS +: 512];
         end
     endfunction
 
-    function automatic [79:0] payload_seg_c(input [1023:0] payload);
+    function automatic [PREFIX_BITS-1:0] payload_seg_c(input [1023:0] payload);
         begin
-            payload_seg_c = payload[944 +: 80];
+            payload_seg_c = payload[PAYLOAD_A_BITS+512 +: PREFIX_BITS];
         end
     endfunction
 
-    function automatic [511:0] insert_payload_first54(
+    function automatic [511:0] insert_payload_first(
         input [511:0] prefix,
-        input [431:0] payload_a
+        input [PAYLOAD_A_BITS-1:0] payload_a
     );
         begin
-            insert_payload_first54 = prefix;
-            insert_payload_first54[10*8 +: 54*8] = payload_a;
+            insert_payload_first = prefix;
+            insert_payload_first[PREFIX_BITS +: PAYLOAD_A_BITS] = payload_a;
         end
     endfunction
 
     function automatic [511:0] payload_cross_window(
-        input [79:0] current_payload_c,
-        input [431:0] next_payload_a
+        input [PREFIX_BITS-1:0] current_payload_c,
+        input [PAYLOAD_A_BITS-1:0] next_payload_a
     );
         begin
             payload_cross_window = 512'd0;
-            payload_cross_window[0 +: 80] = current_payload_c;
-            payload_cross_window[80 +: 432] = next_payload_a;
+            payload_cross_window[0 +: PREFIX_BITS] = current_payload_c;
+            payload_cross_window[PREFIX_BITS +: PAYLOAD_A_BITS] = next_payload_a;
         end
     endfunction
 
@@ -946,8 +952,8 @@ module spec_udp_cmac512 #(
             8'd2: next_out_tdata = hdr_beat2_reg;
             8'd3: begin
                 next_out_tdata = payload_sel ?
-                    insert_payload_first54(hdr_beat3_prefix_reg, payload_a1) :
-                    insert_payload_first54(hdr_beat3_prefix_reg, payload_a0);
+                    insert_payload_first(hdr_beat3_prefix_reg, payload_a1) :
+                    insert_payload_first(hdr_beat3_prefix_reg, payload_a0);
             end
             default: begin
                 if (!m_out_beat[0]) begin
@@ -1015,8 +1021,8 @@ module spec_udp_cmac512 #(
                     if (m_load_beat && !m_send_last && should_shift_after(m_out_beat)) begin
                         payload_base_idx <= payload_base_idx + 8'd1;
                         if (payload_sel) begin
-                            // The final cross-window beat keeps only its ten
-                            // current C bytes. Unkept bytes need no data reset;
+                            // The final cross-window beat keeps only its current
+                            // C bytes. Unkept bytes need no data reset;
                             // FIFO consumption remains gated by prefetch need.
                             payload_a1 <= payload_seg_a(data_prefetch);
                             payload_b1 <= payload_seg_b(data_prefetch);

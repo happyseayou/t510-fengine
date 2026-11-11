@@ -85,6 +85,10 @@ constexpr std::size_t H_CORRECTION_ID = 3072;
 constexpr std::size_t H_CORRECTION_TAG = 3080;
 constexpr std::size_t H_CORRECTION_CRC = 3088;
 constexpr std::size_t H_CORRECTION_EFFECTIVE = 3096;
+constexpr std::size_t H_MODEL_REFERENCE = 3104;
+constexpr std::size_t H_MODEL_UNTIL = 3112;
+constexpr std::size_t H_SOURCE_EPOCH = 3120;
+constexpr std::size_t H_SOURCE_MODEL = 3128;
 
 constexpr std::uint64_t S_READY = 1;
 constexpr std::uint64_t S_RUNNING = 2;
@@ -1417,6 +1421,10 @@ int run(const Args& args) {
              << "\",\"model_tag\":\"" << load_u64(ring.host, H_CORRECTION_TAG)
              << "\",\"configuration_crc32\":" << load_u64(ring.host, H_CORRECTION_CRC)
              << ",\"effective_sample0\":\"" << load_u64(ring.host, H_CORRECTION_EFFECTIVE)
+             << "\",\"model_reference_sample0\":\"" << load_u64(ring.host, H_MODEL_REFERENCE)
+             << "\",\"model_valid_until_sample0\":\"" << load_u64(ring.host, H_MODEL_UNTIL)
+             << "\",\"source_epoch\":\"" << load_u64(ring.host, H_SOURCE_EPOCH)
+             << "\",\"source_model_id\":\"" << load_u64(ring.host, H_SOURCE_MODEL)
              << "\"}\n";
   atomic_write_text(args.output / "correction_identity.json", correction.str());
 

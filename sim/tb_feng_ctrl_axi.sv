@@ -177,6 +177,17 @@ module tb_feng_ctrl_axi;
         {{TB_SPEC_HIT_PAD{32'd0}}, 32'd22, 32'd11};
 
     wire gain_request, gain_snapshot_request;
+    wire tracking_wr_en, source_wr_en, capture_wr_en;
+    wire [7:0] tracking_wr_addr, tracking_rd_addr, source_wr_addr, source_rd_addr, capture_wr_addr, capture_rd_addr;
+    wire [31:0] tracking_wr_data, source_wr_data, capture_wr_data;
+    wire [3:0] tracking_wr_strb, source_wr_strb, capture_wr_strb;
+    integer tracking_writes=0, source_writes=0, capture_writes=0;
+    logic [43:0] tracking_last_write=0, source_last_write=0, capture_last_write=0;
+    always @(posedge clk) if(rst_n) begin
+        if(tracking_wr_en) begin tracking_writes<=tracking_writes+1;tracking_last_write<={tracking_wr_addr,tracking_wr_strb,tracking_wr_data};end
+        if(source_wr_en) begin source_writes<=source_writes+1;source_last_write<={source_wr_addr,source_wr_strb,source_wr_data};end
+        if(capture_wr_en) begin capture_writes<=capture_writes+1;capture_last_write<={capture_wr_addr,capture_wr_strb,capture_wr_data};end
+    end
     feng_ctrl_axi #(
         .N_TX_ENDPOINTS(TB_TX_ENDPOINTS),
         .N_SPEC_ROUTES(TB_SPEC_ROUTES)
@@ -184,6 +195,15 @@ module tb_feng_ctrl_axi;
         .gain_request(gain_request), .gain_snapshot_request(gain_snapshot_request),
         .gain_ack({2{gain_request}}), .gain_snapshot_ack({2{gain_snapshot_request}}),
         .gain_time_counts(256'd0), .gain_spec_counts(256'd0),
+        .tracking_wr_en(tracking_wr_en), .tracking_wr_addr(tracking_wr_addr), .tracking_rd_addr(tracking_rd_addr),
+        .tracking_wr_data(tracking_wr_data), .tracking_wr_strb(tracking_wr_strb),
+        .tracking_rd_data(32'h6600_0000 | {24'd0,tracking_rd_addr}),
+        .source_wr_en(source_wr_en), .source_wr_addr(source_wr_addr), .source_rd_addr(source_rd_addr),
+        .source_wr_data(source_wr_data), .source_wr_strb(source_wr_strb),
+        .source_rd_data(32'h7700_0000 | {24'd0,source_rd_addr}),
+        .capture_wr_en(capture_wr_en), .capture_wr_addr(capture_wr_addr), .capture_rd_addr(capture_rd_addr),
+        .capture_wr_data(capture_wr_data), .capture_wr_strb(capture_wr_strb),
+        .capture_rd_data(32'h8800_0000 | {24'd0,capture_rd_addr}),
         .s_axi_aclk(clk),
         .s_axi_aresetn(rst_n),
         .s_axi_awaddr(s_axi_awaddr),
@@ -387,13 +407,13 @@ module tb_feng_ctrl_axi;
         end
     endtask
 
-    task automatic axi_write(input [31:0] addr, input [31:0] data);
+    task automatic axi_write(input [31:0] addr, input [31:0] data, input [3:0] strb=4'hf);
         begin
             @(posedge clk);
             s_axi_awaddr <= addr;
             s_axi_awvalid <= 1'b1;
             s_axi_wdata <= data;
-            s_axi_wstrb <= 4'hf;
+            s_axi_wstrb <= strb;
             s_axi_wvalid <= 1'b1;
             s_axi_bready <= 1'b1;
             @(posedge clk);
@@ -530,7 +550,7 @@ module tb_feng_ctrl_axi;
         reset_dut();
 
         axi_read(16'h0000, rd);
-        `TB_CHECK_EQ(rd, 32'h0001_0038, "CORE_VERSION current")
+        `TB_CHECK_EQ(rd, 32'h0001_0039, "CORE_VERSION current")
         axi_read(16'he460, rd);
         `TB_CHECK_EQ(rd, 32'd4096, "default TIME gain")
         axi_write(16'he420, 32'd4915);
@@ -759,8 +779,27 @@ module tb_feng_ctrl_axi;
         `TB_CHECK_EQ(rd, 32'd0, "retired payload buffer is reserved")
         axi_read(16'hc000, rd);
         `TB_CHECK_EQ(rd, 32'd0, "retired DAC witness buffer is reserved")
+        // core39 repurposes E800..E8FF for independent DAC/ADC captures.
+        // Verify every external bank and its local address, including absolute PS addressing.
+        axi_read(16'he650, rd);
+        `TB_CHECK_EQ(rd, 32'h6600_0050, "tracking read aperture")
+        axi_read(16'he7fc, rd);
+        `TB_CHECK_EQ(rd, 32'h7700_00fc, "source read aperture end")
         axi_read(16'he800, rd);
-        `TB_CHECK_EQ(rd, 32'd0, "retired RFDC witness buffer is reserved")
+        `TB_CHECK_EQ(rd, 32'h8800_0000, "core39 capture aperture replaces retired witness buffer")
+        axi_read(32'h8004_e8fc, rd);
+        `TB_CHECK_EQ(rd, 32'h8800_00fc, "absolute capture aperture end")
+        axi_read(16'he900, rd);
+        `TB_CHECK_EQ(rd, 32'd0, "remaining retired witness buffer stays reserved")
+        axi_write(16'he608,32'h1122_3344);
+        axi_write_split(16'he714,32'h5566_7788);
+        axi_write(32'h8004_e81c,32'h99aa_bbcc,4'h5);
+        `TB_CHECK_EQ(tracking_writes,1,"tracking write routed once")
+        `TB_CHECK_EQ(source_writes,1,"source write routed once")
+        `TB_CHECK_EQ(capture_writes,1,"capture write routed once")
+        `TB_CHECK_EQ(tracking_last_write,{8'h08,4'hf,32'h1122_3344},"tracking address/strobes/data")
+        `TB_CHECK_EQ(source_last_write,{8'h14,4'hf,32'h5566_7788},"split source address/strobes/data")
+        `TB_CHECK_EQ(capture_last_write,{8'h1c,4'h5,32'h99aa_bbcc},"capture address/strobes/data")
 
         axi_write(16'hd008, 32'd0);
         axi_write(16'hd00c, 32'd3);

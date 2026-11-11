@@ -644,7 +644,7 @@ def main() -> int:
                 "START_WARMUP_BOUNDARY_EVENTS_EXCLUDED="
                 + ", ".join(startup_boundary["receiver_boundary_events"])
             )
-        if expected_core == '0x00010038':
+        if expected_core in ('0x00010038', '0x00010039'):
             for snapshot in (board_before, board_after):
                 gain = snapshot.get('gain') or {}
                 if gain.get('valid') is not True:

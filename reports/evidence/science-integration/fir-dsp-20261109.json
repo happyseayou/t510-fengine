@@ -1,0 +1,52 @@
+{
+  "failed_queue": "build/science-verified-20261109T035444Z",
+  "failure": "Route 35-3: global congestion level 6",
+  "preserved_failure": "build/science-verified-20261109T035444Z/failure-artifacts/manifest.json",
+  "placed_resources": {
+    "CLB_used": 52267,
+    "CLB_available": 53160,
+    "CLB_percent": 98.32,
+    "LUT_used": 323919,
+    "LUT_percent": 76.17,
+    "BRAM_tiles": 977,
+    "DSP_used": 2816,
+    "DSP_available": 4272
+  },
+  "changes": [
+    "1016 one-cycle signed 40-bit FIR tree adders explicitly mapped to DSP ALUs",
+    "LogicCompaction synthesis directive; retain existing no_lc and clock/exception settings",
+    "Production resource witness now requires one actual DSP48E2 for the FIR adder"
+  ],
+  "expected_DSP_adders": 1016,
+  "estimated_total_DSP": 3832,
+  "estimates_are_not_acceptance": true,
+  "short_checks": "build/science-fir-dsp-preflight-20261109T135009Z/results.json",
+  "python_tests_passed": 51,
+  "waveform_values_unchanged": true,
+  "pipeline_latency_ticks": 40,
+  "clock_periods_changed": false,
+  "timing_constraints_changed": false,
+  "next_queue": "build/science-verified-20261109T135849Z",
+  "actual_DSP_mapping": "PASS: production FIR adder witness mapped to one DSP48E2; full-design count pending",
+  "resource_witness": {
+    "status": "PASS",
+    "URAM288": 1,
+    "BRAM_tiles": 21.5,
+    "DSP48E2": 1,
+    "FF": 0,
+    "LUT": 0,
+    "evidence": "build/science-verified-20261109T135849Z/memory-synth/science_ring_science-verified-20261109T135849Z_synth_1/science_source_ring.pass"
+  },
+  "startup_confirmed": {
+    "phase": "real_ip / science-offline / x-rust",
+    "worker_pid": 3371516,
+    "complete_chain_armed": true,
+    "state": "build/science-verified-20261109T135849Z/state.txt"
+  },
+  "full_CLB_occupancy": "PENDING",
+  "routing_and_timing": "PENDING",
+  "references": [
+    "https://docs.amd.com/r/2022.2-English/ug901-vivado-synthesis/USE_DSP",
+    "https://docs.amd.com/r/2022.2-English/ug901-vivado-synthesis/Using-Synthesis-Settings"
+  ]
+}

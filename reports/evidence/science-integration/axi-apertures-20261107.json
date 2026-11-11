@@ -1,0 +1,20 @@
+{
+  "date": "2026-11-07",
+  "previous_queue": "build/science-verified-20261107T061445Z",
+  "previous_science_gate": "PASS",
+  "previous_complete_source_gate": "PASS",
+  "previous_failure": "Legacy AXI regression expected E800 to be reserved; core39 maps E800..E8FF to timing capture",
+  "changes": [
+    "Limit remaining reserved witness buffer to E900..F7FF",
+    "Exercise tracking/source/capture slave read/write routing, absolute addresses, split AW/W and byte strobes",
+    "Update AXI4 single/burst version expectations to core39",
+    "Include both receiver library and main tests in standard gate"
+  ],
+  "checks": {
+    "axi": "build/science-axi-preflight-20261107T070044Z/results.json",
+    "bridge": "build/science-bridge-preflight-20261107T070306Z/results.json",
+    "receiver_tests": 82,
+    "status": "PASS"
+  },
+  "next_queue": "build/science-verified-20261107T070346Z"
+}

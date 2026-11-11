@@ -30,6 +30,8 @@ pub struct Row {
     pub sequence:u64, pub generation:u64, pub board_id:u16,
     pub correction_id:String, pub model_tag:String, pub configuration_crc32:u32,
     pub effective_sample0:String, pub sample0_start:String, pub sample0_end:String,
+    pub model_reference_sample0:String, pub model_valid_until_sample0:String,
+    pub source_epoch:String, pub source_model_id:String,
     pub data_time_s:f64, pub sample_rate_hz:u32, pub bin:u16,
     pub baseband_hz:f64, pub reference:usize, pub target:usize,
     pub n_valid:u64, pub n_invalid:u64, pub gaps:u64,
@@ -39,7 +41,7 @@ pub struct Row {
 }
 #[derive(Debug, Default)]
 struct Bucket {
-    key:Option<(u64,u64,u64,u32,u16,u64,u64,u32)>, first:Option<T510Header>, last:Option<T510Header>,
+    key:Option<(u64,crate::CorrectionIdentity,u16,u64,u64,u32)>, first:Option<T510Header>, last:Option<T510Header>,
     n:u64, invalid:u64, gaps:u64, re:f64, im:f64, pa:f64, pb:f64, noise:f64,
     previous_phase:Option<f64>, unwrapped:f64,
 }
@@ -175,6 +177,8 @@ impl Monitor {
         let row=Row { sequence:self.sequence.fetch_add(1,Ordering::Relaxed)+1,generation,board_id:first.board_id,
             correction_id:first.correction_id.to_string(),model_tag:first.correction_model_tag.to_string(),configuration_crc32:first.correction_crc32,
             effective_sample0:first.correction_effective_sample0.to_string(),sample0_start:first.sample0.to_string(),sample0_end:last.sample0.to_string(),
+            model_reference_sample0:first.model_reference_sample0.to_string(),model_valid_until_sample0:first.model_valid_until_sample0.to_string(),
+            source_epoch:first.source_epoch.to_string(),source_model_id:first.source_model_id.to_string(),
             data_time_s:first.sample0 as f64/RAW_SAMPLE_RATE_HZ,sample_rate_hz:first.spec_sample_rate_hz,bin,
             baseband_hz:signed as f64*first.spec_sample_rate_hz as f64/4096.0,reference:config.config.reference,target:config.config.target,
             n_valid:bucket.n,n_invalid:bucket.invalid,gaps:bucket.gaps,
@@ -212,7 +216,7 @@ impl Monitor {
         for (index,&bin) in config.config.bins.iter().enumerate() {
             if (bin as u32)<header.chan0 || (bin as u32)>=header.chan0+header.chan_count as u32 { continue; }
             let bucket=&mut worker.buckets[index];
-            let key=(header.sample0/32_000_000,header.correction_id,header.correction_model_tag,header.correction_crc32,
+            let key=(header.sample0/32_000_000,header.correction_identity(),
                 header.board_id,header.sync_generation,header.sync_observation_tag,header.spec_sample_rate_hz);
             if bucket.key.is_some_and(|old| old!=key) { self.publish(generation,config,bin,bucket); }
             bucket.key=Some(key); bucket.first.get_or_insert(*header); bucket.last=Some(*header); bucket.gaps+=u64::from(gap);

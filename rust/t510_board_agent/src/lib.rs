@@ -4,7 +4,8 @@ pub mod system;
 
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State, Request};
+use axum::middleware::{self, Next};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -24,6 +25,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
+
+tokio::task_local! { static SCIENCE_CONTEXT: Option<Value>; }
 
 const HELP_HTML: &str = include_str!("../assets/help.html");
 const OPENAPI_JSON: &str = include_str!("../assets/openapi.json");
@@ -495,7 +498,8 @@ async fn run_hardware(
             None,
         )
     })?;
-    let envelope = json!({"bitstream": bitstream, "request": request});
+    let context=SCIENCE_CONTEXT.try_with(Clone::clone).ok().flatten();
+    let envelope = json!({"bitstream": bitstream, "request": request, "science_context":context});
     let input = serde_json::to_vec(&envelope).expect("serializable helper request");
     let mut child = Command::new(&state.runtime.config.python_executable)
         .arg(&state.runtime.config.helper_path)
@@ -765,6 +769,36 @@ async fn power_thermal_telemetry(
         }),
     ))
 }
+
+fn science_headers(headers:&axum::http::HeaderMap)->Result<Option<Value>,String>{
+    let fields=[("X-Science-Owner","owner_id"),("X-Science-Generation","owner_generation"),("X-Science-Observation","observation_id"),("X-Science-Operation","operation_id")];
+    if fields.iter().all(|(h,_)|headers.get(*h).is_none()){return Ok(None)}
+    let mut result=serde_json::Map::new();
+    for (header,key) in fields {let value=headers.get(header).and_then(|v|v.to_str().ok()).ok_or_else(||format!("missing/invalid {header}"))?;if value.is_empty()||value.len()>160{return Err(format!("invalid {header}"))}result.insert(key.into(),json!(value));}
+    let generation=result["owner_generation"].as_str().unwrap();let parsed=generation.parse::<u64>().map_err(|_|"invalid owner generation")?;if parsed==0||parsed.to_string()!=generation{return Err("owner generation must be a nonzero canonical uint64 string".into())}
+    Ok(Some(Value::Object(result)))
+}
+async fn science_context(request:Request,next:Next)->Response{
+    let context=match science_headers(request.headers()){Ok(v)=>v,Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"code":"SCIENCE_CONTEXT_INVALID","message":e}))).into_response()};
+    SCIENCE_CONTEXT.scope(context,next.run(request)).await
+}
+async fn science_read(state:AppState,command:&str)->Result<Json<Value>,ApiError>{
+    run_hardware(&state,command,&state.runtime.default_bitstream().helper,json!({}),state.runtime.config.operation_timeout_seconds).await
+}
+async fn science_write(state:AppState,command:&str,payload:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{
+    let Json(body)=payload.map_err(|e|ApiError::new(&state,StatusCode::BAD_REQUEST,"SCIENCE_BODY_INVALID",e.to_string(),None))?;
+    run_hardware(&state,command,&state.runtime.default_bitstream().helper,body,state.runtime.config.operation_timeout_seconds).await
+}
+async fn tracking_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"tracking-status").await}
+async fn tracking_load(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-load",p).await}
+async fn tracking_commit(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-commit",p).await}
+async fn tracking_cancel(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-cancel",p).await}
+async fn source_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"source-status").await}
+async fn source_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"source-configure",p).await}
+async fn timing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"timing-status").await}
+async fn timing_reuse(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-reuse",p).await}
+async fn timing_qualify(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-qualify",p).await}
+async fn timing_capture(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-capture",p).await}
 
 async fn correction_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     run_hardware(&state, "correction-status", &state.runtime.default_bitstream().helper,
@@ -1314,6 +1348,14 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/bitstreams", get(bitstreams))
         .route("/api/v2/status", get(status))
         .route("/api/v2/correction", get(correction_status).post(correction_apply))
+        .route("/api/v2/tracking/status",get(tracking_status))
+        .route("/api/v2/tracking/load",post(tracking_load))
+        .route("/api/v2/tracking/commit",post(tracking_commit))
+        .route("/api/v2/tracking/cancel",post(tracking_cancel))
+        .route("/api/v2/source",get(source_status).post(source_configure))
+        .route("/api/v2/diagnostics/timing",get(timing_status).post(timing_capture))
+        .route("/api/v2/diagnostics/timing/qualify",post(timing_qualify))
+        .route("/api/v2/diagnostics/timing/reuse",post(timing_reuse))
         .route("/api/v2/gain", get(gain_status).post(gain_apply))
         .route("/api/v2/rfdc/calibration", get(calibration_status))
         .route("/api/v2/rfdc/calibration/monitor", get(calibration_monitor))
@@ -1374,6 +1416,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/dac", put(dac))
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(middleware::from_fn(science_context))
         .with_state(state)
 }
 
@@ -1394,6 +1437,15 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
     use tower::ServiceExt;
+
+    #[test]
+    fn science_owner_headers_are_complete_and_exact() {
+        let mut h=axum::http::HeaderMap::new();assert!(science_headers(&h).unwrap().is_none());
+        h.insert("X-Science-Owner",HeaderValue::from_static("hub:a"));assert!(science_headers(&h).is_err());
+        for (k,v) in [("X-Science-Generation","1"),("X-Science-Observation","a"),("X-Science-Operation","op")] {h.insert(k,HeaderValue::from_static(v));}
+        assert_eq!(science_headers(&h).unwrap().unwrap()["owner_generation"],"1");
+        h.insert("X-Science-Generation",HeaderValue::from_static("01"));assert!(science_headers(&h).is_err());
+    }
 
     fn endpoints(mode: ProfileMode) -> Vec<Endpoint> {
         (0u8..24)

@@ -592,6 +592,12 @@ fn read_source_pcap(path: &Path) -> Result<ReplaySource, String> {
         if view.dst_port != SPEC_PORT_BASE + header.block_index {
             return Err("source port/block mapping mismatch".to_string());
         }
+        if !header.correction_valid() {
+            return Err("template replay requires valid fixed-model source data".into());
+        }
+        if header.version >= 5 && header.model_valid_until_sample0 != u64::MAX {
+            return Err("finite tracking intervals cannot be repeated/re-timed by template replay; use X-engine recorded-product review".into());
+        }
         let current_identity = (
             header.board_id,
             header.product_id,

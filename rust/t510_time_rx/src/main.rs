@@ -32,7 +32,7 @@ use t510_time_rx::{
     validate_spec_header_fast, validate_time_header_fast, ChannelWaveform, DisplayConfig,
     FastPacketError, SampleRateMode, SpectrumLane, T510Header, WaveformSnapshot,
     RAW_SAMPLE_RATE_HZ, SPEC_BLOCK_COUNT, SPEC_TIME_COUNT, STREAM_SPEC, STREAM_TIME, TIME_NINPUT,
-    TIME_SUBSAMPLES_PER_BEAT, TIME_UDP_PAYLOAD_BYTES, SPEC_UDP_PAYLOAD_BYTES_V4,
+    TIME_SUBSAMPLES_PER_BEAT, TIME_UDP_PAYLOAD_BYTES, SPEC_HEADER_BYTES_V5, SPEC_PAYLOAD_BYTES,
 };
 
 const ETH_P_ALL: u16 = 0x0003;
@@ -1654,6 +1654,7 @@ struct FlowStats {
     last_spec_seq_no: Option<u32>,
     last_spec_frame_id: Option<u64>,
     last_spec_sample0: Option<u64>,
+    last_spec_header_bytes: Option<u16>,
     last_spec_chan0: Option<u32>,
     last_spec_chan_count: Option<u16>,
     last_spec_gap_prev_seq_no: Option<u32>,
@@ -1688,6 +1689,7 @@ impl FlowStats {
             last_spec_seq_no: None,
             last_spec_frame_id: None,
             last_spec_sample0: None,
+            last_spec_header_bytes: None,
             last_spec_chan0: None,
             last_spec_chan_count: None,
             last_spec_gap_prev_seq_no: None,
@@ -1707,6 +1709,7 @@ impl FlowStats {
         self.last_spec_seq_no = None;
         self.last_spec_frame_id = None;
         self.last_spec_sample0 = None;
+        self.last_spec_header_bytes = None;
         self.last_spec_chan0 = None;
         self.last_spec_chan_count = None;
         self.last_spec_gap_prev_seq_no = None;
@@ -1759,6 +1762,7 @@ struct WorkerStats {
     last_spec_seq_no: Option<u32>,
     last_spec_frame_id: Option<u64>,
     last_spec_sample0: Option<u64>,
+    last_spec_header_bytes: Option<u16>,
     last_spec_chan0: Option<u32>,
     last_spec_chan_count: Option<u16>,
     detected_sample_rate_msps: Option<u32>,
@@ -1807,6 +1811,7 @@ impl WorkerStats {
             last_spec_seq_no: None,
             last_spec_frame_id: None,
             last_spec_sample0: None,
+            last_spec_header_bytes: None,
             last_spec_chan0: None,
             last_spec_chan_count: None,
             detected_sample_rate_msps: None,
@@ -1891,6 +1896,7 @@ struct ReceiverStats {
     last_spec_seq_no: Option<u32>,
     last_spec_frame_id: Option<u64>,
     last_spec_sample0: Option<u64>,
+    last_spec_header_bytes: Option<u16>,
     last_spec_chan0: Option<u32>,
     last_spec_chan_count: Option<u16>,
     selected_sample_rate_msps: u32,
@@ -1985,6 +1991,7 @@ impl ReceiverStats {
             last_spec_seq_no: None,
             last_spec_frame_id: None,
             last_spec_sample0: None,
+            last_spec_header_bytes: None,
             last_spec_chan0: None,
             last_spec_chan_count: None,
             selected_sample_rate_msps: SampleRateMode::from_mhz(args.initial_sample_rate_msps)
@@ -2082,7 +2089,7 @@ impl Default for SpecPreviewStatus {
 
 #[derive(Debug, Clone)]
 struct FullSpectrumAssembler {
-    correction_key: Option<(u16,u64,u64,u32,u64)>,
+    correction_key: Option<(u16,t510_time_rx::CorrectionIdentity)>,
     sample0: u64,
     seq_no: u32,
     frame_id: u64,
@@ -2180,7 +2187,7 @@ impl FullSpectrumAssembler {
     }
 
     fn reset_for_header(&mut self, header: &T510Header, src_port: u16, dst_port: u16) {
-        self.correction_key=Some((header.board_id,header.correction_id,header.correction_model_tag,header.correction_crc32,header.correction_effective_sample0));
+        self.correction_key=Some((header.board_id,header.correction_identity()));
         self.sample0 = header.sample0;
         self.seq_no = header.seq_no;
         self.frame_id = header.frame_id;
@@ -2308,7 +2315,7 @@ impl FullSpectrumAssembler {
         gap_before: bool,
     ) -> Result<bool, String> {
         if !header.correction_valid() { return Ok(false); }
-        let key=(header.board_id,header.correction_id,header.correction_model_tag,header.correction_crc32,header.correction_effective_sample0);
+        let key=(header.board_id,header.correction_identity());
         if self.product_id!=0 && Self::frame_group(self.frame_id,self.block_count)==Self::frame_group(header.frame_id,header.block_count) &&
             (self.sample0!=header.sample0 || self.correction_key!=Some(key)) {
             return Err("correction/time identity differs within the 16-block spectrum".into());
@@ -5034,6 +5041,7 @@ impl ReceiverRuntime {
         self.stats.last_spec_seq_no = Some(header.seq_no);
         self.stats.last_spec_frame_id = Some(header.frame_id);
         self.stats.last_spec_sample0 = Some(header.sample0);
+        self.stats.last_spec_header_bytes = Some(header.header_bytes);
         self.stats.last_spec_chan0 = Some(header.chan0);
         self.stats.last_spec_chan_count = Some(header.chan_count);
 
@@ -5189,6 +5197,7 @@ impl ReceiverRuntime {
             flow.last_spec_seq_no = Some(header.seq_no);
             flow.last_spec_frame_id = Some(header.frame_id);
             flow.last_spec_sample0 = Some(header.sample0);
+        flow.last_spec_header_bytes = Some(header.header_bytes);
             flow.last_spec_chan0 = Some(header.chan0);
             flow.last_spec_chan_count = Some(header.chan_count);
         }
@@ -5313,7 +5322,7 @@ impl ReceiverRuntime {
                 0.0
             };
             self.stats.expected_spec_gbps = if self.config.needs_spec() {
-                self.stats.expected_packets_per_sec * SPEC_UDP_PAYLOAD_BYTES_V4 as f64 * 8.0 / 1.0e9
+                self.stats.expected_packets_per_sec * (usize::from(self.stats.last_spec_header_bytes.unwrap_or(SPEC_HEADER_BYTES_V5 as u16))+SPEC_PAYLOAD_BYTES) as f64 * 8.0 / 1.0e9
             } else {
                 0.0
             };
@@ -5748,6 +5757,7 @@ impl FanoutWorkerRuntime {
         self.stats.last_spec_seq_no = Some(header.seq_no);
         self.stats.last_spec_frame_id = Some(header.frame_id);
         self.stats.last_spec_sample0 = Some(header.sample0);
+        self.stats.last_spec_header_bytes = Some(header.header_bytes);
         self.stats.last_spec_chan0 = Some(header.chan0);
         self.stats.last_spec_chan_count = Some(header.chan_count);
 
@@ -5915,6 +5925,7 @@ impl FanoutWorkerRuntime {
             flow.last_spec_seq_no = Some(header.seq_no);
             flow.last_spec_frame_id = Some(header.frame_id);
             flow.last_spec_sample0 = Some(header.sample0);
+        flow.last_spec_header_bytes = Some(header.header_bytes);
             flow.last_spec_chan0 = Some(header.chan0);
             flow.last_spec_chan_count = Some(header.chan_count);
         }
@@ -6133,6 +6144,7 @@ fn merge_flow_stats(dst: &mut FlowStats, src: &FlowStats) {
         dst.last_spec_seq_no = src.last_spec_seq_no;
         dst.last_spec_frame_id = src.last_spec_frame_id;
         dst.last_spec_sample0 = src.last_spec_sample0;
+        dst.last_spec_header_bytes = src.last_spec_header_bytes;
         dst.last_spec_chan0 = src.last_spec_chan0;
         dst.last_spec_chan_count = src.last_spec_chan_count;
         dst.src_port = src.src_port;
@@ -6197,6 +6209,7 @@ fn aggregate_fanout_stats(
     stats.last_spec_seq_no = None;
     stats.last_spec_frame_id = None;
     stats.last_spec_sample0 = None;
+        stats.last_spec_header_bytes = None;
     stats.last_spec_chan0 = None;
     stats.last_spec_chan_count = None;
     stats.detected_sample_rate_msps = None;
@@ -6297,6 +6310,7 @@ fn aggregate_fanout_stats(
             stats.last_spec_seq_no = worker.last_spec_seq_no;
             stats.last_spec_frame_id = worker.last_spec_frame_id;
             stats.last_spec_sample0 = worker.last_spec_sample0;
+            stats.last_spec_header_bytes = worker.last_spec_header_bytes;
             stats.last_spec_chan0 = worker.last_spec_chan0;
             stats.last_spec_chan_count = worker.last_spec_chan_count;
         }
@@ -6327,7 +6341,7 @@ fn aggregate_fanout_stats(
         0.0
     };
     stats.expected_spec_gbps = if config.needs_spec() {
-        stats.expected_packets_per_sec * SPEC_UDP_PAYLOAD_BYTES_V4 as f64 * 8.0 / 1.0e9
+        stats.expected_packets_per_sec * (usize::from(stats.last_spec_header_bytes.unwrap_or(SPEC_HEADER_BYTES_V5 as u16))+SPEC_PAYLOAD_BYTES) as f64 * 8.0 / 1.0e9
     } else {
         0.0
     };
@@ -7597,6 +7611,7 @@ mod tests {
             sync_metadata: 0,
             sync_status: 0,
             correction_id: 0, correction_model_tag: 0, correction_effective_sample0: 0, correction_crc32: 0, correction_flags: 1,
+            model_reference_sample0:0,model_valid_until_sample0:u64::MAX,source_epoch:0,source_model_id:0,
         }
     }
 
@@ -8568,15 +8583,21 @@ mod tests {
     }
 
     #[test]
-    fn fanout_expected_rates_use_the_current_spec_v4_header_size() {
+    fn fanout_expected_rates_use_observed_spec_header_size() {
         let base=ReceiverStats::new(&test_args());
-        for (rate,mode,time,spec) in [(160,"time_only",41.6,0.0),(160,"spec_only",0.0,41.76),
-            (160,"time_spec",41.6,41.76),(320,"time_only",83.2,0.0),(320,"spec_only",0.0,83.52)] {
-            let config=DisplayConfig {sample_rate_msps:rate,output_mode:mode.into(),..DisplayConfig::default()};
-            let stats=aggregate_fanout_stats(&base,&[],&config,0,0,0);
-            assert!((stats.expected_time_gbps-time).abs()<1e-9);
-            assert!((stats.expected_spec_gbps-spec).abs()<1e-9);
-            assert!((stats.expected_fpga_gbps-time-spec).abs()<1e-9);
+        for header_bytes in [128u16,160,192] {
+            let mut worker=WorkerStats::new(0);worker.last_spec_seq_no=Some(1);worker.last_spec_header_bytes=Some(header_bytes);
+            let reports=vec![Some(FanoutWorkerReport {worker_id:0,stats:worker,per_flow:vec![]})];
+            for rate in [160,320] {for mode in ["time_only","spec_only","time_spec"] {
+                let config=DisplayConfig {sample_rate_msps:rate,output_mode:mode.into(),..DisplayConfig::default()};
+                let stats=aggregate_fanout_stats(&base,&reports,&config,0,0,0);
+                let pps=rate as f64*1e6/(f64::from(DEFAULT_TIME_COUNT)*4.);
+                let time=if mode=="spec_only" {0.}else{pps*8320.*8./1e9};
+                let spec=if mode=="time_only" {0.}else{pps*(8192.+f64::from(header_bytes))*8./1e9};
+                assert!((stats.expected_time_gbps-time).abs()<1e-9);
+                assert!((stats.expected_spec_gbps-spec).abs()<1e-9);
+                assert!((stats.expected_fpga_gbps-time-spec).abs()<1e-9);
+            }}
         }
     }
 
@@ -9143,6 +9164,7 @@ mod tests {
             sync_metadata: 0,
             sync_status: 0,
             correction_id: 0, correction_model_tag: 0, correction_effective_sample0: 0, correction_crc32: 0, correction_flags: 1,
+            model_reference_sample0:0,model_valid_until_sample0:u64::MAX,source_epoch:0,source_model_id:0,
         }
     }
 

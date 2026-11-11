@@ -1,0 +1,78 @@
+{
+  "failed_queue": "build/science-verified-20261109T135849Z",
+  "failure_artifacts": "build/science-verified-20261109T135849Z/failure-artifacts/manifest.json",
+  "previous_result": {
+    "digital": "PASS",
+    "real_XFFT_unity_mismatches": 0,
+    "real_XFFT_mixed_phase_mismatches": 0,
+    "routing_errors": 0,
+    "WNS_ns": -1.501,
+    "TNS_ns": -47249.613,
+    "setup_failing_endpoints": 108750,
+    "WHS_ns": 0.006,
+    "hold_failing_endpoints": 0,
+    "CLB_percent": 95.26,
+    "LUT_percent": 65.92,
+    "BRAM_tiles": 975,
+    "DSP48E2": 3832
+  },
+  "observed_paths": [
+    "input FIFO distributed read mux -> 64-bit reference subtraction -> metadata flags",
+    "SPEC enable -> PFB wide frame metadata CE",
+    "SPEC data_rd_en DONT_TOUCH -> 1024-bit prefetch CE",
+    "CMAC reset -> PFB wide data CLR recovery"
+  ],
+  "changes": [
+    "one-cycle elastic correction ingress, exact 16-bit grouped borrow, precomputed raw-time reference",
+    "PFB, coarse-delay and rotation payload/context use valid-state invalidation instead of wide reset/clear/enable trees",
+    "SPEC registered read enable may replicate with max_fanout 64; read latency unchanged",
+    "reset-free variable-write distributed RAM for frame metadata; actual resource mapping pending",
+    "coarse transition flag registered during the existing five-cycle preparation interval, with independent numerical assertion at every accepted frame"
+  ],
+  "short_validation": {
+    "status": "PASS",
+    "benches": {
+      "tb_science_ingress": "PASS",
+      "tb_fengine_correction": "PASS",
+      "tb_fengine_correction_startup": "PASS",
+      "tb_science_effective": "PASS",
+      "tb_fengine_rotate_vectors": "PASS",
+      "tb_science_f_model_numeric": "PASS",
+      "tb_science_model_contract": "PASS",
+      "tb_science_arithmetic": "PASS"
+    },
+    "python_tests": 71,
+    "rtl_compile": "PASS",
+    "pfb_elaboration": "PASS"
+  },
+  "validation_evidence": "build/science-control-path-preflight-20261110/",
+  "full_validation": "QUEUED: complete science, digital RTL, real XFFT unity and mixed phase/official model, synth, impl and bitstream",
+  "new_routing_and_timing": "PENDING",
+  "next_queue": "build/science-verified-20261110T025640Z",
+  "constraints_changed": false,
+  "throughput_changed": false,
+  "logical_sample_time_changed": false,
+  "board_or_services_changed": false,
+  "sources": {
+    "rtl/fengine_correction.sv": "2a0bdc89679b3608ced896c282599344878aabe1ba62873ba2bb969dd5ba31c2",
+    "rtl/pfb_channelizer.sv": "ee0a3256e05232959e690caa536609116b5c6201472f011ad74980703be55070",
+    "rtl/t510_fengine_top.sv": "65e99c6945342392474378f41e87216530d636579b56c5990e287cfd5cba46a1",
+    "rtl/spec_udp_cmac512.sv": "fc56d83256b25196b1068ba8aa24a10ec3a7ad837669d4124c40be1a0ef9b578",
+    "sim/tb_science_ingress.sv": "4c82b4e0162887c8b3ba7de3779edb503d05c9fca7b22813a98dfb872b4bf2d7",
+    "scripts/t510_science_gate.py": "16d9276d48a84184a721bf1ab6fa3840d169200f4ca804ee650699a3470a8cd4",
+    "rtl/science_model_reader.sv": "6c9496d22a5a2bf3fa4e48a27d6cbe9957078cda22ffcd79c9516474a80fea33",
+    "sim/tb_science_f_model_numeric.sv": "ff24ef47bede4cb8495b0f2485f6253b3e02f8bd5ac4432ebfb6c1a2a3e59c52"
+  },
+  "timing_path_evidence": "build/science-verified-20261109T135849Z/failure-artifacts/timing-path-summary.json",
+  "analysis_completed": "build/science-verified-20261109T135849Z/failure-artifacts/analysis.pass",
+  "startup_confirmed": {
+    "phase": "memory_synth",
+    "complete_chain_armed": true,
+    "small_synthesis_errors": 0,
+    "small_synthesis_critical_warnings": 0,
+    "state": "build/science-verified-20261110T025640Z/state.txt",
+    "log": "build/science-verified-20261110T025640Z/memory-synth/science_ring_science-verified-20261110T025640Z_synth_1/runme.log",
+    "followup": "handed back after healthy startup; full resource mapping and routed timing remain pending"
+  },
+  "all_four_XDC_files_match_previous_frozen_sources": true
+}

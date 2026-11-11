@@ -40,9 +40,11 @@ module science_decim2_halfband_aa #(
     // This preserves the established sample0 % 8 == 4 release contract.
     localparam integer PRIME_SAMPLES = 61;
     localparam integer COEFF_FRAC = 17;
-    localparam integer PROD_W = 40;
-    localparam integer ACC_W = 48;
-    localparam integer PIPE_STAGES = 4;
+    localparam integer PROD_W = 33;
+    // Exact fixed-coefficient bound: 32768 * (65536 + 2*74948)
+    // = 7059275776 < 2^33. Every tree subset fits signed 34 bits.
+    localparam integer ACC_W = 34;
+    localparam integer PIPE_STAGES = 6; // three product clocks + four sum levels
     localparam signed [17:0] CENTER_COEFF = 18'sd65536;
     localparam [31:0] COEFF_VERSION = 32'hAA16_0055;
 
@@ -52,7 +54,7 @@ module science_decim2_halfband_aa #(
     // Two filtered samples are produced from every accepted four-sample
     // input beat.  Each component has one center product and fourteen
     // symmetric-pair products.
-    logic signed [PROD_W-1:0] product_pipe [0:1][0:NINPUT-1][0:1][0:TERMS-1];
+    wire signed [PROD_W-1:0] product_pipe [0:1][0:NINPUT-1][0:1][0:TERMS-1];
     logic signed [ACC_W-1:0] sum_l1 [0:1][0:NINPUT-1][0:1][0:7];
     logic signed [ACC_W-1:0] sum_l2 [0:1][0:NINPUT-1][0:1][0:3];
     logic signed [ACC_W-1:0] sum_l3 [0:1][0:NINPUT-1][0:1][0:1];
@@ -104,47 +106,6 @@ module science_decim2_halfband_aa #(
         end
     endfunction
 
-    function automatic [SUB_W-1:0] hist_after_push(input integer idx);
-        begin
-            if (idx < 4) begin
-                hist_after_push = sub_sample(s_axis_tdata, 3 - idx);
-            end else begin
-                hist_after_push = history[idx - 4];
-            end
-        end
-    endfunction
-
-    function automatic signed [15:0] get_comp(
-        input logic [SUB_W-1:0] sub,
-        input integer lane,
-        input integer comp
-    );
-        begin
-            get_comp = sub[lane*SAMPLE_W + comp*16 +: 16];
-        end
-    endfunction
-
-    function automatic signed [16:0] symmetric_pair(
-        input integer center_pos,
-        input integer offset,
-        input integer lane,
-        input integer comp
-    );
-        logic signed [15:0] positive;
-        logic signed [15:0] negative;
-        begin
-            positive = get_comp(
-                hist_after_push(center_pos - offset), lane, comp
-            );
-            negative = get_comp(
-                hist_after_push(center_pos + offset), lane, comp
-            );
-            symmetric_pair =
-                $signed({positive[15], positive}) +
-                $signed({negative[15], negative});
-        end
-    endfunction
-
     function automatic signed [17:0] coeff_for_odd_offset(
         input integer offset_abs
     );
@@ -177,13 +138,13 @@ module science_decim2_halfband_aa #(
         begin
             extended = {acc[ACC_W-1], acc};
             if (extended < 0) begin
-                scaled = -(((-extended) + 49'sd65536) >>> COEFF_FRAC);
+                scaled = -(((-extended) + 35'sd65536) >>> COEFF_FRAC);
             end else begin
-                scaled = (extended + 49'sd65536) >>> COEFF_FRAC;
+                scaled = (extended + 35'sd65536) >>> COEFF_FRAC;
             end
-            if (scaled > 49'sd32767) begin
+            if (scaled > 35'sd32767) begin
                 round_sat_q17 = 16'sd32767;
-            end else if (scaled < -49'sd32768) begin
+            end else if (scaled < -35'sd32768) begin
                 round_sat_q17 = -16'sd32768;
             end else begin
                 round_sat_q17 = scaled[15:0];
@@ -207,19 +168,92 @@ module science_decim2_halfband_aa #(
         end
     endfunction
 
-    always_ff @(posedge clk or negedge rst_n) begin
-        integer idx;
-        integer pos;
-        integer lane;
-        integer comp;
-        integer term;
-        integer group;
-        integer stage;
-        integer center_pos;
-        if (!rst_n) begin
-            for (idx = 0; idx < HIST_DEPTH; idx = idx + 1) begin
-                history[idx] <= {SUB_W{1'b0}};
+    genvar product_pos,product_lane,product_comp,product_term;
+    generate
+        for(product_pos=0;product_pos<2;product_pos=product_pos+1) begin : g_product_pos
+            for(product_lane=0;product_lane<NINPUT;product_lane=product_lane+1) begin : g_product_lane
+                for(product_comp=0;product_comp<2;product_comp=product_comp+1) begin : g_product_comp
+                    for(product_term=0;product_term<TERMS;product_term=product_term+1) begin : g_product_term
+                        localparam integer CENTER=GROUP_DELAY+3-2*product_pos;
+                        localparam integer OFFSET=2*product_term-1;
+                        localparam integer LEFT_INDEX=product_term==0 ? CENTER : CENTER-OFFSET;
+                        localparam signed [17:0] COEFF=product_term==0 ? CENTER_COEFF : coeff_for_odd_offset(OFFSET);
+                        wire signed [15:0] left,right;
+                        wire [SUB_W-1:0] left_sub,right_sub;
+                        if(LEFT_INDEX<4) begin : current_left
+                            assign left_sub=s_axis_tdata[(3-LEFT_INDEX)*SUB_W+:SUB_W];
+                        end else begin : historical_left
+                            assign left_sub=history[LEFT_INDEX-4];
+                        end
+                        assign left=left_sub[product_lane*SAMPLE_W+product_comp*16+:16];
+                        if(product_term==0) begin : center
+                            assign right=16'sd0;
+                        end else begin : symmetric
+                            assign right_sub=history[CENTER+OFFSET-4];
+                            assign right=right_sub[product_lane*SAMPLE_W+product_comp*16+:16];
+                        end
+                        science_aa_pair_product #(.COEFF(COEFF)) u_product(
+                            .clk(clk),.ce(pipeline_ce),.a(left),.b(right),
+                            .product(product_pipe[product_pos][product_lane][product_comp][product_term]));
+                    end
+                end
             end
+        end
+    endgenerate
+
+    // Data has no reset semantics. Priming requires 61 accepted samples,
+    // beyond the entire 55-tap window; valid state flushes every pipeline.
+    always_ff @(posedge clk) if(input_fire) begin
+        history[0]<=sub_sample(s_axis_tdata,3);history[1]<=sub_sample(s_axis_tdata,2);
+        history[2]<=sub_sample(s_axis_tdata,1);history[3]<=sub_sample(s_axis_tdata,0);
+        for(integer tap=4;tap<HIST_DEPTH;tap=tap+1) history[tap]<=history[tap-4];
+    end
+    always_ff @(posedge clk) begin : payload_pipeline
+        integer pos,lane,comp,group;
+        if(pipeline_ce) begin
+            for (pos = 0; pos < 2; pos = pos + 1) begin
+                for (lane = 0; lane < NINPUT; lane = lane + 1) begin
+                    for (comp = 0; comp < 2; comp = comp + 1) begin
+                        for (group = 0; group < 8; group = group + 1) begin
+                            if ((2 * group + 1) < TERMS) begin
+                                sum_l1[pos][lane][comp][group] <=
+                                    $signed(product_pipe[pos][lane][comp][2*group]) +
+                                    $signed(product_pipe[pos][lane][comp][2*group+1]);
+                            end else begin
+                                sum_l1[pos][lane][comp][group] <=
+                                    $signed(product_pipe[pos][lane][comp][2*group]);
+                            end
+                        end
+                        for (group = 0; group < 4; group = group + 1) begin
+                            sum_l2[pos][lane][comp][group] <=
+                                $signed(sum_l1[pos][lane][comp][2*group]) +
+                                $signed(sum_l1[pos][lane][comp][2*group+1]);
+                        end
+                        for (group = 0; group < 2; group = group + 1) begin
+                            sum_l3[pos][lane][comp][group] <=
+                                $signed(sum_l2[pos][lane][comp][2*group]) +
+                                $signed(sum_l2[pos][lane][comp][2*group+1]);
+                        end
+                        sum_l4[pos][lane][comp] <=
+                            $signed(sum_l3[pos][lane][comp][0]) +
+                            $signed(sum_l3[pos][lane][comp][1]);
+                    end
+                end
+            end
+
+            if(pipe_valid[PIPE_STAGES]) begin
+                if(!half_valid) begin
+                    half_sub0<=filtered_subsample(0);half_sub1<=filtered_subsample(1);
+                end else begin
+                    pending_tdata<={filtered_subsample(1),filtered_subsample(0),half_sub1,half_sub0};
+                end
+            end
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        integer stage;
+        if (!rst_n) begin
             valid_samples <= 8'd0;
             pipe_valid <= {(PIPE_STAGES+1){1'b0}};
             for (stage = 0; stage <= PIPE_STAGES; stage = stage + 1) begin
@@ -227,13 +261,12 @@ module science_decim2_halfband_aa #(
                 pipe_sample0[stage] <= {SAMPLE0_W{1'b0}};
                 pipe_tlast[stage] <= 1'b0;
             end
-            half_sub0 <= {SUB_W{1'b0}};
-            half_sub1 <= {SUB_W{1'b0}};
+
             half_tuser <= {USER_W{1'b0}};
             half_sample0 <= {SAMPLE0_W{1'b0}};
             half_tlast <= 1'b0;
             half_valid <= 1'b0;
-            pending_tdata <= {DATA_W{1'b0}};
+
             pending_tuser <= {USER_W{1'b0}};
             pending_sample0 <= {SAMPLE0_W{1'b0}};
             pending_tlast <= 1'b0;
@@ -270,84 +303,15 @@ module science_decim2_halfband_aa #(
                     pipe_tlast[stage] <= pipe_tlast[stage-1];
                 end
 
-                if (input_fire) begin
-                    history[0] <= sub_sample(s_axis_tdata, 3);
-                    history[1] <= sub_sample(s_axis_tdata, 2);
-                    history[2] <= sub_sample(s_axis_tdata, 1);
-                    history[3] <= sub_sample(s_axis_tdata, 0);
-                    for (idx = 4; idx < HIST_DEPTH; idx = idx + 1) begin
-                        history[idx] <= history[idx - 4];
-                    end
-                    valid_samples <= valid_samples_next;
-
-                    for (pos = 0; pos < 2; pos = pos + 1) begin
-                        center_pos = (GROUP_DELAY + 3) - (2 * pos);
-                        for (lane = 0; lane < NINPUT; lane = lane + 1) begin
-                            for (comp = 0; comp < 2; comp = comp + 1) begin
-                                product_pipe[pos][lane][comp][0] <=
-                                    $signed(get_comp(
-                                        hist_after_push(center_pos), lane, comp
-                                    )) * CENTER_COEFF;
-                                for (term = 1; term < TERMS; term = term + 1) begin
-                                    product_pipe[pos][lane][comp][term] <=
-                                        $signed(symmetric_pair(
-                                            center_pos,
-                                            (2 * term) - 1,
-                                            lane,
-                                            comp
-                                        )) *
-                                        coeff_for_odd_offset((2 * term) - 1);
-                                end
-                            end
-                        end
-                    end
-                end
-
-                for (pos = 0; pos < 2; pos = pos + 1) begin
-                    for (lane = 0; lane < NINPUT; lane = lane + 1) begin
-                        for (comp = 0; comp < 2; comp = comp + 1) begin
-                            for (group = 0; group < 8; group = group + 1) begin
-                                if ((2 * group + 1) < TERMS) begin
-                                    sum_l1[pos][lane][comp][group] <=
-                                        $signed(product_pipe[pos][lane][comp][2*group]) +
-                                        $signed(product_pipe[pos][lane][comp][2*group+1]);
-                                end else begin
-                                    sum_l1[pos][lane][comp][group] <=
-                                        $signed(product_pipe[pos][lane][comp][2*group]);
-                                end
-                            end
-                            for (group = 0; group < 4; group = group + 1) begin
-                                sum_l2[pos][lane][comp][group] <=
-                                    $signed(sum_l1[pos][lane][comp][2*group]) +
-                                    $signed(sum_l1[pos][lane][comp][2*group+1]);
-                            end
-                            for (group = 0; group < 2; group = group + 1) begin
-                                sum_l3[pos][lane][comp][group] <=
-                                    $signed(sum_l2[pos][lane][comp][2*group]) +
-                                    $signed(sum_l2[pos][lane][comp][2*group+1]);
-                            end
-                            sum_l4[pos][lane][comp] <=
-                                $signed(sum_l3[pos][lane][comp][0]) +
-                                $signed(sum_l3[pos][lane][comp][1]);
-                        end
-                    end
-                end
+                if (input_fire) valid_samples <= valid_samples_next;
 
                 if (pipe_valid[PIPE_STAGES]) begin
                     if (!half_valid) begin
-                        half_sub0 <= filtered_subsample(0);
-                        half_sub1 <= filtered_subsample(1);
                         half_tuser <= pipe_tuser[PIPE_STAGES];
                         half_sample0 <= pipe_sample0[PIPE_STAGES];
                         half_tlast <= pipe_tlast[PIPE_STAGES];
                         half_valid <= 1'b1;
                     end else begin
-                        pending_tdata <= {
-                            filtered_subsample(1),
-                            filtered_subsample(0),
-                            half_sub1,
-                            half_sub0
-                        };
                         pending_tuser <= half_tuser;
                         pending_sample0 <= half_sample0;
                         pending_tlast <=
@@ -361,6 +325,56 @@ module science_decim2_halfband_aa #(
         end
     end
 
+endmodule
+
+// Three clock-enabled stages: pre-adder AD, multiplier M and output P.
+// The 13 nontrivial coefficients use the pre-adder of the same multiplier
+// DSP. Center/shift-only terms use fabric with exactly the same CE latency.
+module science_aa_pair_product #(
+    parameter signed [17:0] COEFF=18'sd41510
+) (
+    input wire clk,ce,
+    input wire signed [15:0] a,b,
+    output wire signed [32:0] product
+);
+    generate if(COEFF==18'sd65536 || COEFF==-18'sd8) begin : cheap
+        wire signed [16:0] pair=$signed({a[15],a})+$signed({b[15],b});
+        (* use_dsp="no" *) logic signed [32:0] stages[0:2];
+        always_ff @(posedge clk) if(ce) begin
+            stages[0]<=pair*COEFF;stages[1]<=stages[0];stages[2]<=stages[1];
+        end
+        assign product=stages[2];
+    end else begin : multiply
+`ifdef T510_SIM_AA_MODEL
+        wire signed [16:0] pair=$signed({a[15],a})+$signed({b[15],b});
+        logic signed [32:0] stages[0:2];
+        always_ff @(posedge clk) if(ce) begin
+            stages[0]<=pair*COEFF;stages[1]<=stages[0];stages[2]<=stages[1];
+        end
+        assign product=stages[2];
+`else
+        wire [47:0] p;
+        DSP48E2 #(
+            .ACASCREG(0),.AREG(0),.ADREG(1),.DREG(0),
+            .BCASCREG(0),.BREG(0),.MREG(1),.PREG(1),
+            .ALUMODEREG(0),.CARRYINREG(0),.CARRYINSELREG(0),.CREG(0),
+            .INMODEREG(0),.OPMODEREG(0),.AMULTSEL("AD"),.PREADDINSEL("A"),
+            .USE_MULT("MULTIPLY"),.USE_SIMD("ONE48")
+        ) u_dsp (
+            .CLK(clk),.A({{14{a[15]}},a}),.D({{11{b[15]}},b}),.B(COEFF),
+            .C(48'd0),.ACIN(30'd0),.BCIN(18'd0),.PCIN(48'd0),
+            .ALUMODE(4'b0000),.INMODE(5'b00100),.OPMODE(9'b000000101),
+            .CARRYINSEL(3'd0),.CARRYIN(1'b0),.CARRYCASCIN(1'b0),.MULTSIGNIN(1'b0),
+            .CEA1(ce),.CEA2(ce),.CEAD(ce),.CEB1(ce),.CEB2(ce),.CEC(ce),.CED(ce),
+            .CEM(ce),.CEP(ce),.CEALUMODE(1'b0),.CECARRYIN(1'b0),.CECTRL(1'b0),.CEINMODE(1'b0),
+            .RSTA(1'b0),.RSTB(1'b0),.RSTC(1'b0),.RSTD(1'b0),.RSTM(1'b0),.RSTP(1'b0),
+            .RSTALLCARRYIN(1'b0),.RSTALUMODE(1'b0),.RSTCTRL(1'b0),.RSTINMODE(1'b0),
+            .P(p),.ACOUT(),.BCOUT(),.PCOUT(),.CARRYCASCOUT(),.CARRYOUT(),
+            .MULTSIGNOUT(),.OVERFLOW(),.UNDERFLOW(),.PATTERNBDETECT(),.PATTERNDETECT(),.XOROUT()
+        );
+        assign product=p[32:0];
+`endif
+    end endgenerate
 endmodule
 
 `default_nettype wire

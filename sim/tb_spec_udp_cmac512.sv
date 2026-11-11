@@ -200,7 +200,7 @@ module tb_spec_udp_cmac512;
         .TOKEN_FIFO_DEPTH(64),
         .TOKEN_COUNT_W(7)
     ) dut (
-        .correction_extra({32'd1,32'h12345678,64'd4096,64'd22,64'd7}),
+        .correction_extra({64'd44,64'd33,64'hffffffffffffffff,64'd4096,32'd1,32'h12345678,64'd4096,64'd22,64'd7}),
         .s_clk(s_clk),
         .s_rst_n(s_rst_n),
         .s_clear(s_clear),
@@ -321,7 +321,7 @@ module tb_spec_udp_cmac512;
 
         `TB_CHECK_EQ(out_count, CAPTURE_BEATS, "SPEC CMAC beat count");
         `TB_CHECK_EQ(last_index, CAPTURE_BEATS - 1, "SPEC CMAC last index");
-        `TB_CHECK_EQ(captured_keep[FRAME_BEATS-1], 64'h0000_0000_0000_03ff, "SPEC tail tkeep");
+        `TB_CHECK_EQ(captured_keep[FRAME_BEATS-1], 64'h0000_03ff_ffff_ffff, "SPEC tail tkeep");
         `TB_CHECK_EQ(captured_last[FRAME_BEATS-1], 1'b1, "SPEC first frame tlast");
 
         // Exercise independent, nonzero time and sync fields on every block.
@@ -342,11 +342,15 @@ module tb_spec_udp_cmac512;
                 check_frame_byte(packet,178+byte_index,(64'd22>>(byte_index*8)),"SPEC all-block model tag intact");
                 check_frame_byte(packet,186+byte_index,(64'd4096>>(byte_index*8)),"SPEC all-block effective time intact");
                 check_frame_byte(packet,194+byte_index,(64'h1234567800000001>>(byte_index*8)),"SPEC all-block CRC/validity intact");
+                check_frame_byte(packet,202+byte_index,(64'd4096>>(byte_index*8)),"v5 reference time");
+                check_frame_byte(packet,210+byte_index,8'hff,"v5 fixed infinity");
+                check_frame_byte(packet,218+byte_index,(64'd33>>(byte_index*8)),"v5 source epoch");
+                check_frame_byte(packet,226+byte_index,(64'd44>>(byte_index*8)),"v5 source model");
             end
             check_frame_byte(packet,102,8'd1,"SPEC time_count intact");
             check_frame_byte(packet,103,8'd0,"SPEC time_count high intact");
             for (integer byte_index=0;byte_index<8192;byte_index=byte_index+1)
-                check_frame_byte(packet,202+byte_index,byte_index[7:0],"SPEC IQ payload intact across header/payload boundaries");
+                check_frame_byte(packet,234+byte_index,byte_index[7:0],"SPEC IQ payload intact across header/payload boundaries");
         end
 
         check_frame_byte(0, 34, 8'h0f, "SPEC packet0 src port high");
@@ -358,8 +362,8 @@ module tb_spec_udp_cmac512;
         check_frame_byte(15, 36, 8'h10, "SPEC packet15 dst port high");
         check_frame_byte(15, 37, 8'he3, "SPEC packet15 dst port low");
 
-        check_frame_byte(0, 42, 8'ha0, "SPEC T510 header bytes low");
-        check_frame_byte(0, 44, 8'h04, "SPEC T510 version low");
+        check_frame_byte(0, 42, 8'hc0, "SPEC T510 header bytes low");
+        check_frame_byte(0, 44, 8'h05, "SPEC T510 version low");
         check_frame_byte(0, 46, 8'h30, "SPEC T510 magic byte0");
         check_frame_byte(0, 49, 8'h54, "SPEC T510 magic byte3");
         check_frame_byte(0, 56, 8'hbb, "SPEC board byte");
@@ -387,13 +391,13 @@ module tb_spec_udp_cmac512;
         check_frame_byte(0, 187, 8'h10, "correction effective sample0");
         check_frame_byte(0, 194, 8'h01, "correction flags");
         check_frame_byte(0, 198, 8'h78, "correction CRC");
-        check_frame_byte(0, 202, 8'h00, "SPEC payload byte0");
-        check_frame_byte(0, 202 + 8191, 8'hff, "SPEC payload final byte");
+        check_frame_byte(0, 234, 8'h00, "SPEC payload byte0");
+        check_frame_byte(0, 234 + 8191, 8'hff, "SPEC payload final byte");
 
         `TB_CHECK_EQ(packet_count, 32'd16, "SPEC packet_count");
-        `TB_CHECK_EQ(udp_byte_count, 32'd133632, "SPEC UDP byte count");
+        `TB_CHECK_EQ(udp_byte_count, 32'd134144, "SPEC UDP byte count");
         `TB_CHECK_EQ(frame_built_count, 32'd16, "SPEC frame built count");
-        `TB_CHECK_EQ(frame_byte_count, 32'd134304, "SPEC frame byte count");
+        `TB_CHECK_EQ(frame_byte_count, 32'd134816, "SPEC frame byte count");
         `TB_CHECK_EQ(frame_dropped_count, 32'd0, "SPEC no frame drops");
         `TB_CHECK_EQ(route_miss_count, 32'd0, "SPEC no route miss");
         `TB_CHECK_EQ(route_error_count, 32'd0, "SPEC no route error");

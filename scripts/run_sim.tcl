@@ -10,6 +10,15 @@ set rtl_files [list \
     [file join $repo_root rtl science_rate_selector.sv] \
     [file join $repo_root rtl requantizer.sv] \
     [file join $repo_root rtl monitor_counters.sv] \
+    [file join $repo_root rtl adc_gain.sv] \
+    [file join $repo_root rtl fengine_correction.sv] \
+    [file join $repo_root rtl science_model_queue.sv] \
+    [file join $repo_root rtl science_model_reader.sv] \
+    [file join $repo_root rtl science_cordic.sv] \
+    [file join $repo_root rtl science_spectral_coefficients.sv] \
+    [file join $repo_root rtl science_dac_source.sv] \
+    [file join $repo_root rtl science_source_controller.sv] \
+    [file join $repo_root rtl science_timing_capture.sv] \
     [file join $repo_root rtl pfb_channelizer.sv] \
     [file join $repo_root rtl axis_sideband_async_fifo.sv] \
     [file join $repo_root rtl axis512_register_slice.sv] \

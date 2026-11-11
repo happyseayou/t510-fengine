@@ -332,6 +332,43 @@ module t510_fengine_board_top (
     (* ASYNC_REG = "TRUE" *) logic [31:0]  dac_phase_epoch_meta = 32'd0;
     (* ASYNC_REG = "TRUE" *) logic [31:0]  dac_phase_epoch_sync = 32'd0;
 
+    // The legacy DDS keeps its accepted default path. Science source selection
+    // is explicit and remains selected (muted) on expiry/fault; no fallback.
+    wire [1023:0] science_source_data;
+    wire [63:0] science_source_sample0,science_source_epoch,science_source_raw;
+    wire science_source_selected,science_source_valid,science_source_history_short;
+    wire source_active,source_expired,source_time_invalid,source_saturated;
+    wire [63:0] source_invalid_start_adc,source_invalid_until_adc;
+    wire [255:0] source_saturation_counts;
+    wire [5:0] science_published_gray,source_consumed_gray;
+    wire science_arm_toggle,science_cancel_toggle,science_reset_toggle;
+    wire [12:0] source_model_rd_addr;
+    wire [31:0] source_model_rd_data;
+    wire source_wr_en;
+    wire [7:0] source_wr_addr,source_rd_addr;
+    wire [31:0] source_wr_data,source_rd_data;
+    wire [3:0] source_wr_strb;
+    wire capture_wr_en;
+    wire [7:0] capture_wr_addr,capture_rd_addr;
+    wire [31:0] capture_wr_data,capture_rd_data;
+    wire [3:0] capture_wr_strb;
+    wire [127:0] legacy_s00_data;
+    wire legacy_s00_valid;
+    wire [127:0] legacy_s02_data;
+    wire legacy_s02_valid;
+    wire [127:0] legacy_s10_data;
+    wire legacy_s10_valid;
+    wire [127:0] legacy_s12_data;
+    wire legacy_s12_valid;
+    wire [127:0] legacy_s20_data;
+    wire legacy_s20_valid;
+    wire [127:0] legacy_s22_data;
+    wire legacy_s22_valid;
+    wire [127:0] legacy_s30_data;
+    wire legacy_s30_valid;
+    wire [127:0] legacy_s32_data;
+    wire legacy_s32_valid;
+
     // Do not use an exact one-second timeout here.  The external PPS and the
     // 80 MHz ADC AXIS clock have finite phase/frequency tolerance, so an exact
     // 80,000,000-cycle limit can deassert pps_recent briefly just before a
@@ -675,6 +712,50 @@ module t510_fengine_board_top (
         .vout32_v_p(vout32_v_p)
     );
 
+    science_source_controller u_science_source_controller (
+        .ctrl_clk(ctrl_clk),.ctrl_rst_n(ctrl_rst_n),
+        .wr_en(source_wr_en),.wr_addr(source_wr_addr),.wr_data(source_wr_data),.wr_strb(source_wr_strb),
+        .rd_addr(source_rd_addr),.rd_data(source_rd_data),
+        .dac_clk(dac_s_axis_clk),.dac_rst_n(data_rst_n),
+        .published_gray(science_published_gray),.arm_toggle(science_arm_toggle),
+        .cancel_toggle(science_cancel_toggle),.reset_toggle(science_reset_toggle),
+        .consumed_gray(source_consumed_gray),.model_rd_addr(source_model_rd_addr),.model_rd_data(source_model_rd_data),
+        .sink_ready(all_dac_ready),.data(science_source_data),.data_sample0(science_source_sample0),
+        .data_epoch(science_source_epoch),.data_valid(science_source_valid),.history_short(science_source_history_short),
+        .selected(science_source_selected),.active(source_active),.expired(source_expired),.time_invalid(source_time_invalid),
+        .raw_counter(science_source_raw),.saturation_counts(source_saturation_counts),
+        .invalid_start_adc(source_invalid_start_adc),.invalid_until_adc(source_invalid_until_adc),.saturated(source_saturated)
+    );
+    // Observe accepted samples without changing either stream's ready signal.
+    // DAC tags name source scheduling time; ADC tags remain the F raw timebase.
+    science_timing_capture u_science_timing_capture (
+        .ctrl_clk(ctrl_clk),.ctrl_rst_n(ctrl_rst_n),
+        .wr_en(capture_wr_en),.wr_addr(capture_wr_addr),.wr_data(capture_wr_data),.wr_strb(capture_wr_strb),
+        .rd_addr(capture_rd_addr),.rd_data(capture_rd_data),
+        .dac_clk(dac_s_axis_clk),.dac_rst_n(data_rst_n),
+        .dac_data(science_source_data),.dac_sample0(science_source_sample0),
+        .dac_valid(science_source_selected && science_source_valid && all_dac_ready),
+        .adc_clk(adc_m_axis_clk),.adc_rst_n(data_rst_n),
+        .adc_data(adc_axis_tdata),.adc_sample0(adc_axis_sample0),
+        .adc_valid(adc_axis_tvalid && adc_axis_tready)
+    );
+    assign s00_axis_tdata=science_source_selected ? science_source_data[0 +: 128] : legacy_s00_data;
+    assign s00_axis_tvalid=science_source_selected ? 1'b1 : legacy_s00_valid;
+    assign s02_axis_tdata=science_source_selected ? science_source_data[128 +: 128] : legacy_s02_data;
+    assign s02_axis_tvalid=science_source_selected ? 1'b1 : legacy_s02_valid;
+    assign s10_axis_tdata=science_source_selected ? science_source_data[256 +: 128] : legacy_s10_data;
+    assign s10_axis_tvalid=science_source_selected ? 1'b1 : legacy_s10_valid;
+    assign s12_axis_tdata=science_source_selected ? science_source_data[384 +: 128] : legacy_s12_data;
+    assign s12_axis_tvalid=science_source_selected ? 1'b1 : legacy_s12_valid;
+    assign s20_axis_tdata=science_source_selected ? science_source_data[512 +: 128] : legacy_s20_data;
+    assign s20_axis_tvalid=science_source_selected ? 1'b1 : legacy_s20_valid;
+    assign s22_axis_tdata=science_source_selected ? science_source_data[640 +: 128] : legacy_s22_data;
+    assign s22_axis_tvalid=science_source_selected ? 1'b1 : legacy_s22_valid;
+    assign s30_axis_tdata=science_source_selected ? science_source_data[768 +: 128] : legacy_s30_data;
+    assign s30_axis_tvalid=science_source_selected ? 1'b1 : legacy_s30_valid;
+    assign s32_axis_tdata=science_source_selected ? science_source_data[896 +: 128] : legacy_s32_data;
+    assign s32_axis_tvalid=science_source_selected ? 1'b1 : legacy_s32_valid;
+
     t510_dac_loopback_source u_dac_loopback_source (
         .clk(dac_s_axis_clk),
         .rst_n(data_rst_n),
@@ -685,30 +766,30 @@ module t510_fengine_board_top (
         .tone_phase_inject_vec(dac_tone_phase_inject_vec_sync),
         .tone_mode_vec(dac_tone_mode_vec_sync),
         .tone_phase_epoch(dac_phase_epoch_sync),
-        .s00_axis_tdata(s00_axis_tdata),
+        .s00_axis_tdata(legacy_s00_data),
         .s00_axis_tready(s00_axis_tready),
-        .s00_axis_tvalid(s00_axis_tvalid),
-        .s02_axis_tdata(s02_axis_tdata),
+        .s00_axis_tvalid(legacy_s00_valid),
+        .s02_axis_tdata(legacy_s02_data),
         .s02_axis_tready(s02_axis_tready),
-        .s02_axis_tvalid(s02_axis_tvalid),
-        .s10_axis_tdata(s10_axis_tdata),
+        .s02_axis_tvalid(legacy_s02_valid),
+        .s10_axis_tdata(legacy_s10_data),
         .s10_axis_tready(s10_axis_tready),
-        .s10_axis_tvalid(s10_axis_tvalid),
-        .s12_axis_tdata(s12_axis_tdata),
+        .s10_axis_tvalid(legacy_s10_valid),
+        .s12_axis_tdata(legacy_s12_data),
         .s12_axis_tready(s12_axis_tready),
-        .s12_axis_tvalid(s12_axis_tvalid),
-        .s20_axis_tdata(s20_axis_tdata),
+        .s12_axis_tvalid(legacy_s12_valid),
+        .s20_axis_tdata(legacy_s20_data),
         .s20_axis_tready(s20_axis_tready),
-        .s20_axis_tvalid(s20_axis_tvalid),
-        .s22_axis_tdata(s22_axis_tdata),
+        .s20_axis_tvalid(legacy_s20_valid),
+        .s22_axis_tdata(legacy_s22_data),
         .s22_axis_tready(s22_axis_tready),
-        .s22_axis_tvalid(s22_axis_tvalid),
-        .s30_axis_tdata(s30_axis_tdata),
+        .s22_axis_tvalid(legacy_s22_valid),
+        .s30_axis_tdata(legacy_s30_data),
         .s30_axis_tready(s30_axis_tready),
-        .s30_axis_tvalid(s30_axis_tvalid),
-        .s32_axis_tdata(s32_axis_tdata),
+        .s30_axis_tvalid(legacy_s30_valid),
+        .s32_axis_tdata(legacy_s32_data),
         .s32_axis_tready(s32_axis_tready),
-        .s32_axis_tvalid(s32_axis_tvalid),
+        .s32_axis_tvalid(legacy_s32_valid),
         .all_dac_ready(all_dac_ready)
     );
 
@@ -1000,6 +1081,20 @@ module t510_fengine_board_top (
         .dac_tone_phase_inject_vec(core_dac_tone_phase_inject_vec),
         .dac_tone_mode_vec(core_dac_tone_mode_vec),
         .dac_phase_epoch(core_dac_phase_epoch),
+        .source_current_epoch(science_source_selected ? science_source_epoch : {32'd0,dac_phase_epoch_sync}),
+        .source_model_clk(dac_s_axis_clk),
+        .source_model_rd_addr(source_model_rd_addr),.source_model_rd_data(source_model_rd_data),
+        .science_published_gray(science_published_gray),.science_arm_toggle(science_arm_toggle),
+        .science_cancel_toggle(science_cancel_toggle),.science_reset_toggle(science_reset_toggle),
+        .source_consumed_gray(source_consumed_gray),.source_active(source_active),
+        .source_expired(source_expired),.source_time_invalid(source_time_invalid),
+        .source_invalid_start_adc(source_invalid_start_adc),.source_invalid_until_adc(source_invalid_until_adc),
+        .source_saturated(source_saturated),
+        .source_wr_en(source_wr_en),.source_wr_addr(source_wr_addr),.source_wr_data(source_wr_data),
+        .source_wr_strb(source_wr_strb),.source_rd_addr(source_rd_addr),.source_rd_data(source_rd_data),
+        .capture_wr_en(capture_wr_en),.capture_wr_addr(capture_wr_addr),.capture_wr_data(capture_wr_data),
+        .capture_wr_strb(capture_wr_strb),.capture_rd_addr(capture_rd_addr),.capture_rd_data(capture_rd_data),
+
         .irq(core_irq)
     );
 

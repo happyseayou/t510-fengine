@@ -31,6 +31,15 @@ rtl_files=(
   rtl/science_rate_selector.sv
   rtl/requantizer.sv
   rtl/monitor_counters.sv
+  rtl/adc_gain.sv
+  rtl/fengine_correction.sv
+  rtl/science_model_queue.sv
+  rtl/science_model_reader.sv
+  rtl/science_cordic.sv
+  rtl/science_spectral_coefficients.sv
+  rtl/science_dac_source.sv
+  rtl/science_source_controller.sv
+  rtl/science_timing_capture.sv
   rtl/pfb_channelizer.sv
   rtl/axis_sideband_async_fifo.sv
   rtl/axis512_register_slice.sv

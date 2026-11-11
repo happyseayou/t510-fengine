@@ -24,7 +24,8 @@ from scripts.t510_xfft_gain_verify import GENERICS, verify
 PROOF_CHECKS = {'tb_fengine_correction', 'tb_fengine_rotate_vectors',
                 'tb_fengine_correction_registers', 'tb_spec_udp_cmac512',
                 'tb_feng_ctrl_axi', 'tb_axi4_to_axil_bridge', 'tb_pfb_channelizer',
-                'pfb-live-correction', 'tb_t510_fengine_top_smoke', 'tb_fengine_correction_startup'}
+                'pfb-live-correction', 'tb_t510_fengine_top_smoke', 'tb_fengine_correction_startup',
+                'tb_science_aa_dsp','tb_science_aa_exact','tb_science_rate_selector'}
 IP = ROOT/'demo-ant.gen/sources_1/ip/t510_fengine_xfft_4096_lane/sim/t510_fengine_xfft_4096_lane.vhd'
 IP_CONFIG = ROOT/'demo-ant.srcs/sources_1/ip/t510_fengine_xfft_4096_lane/t510_fengine_xfft_4096_lane.xci'
 LIBRARIES = ('xil_defaultlib', 'xbip_utils_v3_0_10', 'axi_utils_v2_0_6',
@@ -35,9 +36,9 @@ LIBRARIES = ('xil_defaultlib', 'xbip_utils_v3_0_10', 'axi_utils_v2_0_6',
              'xfft_v9_1_8', 'unisims_ver', 'unimacro_ver', 'secureip', 'xpm')
 BUILD_SCRIPTS = ('setup_project.tcl', 't510_correction_real_ip_check.py',
                  't510_correction_verified_build.tcl', 't510_xfft_gain_verify.py',
-                 't510_timing_closure.tcl', 't510_pre_bitstream_gate.tcl',
+                 't510_timing_closure.tcl', 't510_pre_bitstream_gate.tcl', 't510_post_route_gate.tcl',
                  't510_timing_gate_common.tcl', 'vivado_msg_policy.tcl', 't510_correction_rtl_check.py',
-                 't510_correction_sim_benchmark.py')
+                 't510_correction_sim_benchmark.py', 't510_science_gate.py', 't510_science_source_check.py')
 PROFILES = {
     'iteration': (('mixed-gain-phase-switch', 2, 1),),
     'qualification': (('unity', 1, 0), ('mixed-gain-phase-switch', 2, 1)),
@@ -95,7 +96,11 @@ def fingerprint():
     files = [p for folder in ('rtl', 'sim', 'xdc') for p in (ROOT/folder).iterdir() if p.is_file()]
     files += [ROOT/'scripts'/name for name in BUILD_SCRIPTS]
     files += [IP, IP_CONFIG, ROOT/'config/t510/current_release.json']
-    return {str(p.relative_to(ROOT)):sha(p) for p in sorted(files)}
+    result={str(p.relative_to(ROOT)):sha(p) for p in sorted(files)}
+    if (ROOT/'config/t510/current_build.json').exists():
+        from scripts.t510_science_gate import fingerprint as science_fingerprint
+        result.update(science_fingerprint())
+    return result
 
 
 def check_proof(proof):
@@ -135,12 +140,20 @@ def preflight(vivado, proof, profile='iteration', reset_clock='paused'):
             if name not in z.namelist():
                 raise ValueError('official model archive is incomplete')
     metadata = json.loads((ROOT/'config/t510/current_release.json').read_text())
-    if metadata['core_version'] != '0x00010038' or metadata.get('spec_header_version') != 4:
-        raise ValueError('wrong current correction identity')
+    candidate_path=ROOT/'config/t510/current_build.json'
+    candidate=json.loads(candidate_path.read_text()) if candidate_path.exists() else None
+    if candidate is not None:
+        if candidate.get('target_core_version')!='0x00010039' or candidate.get('spec_header_version')!=5 or candidate.get('spec_header_bytes')!=192:
+            raise ValueError('wrong current science candidate identity')
+        target_core=candidate['target_core_version']
+    else:
+        if metadata['core_version'] != '0x00010038' or metadata.get('spec_header_version') != 4:
+            raise ValueError('wrong current correction identity')
+        target_core=metadata['core_version']
     return dict(status='READY', profile=profile, cases=[c[0] for c in cases],
                 reset_clock=reset_clock, release_qualified=False,
                 digital_checks=len(results), digital_gate_pending=proof is None, proof=str(proof),
-                core_version=metadata['core_version'], ip_sha256=sha(IP),
+                core_version=target_core, published_core_version=metadata['core_version'], ip_sha256=sha(IP),
                 ip_configuration_sha256=sha(IP_CONFIG), model_archive_sha256=sha(archive))
 
 
@@ -174,7 +187,7 @@ def clock_check(vivado, output):
     save()
     try:
         subprocess.run(['localedef','-i','en_US','-f','UTF-8',str(output/'en_US.UTF-8')],check=True)
-        files=[ROOT/'rtl/adc_gain.sv',ROOT/'rtl/axis512_register_slice.sv',ROOT/'rtl/fengine_correction.sv',
+        files=[ROOT/'rtl/adc_gain.sv',ROOT/'rtl/axis512_register_slice.sv',ROOT/'rtl/fengine_correction.sv',ROOT/'rtl/science_cordic.sv',ROOT/'rtl/science_spectral_coefficients.sv',
                ROOT/'rtl/pfb_channelizer.sv',ROOT/'sim/tb_xfft_reset_clock.sv',ROOT/'sim/tb_pfb_channelizer.sv',
                vivado/'data/verilog/src/glbl.v']
         execute('compile-verilog',['xvlog','--sv','-d','T510_SIM_FAST_IP_CLOCK','--work','xil_defaultlib',
@@ -229,7 +242,16 @@ def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clo
         env['LD_LIBRARY_PATH']=':'.join(str(vivado/p) for p in ('lib/lnx64.o/SuSE','lib/lnx64.o'))
         env['LOCPATH']=str(output)
         subprocess.run(['localedef','-i','en_US','-f','UTF-8',str(output/'en_US.UTF-8')],check=True)
-        files=[ROOT/'rtl/adc_gain.sv',ROOT/'rtl/axis512_register_slice.sv',ROOT/'rtl/fengine_correction.sv',ROOT/'rtl/pfb_channelizer.sv',
+        if (ROOT/'config/t510/current_build.json').exists():
+            save(phase='science-offline')
+            unchanged()
+            with (output/'science-driver.log').open('w') as log:
+                checked=subprocess.run([sys.executable,str(ROOT/'scripts/t510_science_gate.py'),
+                    '--output',str(output/'science')],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
+            if checked.returncode:
+                raise RuntimeError('science gate failed; see science/queue-state.json')
+            unchanged()
+        files=[ROOT/'rtl/adc_gain.sv',ROOT/'rtl/axis512_register_slice.sv',ROOT/'rtl/fengine_correction.sv',ROOT/'rtl/science_cordic.sv',ROOT/'rtl/science_spectral_coefficients.sv',ROOT/'rtl/pfb_channelizer.sv',
                ROOT/'sim/tb_pfb_channelizer.sv',vivado/'data/verilog/src/glbl.v']
         # The real-IP macro branch differs from the digital FFT model branch.
         # Compile it before the digital queue so syntax errors fail promptly.

@@ -1,0 +1,30 @@
+{
+  "state": "PASS",
+  "steps": {
+    "preflight": "PASS",
+    "observe320": "PASS",
+    "soak320": "PASS",
+    "readback": "PASS",
+    "ready": "PASS"
+  },
+  "duration_seconds": 900,
+  "deltas": {
+    "rx_missing_packets": 0,
+    "kernel_packet_drops": 0,
+    "missing_spectra": 0,
+    "parse_errors": 0,
+    "gpu_errors": 0,
+    "ring_drops": 0,
+    "invalid_frames": 0,
+    "resync_events": 0
+  },
+  "readback": [
+    {
+      "directory": "/var/lib/xengine/measurements/experiment-1793941244812849996",
+      "status": "PASS"
+    }
+  ],
+  "manual_acceptance": "pending",
+  "queue_state_sha256": "e9f63617da2c50be4b15114be3e4af70b653356d36810959cae2b75d3c5c58d6",
+  "remote_queue": "/var/lib/xengine/qualification/xengine-integrity-20261106T045709Z"
+}

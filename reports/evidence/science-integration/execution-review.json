@@ -1,0 +1,78 @@
+{
+  "date": "2026-11-06",
+  "scope": "X managed/v5/segmented recording, F v5 parsing, short science executor metadata/queue verification",
+  "status": "OFFLINE_PASS_HARDWARE_PENDING",
+  "checks": {
+    "queue": {
+      "status": "PASS",
+      "log": "build/science-contract-check/queue-run.log",
+      "sha256": "74f48ad0f54a47e4fba45f719872c8a53ab7afeb67d551d341a767279a058d95"
+    },
+    "model": {
+      "status": "PASS",
+      "log": "build/science-contract-check/model-run.log",
+      "sha256": "4650d06f20fc5722a19485714ed193e70a56843c7c268010b6e57a6390f6ab48"
+    },
+    "effective": {
+      "status": "PASS",
+      "log": "build/science-contract-check/effective-run.log",
+      "sha256": "ce35caf7f8a64556839e90304072647b2fa22eadb1fca9f8aa4bca82d4ccc78e"
+    },
+    "pfb-metadata": {
+      "status": "PASS",
+      "log": "build/science-contract-check/pfb-metadata-run.log",
+      "sha256": "de7c4efe385a7a5d8bcf655c9228c4f3a42fd8bce30fd1ee1a648dd309eb2ec6"
+    },
+    "coefficients": {
+      "status": "PASS",
+      "log": "build/science-contract-check/coefficients-run.log",
+      "sha256": "6ae3a174e64c1acb08e522f4ab6cfca75dc80ab5ba6da934a069e1902df17f0a"
+    },
+    "x_rust": {
+      "status": "PASS",
+      "tests": 63,
+      "log": "/home/astrolab/X-engine/build/science-work/offline-crates.log"
+    },
+    "x_current_compile": {
+      "status": "PASS",
+      "log": "/home/astrolab/X-engine/build/science-work/current-binary-check.log"
+    },
+    "x_browser": {
+      "status": "PASS",
+      "scenarios": 14,
+      "log": "/home/astrolab/X-engine/build/science-work/panel-test.json"
+    },
+    "f_parser": {
+      "status": "PASS",
+      "rust_tests": 82,
+      "python_tests": 3,
+      "log": "/home/astrolab/X-engine/build/science-work/f-parser-tests.log"
+    },
+    "x_drain": {
+      "status": "PASS",
+      "live_tests": 31,
+      "log": "/home/astrolab/X-engine/build/science-work/drain-tests.log",
+      "coverage": [
+        "common complete tail drained before stopping",
+        "incomplete suffix archived with observation/model/time/sequence and missing block masks",
+        "complete formal final bucket retained; early stop preserves partial bucket with ABORTED",
+        "interior formal gap remains FAIL",
+        "3s data watchdog seals FAIL without requiring expiry packet",
+        "retry returns immutable same receipt"
+      ]
+    }
+  },
+  "limits": [
+    "No deployment, service/hardware control, or historical queue replay in this review.",
+    "No new hardware timing closure, complete real-XFFT pipeline or GPU throughput qualification is implied.",
+    "Science acceptance needs independent oracle, actual time mapping and full real hardware qualification."
+  ],
+  "integration": [
+    "science_model_queue requires adc_clk and fresh COMMAND32 snapshot before reading IDs/times; STATUS bits6 busy,7 valid,8 publishing.",
+    "COMMAND3 publishes one pointer per control cycle; host waits bit8 clear and published==staged.",
+    "PFB source epoch crossing marks transition even when fixed correction_id stays0.",
+    "Dynamic effective_sample0 is0 until first parameter-window VALID bin0, then retained for all bins/frames of model identity.",
+    "X HDF5 valid_ranges_u64 preserves every actual valid sample0 as contiguous ranges; independent theory must consume these ranges.",
+    "F stop flush tail is stored separately under X data_root/drains with SHA256; incomplete suffix does not invalidate a completed formal window or block owner release. Complete unprocessed spectra and writer/drain failures remain errors."
+  ]
+}

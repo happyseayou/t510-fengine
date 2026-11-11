@@ -1,0 +1,84 @@
+"""Independent broadband DAC/ADC time-map estimator.
+
+This calibrates the time of the slow astronomical model. It is not an RF
+instrument phase calibration and never transfers a visibility baseline.
+"""
+import hashlib
+import json
+import math
+
+
+def estimate(row, *, iq_mode=2):
+    import numpy as np
+    dac = np.asarray(row['dac_iq'],dtype=np.float64)
+    adc = np.asarray(row['adc_iq'],dtype=np.float64)
+    if dac.shape != adc.shape or dac.ndim!=2 or dac.shape[1]!=2 or len(dac)<1024:
+        raise ValueError('mapping requires at least 1024 simultaneous complex samples per side')
+    if iq_mode==2:
+        # Physical DAC mode2 emits -Q[n+1]. Reverse this known lane formatting
+        # before correlating with the normalized ADC analytic complex samples.
+        x=dac[1:,0]-1j*dac[:-1,1]; dac0=int(row['dac_sample0'])+1
+    elif iq_mode==0:
+        x=dac[:,0]+1j*dac[:,1]; dac0=int(row['dac_sample0'])
+    else: raise ValueError('unqualified DAC IQ formatting')
+    y=adc[:,0]+1j*adc[:,1]; adc0=int(row['adc_sample0'])
+    x=x-x.mean();y=y-y.mean()
+    # Bounded direct lags avoid periodic FFT wraparound and use only overlap.
+    lags=np.arange(-512,513); scores=[]
+    for lag in lags:
+        start=max(0,-int(lag)); end=min(len(x),len(y)-int(lag))
+        a=x[start:end];b=y[start+lag:end+lag]
+        denominator=float(np.vdot(a,a).real*np.vdot(b,b).real)
+        scores.append(abs(np.vdot(a,b))/math.sqrt(denominator) if denominator>0 else 0)
+    peak=int(np.argmax(scores));lag=int(lags[peak]);gamma=float(scores[peak])
+    distant=[v for i,v in enumerate(scores) if abs(i-peak)>8]
+    ambiguity=gamma/max(distant,default=1)
+    if peak in (0,len(scores)-1) or gamma<.90 or ambiguity<2:
+        raise ValueError('time mapping conditions not met: weak or ambiguous broadband peak')
+    a,b,c=scores[peak-1:peak+2]
+    fraction=.5*(a-c)/(a-2*b+c) if a-2*b+c else 0
+    raw_offset=adc0-dac0+lag+fraction
+    # Models activate on four-sample DAC beats. Save quantization explicitly;
+    # its effect is on the slow geometry rate, not RF carrier phase.
+    quantized=round(raw_offset/4)*4
+    uncertainty=math.ceil(abs(raw_offset-quantized)+1)
+    if uncertainty>4: raise ValueError('time mapping uncertainty exceeds four raw ticks')
+    return dict(raw_offset_ticks=raw_offset,source_to_adc_ticks=str(quantized),
+                uncertainty_ticks=uncertainty,normalized_peak=gamma,ambiguity_ratio=ambiguity,
+                integer_lag=lag,fractional_lag=fraction,overlap_samples=min(len(x),len(y))-abs(lag))
+
+
+def qualify(captures, chain_identity):
+    if len(captures)!=2 or captures[0]['capture_id']==captures[1]['capture_id']:
+        raise ValueError('two independent capture identities required')
+    if any(c['kind']!='common_broadband' or c['chain_identity']!=chain_identity for c in captures):
+        raise ValueError('mapping captures must share the current physical signal chain')
+    if captures[0]['source_epoch']!=captures[1]['source_epoch']:
+        raise ValueError('source epoch changed during time calibration')
+    if (not captures[0]['channels'] or not captures[1]['channels'] or
+            any(captures[0]['channels'][0][key]==captures[1]['channels'][0][key]
+                for key in ('dac_sample0','adc_sample0'))):
+        raise ValueError('two captures must use distinct DAC and ADC data-time windows')
+    estimates=[]
+    for capture in captures:
+        if not capture['channels']: raise ValueError('empty capture')
+        estimates.append([estimate(row,iq_mode=capture['iq_mode']) for row in capture['channels']])
+    first=estimates[0][0]
+    # Cable differences are instrument terms, not clock offsets. The initial
+    # time map is qualified on one declared reference input, never averaged
+    # over independently cabled channels.
+    if captures[0]['channels'][0]['adc']!=captures[1]['channels'][0]['adc']:
+        raise ValueError('time mapping reference input changed')
+    second=estimates[1][0]
+    if abs(first['raw_offset_ticks']-second['raw_offset_ticks'])>.25:
+        raise ValueError('time mapping did not repeat within a quarter raw sample')
+    code=round((first['raw_offset_ticks']+second['raw_offset_ticks'])/8)*4
+    uncertainty=max(math.ceil(abs(v['raw_offset_ticks']-code)+1) for v in (first,second))
+    if uncertainty>4: raise ValueError('combined mapping uncertainty exceeds four ticks')
+    record=dict(format='T510_TIME_MAPPING_V1',capture_ids=[c['capture_id'] for c in captures],
+                source_epoch=captures[0]['source_epoch'],chain_identity=chain_identity,
+                reference_adc=captures[0]['channels'][0]['adc'],source_to_adc_ticks=str(code),
+                uncertainty_ticks=uncertainty,estimates=estimates,
+                scope='slow_model_time_only',visibility_baseline_transferred=False)
+    digest=hashlib.sha256(json.dumps(record,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    return dict(record,time_mapping_id=str(int(digest[:16],16) or 1),sha256=digest)

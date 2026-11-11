@@ -1,0 +1,26 @@
+{
+  "format": "T510_SCIENCE_SOURCE_V1",
+  "sample_rate_hz": 320000000,
+  "carrier_hz": 20000000,
+  "rms_complex_adu": 512,
+  "fir_taps": 256,
+  "fir_group_delay_samples": 127.5,
+  "fraction_taps": 16,
+  "fraction_phases": 4096,
+  "fraction_group_delay_samples": 7,
+  "common_wait_samples": 4100,
+  "prbs_i_seed": "5360300802826525745",
+  "output_pipeline_ticks": 40,
+  "common_fir_pipeline_ticks": 32,
+  "fraction_phase_shared_samples": 4,
+  "delay_rate_limit_q48_per_tick": "17179869184",
+  "prbs_q_seed": "8186987484635610199",
+  "sha256": {
+    "science_source_fir.mem": "b3bd89663abe06036fe1b3d8efa98b954c3c8f2c710426b920cc208a4105d92d",
+    "science_source_fraction.mem": "fb0ce034baa77a79a35e9744a98205b8f1c9ea9997cf285816f548aa48ceffae",
+    "science_source_sine.mem": "4ebf8c7b28f7c5901453a46cc99a49df24e02014d63917f37b6075ea4866b33e",
+    "science_source_sine_quarter.mem": "d01c4d4ddf978dc7a0bbc4f857d83ade9406ef2f25d5e98d0feb5a958fd2dfdb",
+    "science_source_fraction_wide.mem": "92e26ca3731181db364ed663619044ad0559589535cf69e3e827be779fe56485"
+  },
+  "bandwidth_definition": "80 MHz two-sided, -6 dB at +/-40 MHz; pass |f|<=36 MHz; stop |f|>=44 MHz"
+}

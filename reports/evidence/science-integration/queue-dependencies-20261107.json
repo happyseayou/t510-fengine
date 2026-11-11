@@ -1,0 +1,10 @@
+{
+  "date": "2026-11-07",
+  "failed_queue": "build/science-verified-20261107T060237Z",
+  "failure": "Unified short queue compile omitted science_model_reader.sv required by tb_science_queue_contract",
+  "change": "Add reader RTL to the queue test compilation; datapath unchanged",
+  "short_gate_proof": "build/science-short-preflight-20261107T061425Z/results.json",
+  "short_gate_count": 6,
+  "short_gate_status": "PASS",
+  "next_queue": "build/science-verified-20261107T061445Z"
+}

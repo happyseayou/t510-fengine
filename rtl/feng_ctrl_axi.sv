@@ -36,6 +36,21 @@ module feng_ctrl_axi #(
     output wire [31:0] correction_wr_data,
     output wire [3:0] correction_wr_strb,
     input wire [31:0] correction_rd_data,
+    output wire tracking_wr_en,
+    output wire [7:0] tracking_wr_addr, tracking_rd_addr,
+    output wire [31:0] tracking_wr_data,
+    output wire [3:0] tracking_wr_strb,
+    input wire [31:0] tracking_rd_data,
+    output wire source_wr_en,
+    output wire [7:0] source_wr_addr, source_rd_addr,
+    output wire [31:0] source_wr_data,
+    output wire [3:0] source_wr_strb,
+    input wire [31:0] source_rd_data,
+    output wire capture_wr_en,
+    output wire [7:0] capture_wr_addr, capture_rd_addr,
+    output wire [31:0] capture_wr_data,
+    output wire [3:0] capture_wr_strb,
+    input wire [31:0] capture_rd_data,
     input  wire                         armed,
     input  wire [1:0]                   active_sync_mode,
     input  wire                         waiting_for_epoch,
@@ -224,7 +239,7 @@ module feng_ctrl_axi #(
     output wire [2:0]                   science_output_mode_cfg
 );
 
-    localparam [31:0] CORE_VERSION = 32'h0001_0038;
+    localparam [31:0] CORE_VERSION = 32'h0001_0039;
     localparam [31:0] PREVIEW_SAMPLE_RATE_HZ = 32'd320_000_000;
     localparam [31:0] PREVIEW_AXIS_BEAT_RATE_HZ = 32'd80_000_000;
     localparam [31:0] PREVIEW_MODE_FULLRATE_IQ = 32'd1;
@@ -342,6 +357,7 @@ module feng_ctrl_axi #(
     localparam [3:0] READ_BANK_LANE_MON      = 4'd10;
     localparam [3:0] READ_BANK_SYNC   = 4'd12;
     localparam [3:0] READ_BANK_CORRECTION = 4'd14;
+    localparam [3:0] READ_BANK_CONTINUOUS = 4'd9;
     localparam [3:0] READ_BANK_GAIN = 4'd13;
     localparam [3:0] READ_BANK_ZERO          = 4'd15;
     logic [3:0]            read_bank_latched;
@@ -351,6 +367,21 @@ module feng_ctrl_axi #(
     assign correction_wr_data = write_exec_data;
     assign correction_wr_strb = write_exec_strb;
     assign correction_rd_addr = read_addr[7:0];
+    assign tracking_wr_en = write_exec_valid && !s_axi_bvalid && write_exec_addr[17:8] == 10'he6;
+    assign tracking_wr_addr = write_exec_addr[7:0];
+    assign tracking_wr_data = write_exec_data;
+    assign tracking_wr_strb = write_exec_strb;
+    assign tracking_rd_addr = read_addr[7:0];
+    assign source_wr_en = write_exec_valid && !s_axi_bvalid && write_exec_addr[17:8] == 10'he7;
+    assign source_wr_addr = write_exec_addr[7:0];
+    assign source_wr_data = write_exec_data;
+    assign source_wr_strb = write_exec_strb;
+    assign source_rd_addr = read_addr[7:0];
+    assign capture_wr_en = write_exec_valid && !s_axi_bvalid && write_exec_addr[17:8] == 10'he8;
+    assign capture_wr_addr = write_exec_addr[7:0];
+    assign capture_wr_data = write_exec_data;
+    assign capture_wr_strb = write_exec_strb;
+    assign capture_rd_addr = read_addr[7:0];
     assign aw_accept       = s_axi_awready && s_axi_awvalid && !s_axi_bvalid && !write_exec_valid;
     assign w_accept        = s_axi_wready && s_axi_wvalid && !s_axi_bvalid && !write_exec_valid;
     assign ar_accept       = s_axi_arready && s_axi_arvalid && !s_axi_rvalid && !read_pending;
@@ -439,7 +470,7 @@ module feng_ctrl_axi #(
                 ((addr >= 18'h0c000) && (addr < 18'h0d000)) ||
                 (addr == 18'h0d060) ||
                 ((addr >= 18'h0e200) && (addr < 18'h0e228)) ||
-                ((addr >= 18'h0e800) && (addr < 18'h0f800)) ||
+                ((addr >= 18'h0e900) && (addr < 18'h0f800)) ||
                 ((addr >= 18'h10000) && (addr < 18'h12100)) ||
                 ((addr >= 18'h13000) && (addr < 18'h14900));
         end
@@ -447,7 +478,9 @@ module feng_ctrl_axi #(
 
     function automatic [3:0] read_bank_for_addr(input logic [17:0] addr);
         begin
-            if (addr[17:8] == 10'he5) begin
+            if (addr[17:8] == 10'he6 || addr[17:8] == 10'he7 || addr[17:8] == 10'he8)
+                read_bank_for_addr = READ_BANK_CONTINUOUS;
+            else if (addr[17:8] == 10'he5) begin
                 read_bank_for_addr = READ_BANK_CORRECTION;
             end else if ((addr >= 18'he400) && (addr < 18'he4e0)) begin
                 read_bank_for_addr = READ_BANK_GAIN;
@@ -1369,6 +1402,12 @@ module feng_ctrl_axi #(
         lane_idx       = 0;
 
             case (read_bank_latched)
+                READ_BANK_CONTINUOUS: case(read_addr[15:8])
+                    8'he6: read_data_next=tracking_rd_data;
+                    8'he7: read_data_next=source_rd_data;
+                    8'he8: read_data_next=capture_rd_data;
+                    default: read_data_next=0;
+                endcase
                 READ_BANK_CORRECTION: read_data_next = correction_rd_data;
                 READ_BANK_GAIN: begin
                     case (read_addr)

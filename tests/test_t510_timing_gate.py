@@ -7,6 +7,22 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 HEADER='WNS(ns) TNS(ns) TNS Failing Endpoints TNS Total Endpoints WHS(ns) THS(ns) THS Failing Endpoints THS Total Endpoints WPWS(ns) TPWS(ns) TPWS Failing Endpoints TPWS Total Endpoints'
 class TimingGateTests(unittest.TestCase):
+    def post_route_hook(self, count):
+        with tempfile.TemporaryDirectory() as temp:
+            text='incomplete report' if count is None else '# of nets with routing errors.......... : '+str(count)+' :'
+            script='proc report_route_status args {set f [open [lindex $args end] w]; puts $f {'+text+'}; close $f}\n'
+            script+='if {[catch {source {'+str(ROOT/'scripts/t510_post_route_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
+            r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
+            return r,(Path(temp)/'current_route_gate.txt').read_text()
+    def test_post_route_gate_accepts_only_legal_routing(self):
+        r,status=self.post_route_hook(0)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertTrue(status.startswith('PASS'))
+    def test_post_route_gate_stops_the_observed_conflict_count(self):
+        r,status=self.post_route_hook(32159)
+        self.assertNotEqual(r.returncode,0);self.assertIn('32159',status)
+    def test_post_route_gate_rejects_missing_report_count(self):
+        r,status=self.post_route_hook(None)
+        self.assertNotEqual(r.returncode,0);self.assertIn('missing',status)
     def hook(self, exact_bad=False, route_errors=0):
         with tempfile.TemporaryDirectory() as temp:
             script='set report {'+HEADER+'\n0.010 0.000 0 100 0.010 0.000 0 100 0.010 0.000 0 100\n}\n'
@@ -40,4 +56,40 @@ class TimingGateTests(unittest.TestCase):
     def test_missing_or_malformed_summary_rejected(self):
         for row in ('','NA 0 0 100 0 0 0 100 0 0 0 100','0 0 0'):
             with self.subTest(row=row):self.assertNotEqual(self.parse(row).returncode,0)
+class ScienceResourceGateTests(unittest.TestCase):
+    def resource_hook(self,dsp,pread=None):
+        with tempfile.TemporaryDirectory() as temp:
+            script='set ::dsp_count '+str(dsp)+'\nset ::pread_count '+str(dsp-1 if pread is None else pread)+'\n'+r'''
+proc get_cells {args} {
+    set filter [lindex $args end]
+    foreach {name count} {URAM288 1 RAMB36E2 21 RAMB18E2 1} {
+        if {[string first $name $filter]>=0} {return [lrepeat $count $name]}
+    }
+    if {[string first DSP48E2 $filter]>=0} {set cells {};for {set i 0} {$i<$::dsp_count} {incr i} {lappend cells $i};return $cells}
+    return {}
+}
+proc get_property {key cell} {
+    if {$key eq "AMULTSEL"} {return [expr {$cell<$::pread_count ? "AD" : "A"}]}
+    return 1
+}
+proc report_utilization {args} {}
+'''
+            script+='if {[catch {source {'+str(ROOT/'scripts/t510_science_memory_check.tcl')+'}} detail]} {puts $detail; exit 1}\n'
+            result=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
+            proof=Path(temp)/'science_source_ring.pass'
+            return result,proof.read_text() if proof.exists() else None
+    def test_production_dsp_mapping_is_required(self):
+        result,proof=self.resource_hook(53)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('DSP 53 preadd 52',proof)
+    def test_fabric_fallback_cannot_pass_resource_gate(self):
+        result,proof=self.resource_hook(0)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIsNone(proof)
+    def test_dsp_count_alone_does_not_prove_internal_preadders(self):
+        result,proof=self.resource_hook(53,pread=0)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIsNone(proof)
+
+
 if __name__=='__main__':unittest.main()

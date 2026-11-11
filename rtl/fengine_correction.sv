@@ -152,20 +152,62 @@ module feng_correction_snapshot (
     end
 endmodule
 
+// Elastic ingress cuts the distributed FIFO read mux from all frame-time
+// comparisons. Borrow lookahead keeps each subtractor at 16 bits; sample0
+// remains the original raw-320-MHz timestamp, including modulo-64-bit wrap.
+module feng_correction_ingress (
+    input wire clk, rst_n, clear,
+    input wire [1:0] sample_rate_mode,
+    input wire [1023:0] s_data, input wire [63:0] s_sample0,
+    input wire s_valid, output wire s_ready,
+    output logic [1023:0] m_data,
+    output logic [63:0] m_sample0, m_reference_sample0,
+    output logic m_valid, input wire m_ready
+);
+    wire [15:0] offset=sample_rate_mode==1 ? 16'd8200 : 16'd4100;
+    wire [16:0] low={1'b0,s_sample0[15:0]}-{1'b0,offset};
+    wire [63:0] reference_time;
+    assign reference_time[15:0]=low[15:0];
+    genvar word;
+    generate for(word=1;word<4;word=word+1) begin : subtract_word
+        wire decrement;
+        if(word==1) begin : first_upper
+            assign decrement=low[16];
+        end else begin : later_upper
+            assign decrement=low[16] && s_sample0[16+:(word-1)*16]==0;
+        end
+        assign reference_time[word*16+:16]=s_sample0[word*16+:16]-{15'd0,decrement};
+    end endgenerate
+    assign s_ready=!m_valid || m_ready;
+    always_ff @(posedge clk) if(s_ready) begin
+        m_data<=s_data; m_sample0<=s_sample0; m_reference_sample0<=reference_time;
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if(!rst_n) m_valid<=0;
+        else if(clear) m_valid<=0;
+        else if(s_ready) m_valid<=s_valid;
+    end
+endmodule
+
 // Four interleaved time banks per ADC provide four independent time samples
 // each accepted cycle. Minimum physical lookback is five samples, avoiding
 // read/write collisions even when the relative delay is -4095 samples.
-module feng_coarse_delay (
+module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PREPARED_REFERENCE=0) (
     input wire clk, rst_n, clear,
     input wire request,
+    input wire dynamic_selected, dynamic_valid,
+    input wire [1343:0] dynamic_extra,
+    input wire [63:0] static_source_epoch,
+    output wire frame_accept, output wire [63:0] frame_sample0,
     input wire [255:0] cfg_delay,
     input wire [63:0] cfg_id, cfg_tag,
     input wire [31:0] cfg_crc,
     input wire [1:0] sample_rate_mode,
     input wire [1023:0] s_data, input wire [63:0] s_sample0,
+    input wire [63:0] s_reference_sample0,
     input wire s_valid, output wire s_ready,
     output wire [1023:0] m_data, output wire [63:0] m_sample0,
-    output wire [255:0] m_extra,
+    output wire [EXTRA_W-1:0] m_extra,
     output wire m_valid, input wire m_ready
 );
     localparam integer WAIT_SAMPLES=4100;
@@ -184,12 +226,12 @@ module feng_coarse_delay (
     logic valid0, valid1, valid2, aligned_valid;
     logic [1023:0] aligned_data;
     logic [63:0] aligned_sample0;
-    logic [255:0] aligned_extra;
+    logic [EXTRA_W-1:0] aligned_extra;
     wire aligned_ready;
     // A two-entry FIFO cuts the PFB READY -> ring address/metadata path.
     // It preserves one accepted beat per cycle; READY depends only on local
     // registered occupancy, never combinationally on downstream READY.
-    axis512_register_slice #(.DATA_W(1344),.KEEP_W(8),.DEPTH(2)) u_output_fifo (
+    axis512_register_slice #(.DATA_W(1088+EXTRA_W),.KEEP_W(8),.DEPTH(2)) u_output_fifo (
         .clk(clk),.rst_n(rst_n),.clear(clear),
         .s_axis_tdata({aligned_extra,aligned_sample0,aligned_data}),
         .s_axis_tkeep(8'hff),.s_axis_tvalid(aligned_valid),.s_axis_tlast(1'b0),
@@ -204,7 +246,7 @@ module feng_coarse_delay (
     // WAIT is four modulo 4096. Configuration selection is independent of
     // fire/READY; only the state update is qualified by the accepted beat.
     wire boundary=write_word[9:0] == 10'd1;
-    (* max_fanout=64 *) wire select_new=primed && boundary && req_sync[3]!=accepted_request;
+    (* max_fanout=64 *) wire select_new=primed && boundary && (dynamic_selected === 1'b1 || req_sync[3]!=accepted_request);
     wire selected_positive=select_new ? decoded_positive : active_positive;
     wire [11:0] logical_phase={write_word[9:0],2'b00}-12'd4;
     wire signed [13:0] coarse[0:7];
@@ -212,11 +254,16 @@ module feng_coarse_delay (
     logic [31:0] zero_mask;
     logic [31:0] zero0, zero1, zero2;
     logic [1:0] shifts0[0:7], shifts1[0:7], shifts2[0:7];
-    logic [255:0] extra0, extra1, extra2;
+    logic [EXTRA_W-1:0] extra0, extra1, extra2;
     logic refresh0;
     // Split the 64-bit timestamp subtraction at bit 32. Computing the first
     // wholly valid time directly (input - 4) also avoids serial 64-bit adders.
     wire [13:0] time_offset=sample_rate_mode == 1 ? 14'd8200 : 14'd4100;
+    assign frame_sample0=PREPARED_REFERENCE ? s_reference_sample0 : s_sample0-time_offset;
+    assign frame_accept=issue && boundary;
+    logic [EXTRA_W-1:0] held_dynamic_extra;
+    wire use_dynamic=dynamic_selected === 1'b1;
+    wire [EXTRA_W-1:0] selected_dynamic_extra=boundary ? dynamic_extra : held_dynamic_extra;
     wire [13:0] effective_offset=(first_output && selected_positive) ?
         (sample_rate_mode == 1 ? 14'd8 : 14'd4) : time_offset;
     wire [32:0] low_time={1'b0,s_sample0[31:0]}-{19'd0,time_offset};
@@ -277,9 +324,7 @@ module feng_coarse_delay (
             active_id<=0; active_tag<=0; active_effective<=0; active_crc<=0;
             warm_samples<=0; primed<=0; history_done<=0; write_word<=0;
             valid0<=0; valid1<=0; valid2<=0; aligned_valid<=0;
-            aligned_data<=0; aligned_sample0<=0; aligned_extra<=0;
-            extra0<=0; extra1<=0; extra2<=0; zero0<=0; zero1<=0; zero2<=0; refresh0<=0;
-            time_hi0<=0; time_lo0<=0; effective_lo0<=0; time_borrow0<=0; effective_borrow0<=0; sample0_1<=0; sample0_2<=0;
+            zero0<=0; zero1<=0; zero2<=0; refresh0<=0;
             for (i=0;i<8;i=i+1) begin
                 decoded_coarse[i]<=0; active_coarse[i]<=0;
                 shifts0[i]<=0; shifts1[i]<=0; shifts2[i]<=0;
@@ -312,41 +357,64 @@ module feng_coarse_delay (
                     end
                 end
                 if (issue) begin
-                    time_hi0<=s_sample0[63:32]; time_lo0<=low_time[31:0]; time_borrow0<=low_time[32];
-                    effective_lo0<=low_effective[31:0]; effective_borrow0<=low_effective[32];
-                    refresh0<=select_new || first_output;
-                    extra0[63:0]<=select_new ? cfg_id : active_id;
-                    extra0[127:64]<=select_new ? cfg_tag : active_tag;
-                    extra0[223:192]<=select_new ? cfg_crc : active_crc;
-                    extra0[255:224]<=(zero_mask!=0) ? 32'd4 : 32'd1;
+                    refresh0<=!use_dynamic && (select_new || first_output);
                     zero0<=zero_mask;
                     for (i=0;i<8;i=i+1) shifts0[i]<=coarse[i][1:0];
                 end
                 if (valid0) begin
-                    sample0_1<={time_hi0-{31'd0,time_borrow0},time_lo0};
-                    extra1<=extra0;
-                    extra1[191:128]<=refresh0 ? effective_time1 : active_effective;
                     if (refresh0) active_effective<=effective_time1;
                     zero1<=zero0;
                     for (i=0;i<8;i=i+1) shifts1[i]<=shifts0[i];
                 end
                 if (valid1) begin
-                    sample0_2<=sample0_1; extra2<=extra1; zero2<=zero1;
+                    zero2<=zero1;
                     for (i=0;i<8;i=i+1) shifts2[i]<=shifts1[i];
-                end
-                if (valid2) begin
-                    aligned_sample0<=sample0_2; aligned_extra<=extra2;
-                    for (i=0;i<8;i=i+1) for (j=0;j<4;j=j+1)
-                        aligned_data[j*256+i*32+:32]<=zero2[j*8+i] ? 32'd0 : bank_q[(i*4+((j-shifts2[i]) & 3))*32+:32];
                 end
             end
         end
     end
+    // Only valid/control state is reset. Wide metadata and sample registers
+    // are overwritten before their valid bit can reach the output, including
+    // after a clear with a stalled beat. Keep their enables local to advance.
+    always_ff @(posedge clk) if(advance) begin
+        if(issue && boundary && use_dynamic) held_dynamic_extra<=dynamic_extra;
+        if(issue) begin
+            time_hi0<=s_sample0[63:32];time_lo0<=low_time[31:0];time_borrow0<=low_time[32];
+            effective_lo0<=low_effective[31:0];effective_borrow0<=low_effective[32];
+            extra0<='0;
+            if(EXTRA_W>=512) begin
+                extra0[383:320]<=64'hffffffffffffffff;
+                extra0[447:384]<=static_source_epoch;
+            end
+            extra0[63:0]<=select_new ? cfg_id : active_id;
+            extra0[127:64]<=select_new ? cfg_tag : active_tag;
+            extra0[223:192]<=select_new ? cfg_crc : active_crc;
+            extra0[255:224]<=zero_mask!=0 ? 32'd4 : 32'd1;
+            if(use_dynamic) begin
+                extra0<=selected_dynamic_extra;
+                if(zero_mask!=0) extra0[255:224]<=(selected_dynamic_extra[255:224]&~32'd1)|32'd4;
+            end
+        end
+        if(valid0) begin
+            sample0_1<={time_hi0-{31'd0,time_borrow0},time_lo0};
+            extra1<=extra0;
+            if(!extra0[1280]) extra1[191:128]<=refresh0 ? effective_time1 : active_effective;
+        end
+        if(valid1) begin sample0_2<=sample0_1;extra2<=extra1;end
+        if(valid2) begin
+            aligned_sample0<=sample0_2;aligned_extra<=extra2;
+            for(integer adc_idx=0;adc_idx<8;adc_idx=adc_idx+1)
+                for(integer sample_idx=0;sample_idx<4;sample_idx=sample_idx+1)
+                    aligned_data[sample_idx*256+adc_idx*32+:32]<=zero2[sample_idx*8+adc_idx] ? 32'd0 :
+                        bank_q[(adc_idx*4+((sample_idx-shifts2[adc_idx])&3))*32+:32];
+        end
+    end
+
 endmodule
 
 // Always-ready, eight-complex-value FFT output pipeline. Every data cell carries
 // its own immutable model/time sideband, including across model transitions.
-module feng_spectral_rotate (
+module feng_spectral_rotate #(parameter integer SIDE_W=320) (
     input wire cfg_clk, input wire coeff_write, coeff_bank,
     input wire [15:0] coeff_index, input wire [17:0] coeff_data,
     input wire clk, rst_n, clear,
@@ -354,9 +422,10 @@ module feng_spectral_rotate (
     output logic ack, output logic [63:0] effective_sample0,
     output logic [255:0] clip_counts,
     input wire [255:0] s_data, input wire [11:0] s_bin,
-    input wire [319:0] s_side, input wire s_valid, s_last,
+    input wire [SIDE_W-1:0] s_side, input wire s_valid, s_last,
+    input wire dynamic_mode, input wire [143:0] dynamic_re, dynamic_im,
     output logic [255:0] m_data, output logic [11:0] m_bin,
-    output logic [319:0] m_side, output logic m_valid, m_last
+    output logic [SIDE_W-1:0] m_side, output logic m_valid, m_last
 );
     (* ASYNC_REG="TRUE" *) logic [1:0] req_sync;
     // Ingress -> RAM read -> operands -> products -> sums -> rounded -> output.
@@ -364,10 +433,44 @@ module feng_spectral_rotate (
     (* max_fanout=32 *) logic [5:0] valid_pipe;
     logic [5:0] last_pipe;
     logic [11:0] bin_pipe[0:5];
-    logic [319:0] sides[0:5];
+    logic [SIDE_W-1:0] sides[0:5];
     logic [12:0] coeff_address;
-    logic unity0, unity1;
+    logic unity0, unity1, dynamic0, dynamic1;
+    logic [143:0] dynamic_re0, dynamic_re1, dynamic_im0, dynamic_im1;
     logic [255:0] data0, data1;
+    // Dynamic effective time is observed at the first parameter-window VALID
+    // bin zero, not assumed equal to the segment reference. The combinational
+    // bypass gives bin zero exactly the same identity as all following bins.
+    logic dynamic_key_seen, dynamic_effective_seen;
+    logic [63:0] dynamic_id_seen, dynamic_epoch_seen, dynamic_tag_seen, dynamic_effective;
+    wire use_dynamic=dynamic_mode === 1'b1;
+    wire [63:0] input_source_epoch;
+    generate if(SIDE_W>=512) begin : source_identity
+        assign input_source_epoch=s_side[511:448];
+    end else begin : legacy_identity
+        assign input_source_epoch=64'd0;
+    end endgenerate
+    wire same_dynamic_key=dynamic_key_seen && dynamic_id_seen==s_side[127:64] &&
+        dynamic_epoch_seen==input_source_epoch && dynamic_tag_seen==s_side[191:128];
+    wire first_dynamic_valid=s_bin==0 && s_side[319:288]==32'd1;
+    wire [63:0] selected_effective=same_dynamic_key && dynamic_effective_seen ? dynamic_effective :
+        first_dynamic_valid ? s_side[63:0] : 64'd0;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            dynamic_key_seen<=0;dynamic_effective_seen<=0;dynamic_id_seen<=0;
+            dynamic_epoch_seen<=0;dynamic_tag_seen<=0;dynamic_effective<=0;
+        end else if(clear) begin dynamic_key_seen<=0;dynamic_effective_seen<=0; end
+        else if(s_valid) begin
+            if(!use_dynamic) begin dynamic_key_seen<=0;dynamic_effective_seen<=0; end
+            else begin
+                dynamic_key_seen<=1;dynamic_id_seen<=s_side[127:64];dynamic_epoch_seen<=input_source_epoch;dynamic_tag_seen<=s_side[191:128];
+                if(!same_dynamic_key) dynamic_effective_seen<=0;
+                if(first_dynamic_valid && (!same_dynamic_key || !dynamic_effective_seen)) begin
+                    dynamic_effective_seen<=1;dynamic_effective<=s_side[63:0];
+                end
+            end
+        end
+    end
     logic signed [15:0] in_i[0:7], in_q[0:7];
     logic signed [17:0] real_q[0:7], imag_q[0:7], re[0:7], im[0:7];
     logic signed [33:0] ir[0:7], qi[0:7], ii[0:7], qr[0:7];
@@ -403,8 +506,8 @@ module feng_spectral_rotate (
                 imag_q[g]<=imag_table[coeff_address];
             end
             if (valid_pipe[1]) begin
-                re[g]<=unity1 ? 18'sd65536 : real_q[g];
-                im[g]<=unity1 ? 18'sd0 : imag_q[g];
+                re[g]<=dynamic1 ? $signed(dynamic_re1[g*18+:18]) : unity1 ? 18'sd65536 : real_q[g];
+                im[g]<=dynamic1 ? $signed(dynamic_im1[g*18+:18]) : unity1 ? 18'sd0 : imag_q[g];
                 in_i[g]<=$signed(data1[g*32+:16]); in_q[g]<=$signed(data1[g*32+16+:16]);
             end
             if (valid_pipe[2]) begin
@@ -424,13 +527,14 @@ module feng_spectral_rotate (
         assign clipped[g]=result_i[16] | result_q[16];
         logic [1:0] clip_increment;
         wire [32:0] next_count={1'b0,clip_counts[g*32+:32]}+{31'd0,clip_increment};
+        always_ff @(posedge clk) if(valid_pipe[5])
+            m_data[g*32+:32]<={result_q[15:0],result_i[15:0]};
         always_ff @(posedge clk or negedge rst_n) begin
             if (!rst_n) begin
-                m_data[g*32+:32]<=0; clip_counts[g*32+:32]<=0; clip_increment<=0;
+                clip_counts[g*32+:32]<=0; clip_increment<=0;
             end else if (clear) begin clip_counts[g*32+:32]<=0; clip_increment<=0; end
             else begin
                 clip_increment<=valid_pipe[5] ? {1'b0,result_i[16]}+{1'b0,result_q[16]} : 2'd0;
-                if (valid_pipe[5]) m_data[g*32+:32]<={result_q[15:0],result_i[15:0]};
                 // Count the registered component flags on the next clock;
                 // rounding and the saturating 32-bit increment never cascade.
                 if (clip_increment!=0) clip_counts[g*32+:32]<=next_count[32] ? 32'hffffffff : next_count[31:0];
@@ -444,22 +548,25 @@ module feng_spectral_rotate (
         if (s_valid) begin
             coeff_address<={s_side[64],s_bin}; data0<=s_data;
             unity0<=s_side[127:64] == 0;
+            dynamic0<=dynamic_mode === 1'b1; dynamic_re0<=dynamic_re; dynamic_im0<=dynamic_im;
         end
-        if (valid_pipe[0]) begin data1<=data0; unity1<=unity0; end
+        if (valid_pipe[0]) begin data1<=data0; unity1<=unity0; dynamic1<=dynamic0; dynamic_re1<=dynamic_re0; dynamic_im1<=dynamic_im0; end
         bin_pipe[0]<=s_bin; sides[0]<=s_side;
+        if(use_dynamic) sides[0][255:192]<=selected_effective;
         for (j=1;j<6;j=j+1) begin bin_pipe[j]<=bin_pipe[j-1]; sides[j]<=sides[j-1]; end
+        m_bin<=bin_pipe[5];m_side<=sides[5];
+        if(valid_pipe[5] && |clipped) m_side[319:288]<=sides[5][319:288] | 32'd8;
     end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            valid_pipe<=0; last_pipe<=0; m_valid<=0; m_last<=0; m_bin<=0; m_side<=0;
+            valid_pipe<=0; last_pipe<=0; m_valid<=0; m_last<=0;
             req_sync<=0; ack<=0; effective_sample0<=0;
         end else begin
             req_sync<={req_sync[0],request};
             if (clear) begin valid_pipe<=0; last_pipe<=0; m_valid<=0; m_last<=0; end
             else begin
                 valid_pipe<={valid_pipe[4:0],s_valid}; last_pipe<={last_pipe[4:0],s_last};
-                m_valid<=valid_pipe[5]; m_last<=last_pipe[5]; m_bin<=bin_pipe[5]; m_side<=sides[5];
-                if (valid_pipe[5] && |clipped) m_side[319:288]<=sides[5][319:288] | 32'd8;
+                m_valid<=valid_pipe[5]; m_last<=last_pipe[5];
                 if (valid_pipe[5] && bin_pipe[5] == 0 && sides[5][288] &&
                     sides[5][127:64] == cfg_id) begin
                     effective_sample0<=sides[5][255:192]; ack<=req_sync[1];

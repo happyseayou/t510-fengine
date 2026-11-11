@@ -18,6 +18,9 @@ esac
 
 VERIFY_ARGS=(--metadata "${METADATA}" --catalog "${CATALOG}" \
   --bitstream "${OVERLAY_DIR}/t510_fengine.bit")
+if [[ -f "${ROOT}/config/t510/current_build.json" ]]; then
+  VERIFY_ARGS+=(--source-build "${ROOT}/config/t510/current_build.json")
+fi
 if [[ "${MODE}" == "--build-only" ]]; then
   VERIFY_ARGS+=(--allow-unqualified)
 else
@@ -54,6 +57,9 @@ install -m 0644 "${ROOT}/python/t510_fengine.py" "${STAGE}/python/t510_fengine.p
 install -m 0644 "${ROOT}/python/t510_scaling.py" "${STAGE}/python/t510_scaling.py"
 install -m 0644 "${ROOT}/python/t510_gain.py" "${STAGE}/python/t510_gain.py"
 install -m 0644 "${ROOT}/python/t510_correction.py" "${STAGE}/python/t510_correction.py"
+for module in t510_tracking t510_science_wire t510_science_control t510_time_mapping; do
+  install -m 0644 "${ROOT}/python/${module}.py" "${STAGE}/python/${module}.py"
+done
 install -m 0644 "${ROOT}/python/t510_mts_target.py" "${STAGE}/python/t510_mts_target.py"
 install -m 0644 "${ROOT}/python/t510_clock.py" "${STAGE}/python/t510_clock.py"
 install -m 0644 "${ROOT}/python/t510_ams.py" "${STAGE}/python/t510_ams.py"
