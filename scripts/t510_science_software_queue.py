@@ -64,7 +64,7 @@ def run(out):
   agent=ROOT/'rust/t510_board_agent/target/aarch64-unknown-linux-musl/release/t510-board-agent'
   step('stage-board-binary',['rsync','-a',agent,HOSTS['board']+':/home/xilinx/.cache/t510-agent-candidate/t510-board-agent'])
   # Images finish building while the old control plane still runs.
-  step('hub-images',ssh('hub','cd /var/cache/center-hub-candidate && docker compose --env-file /etc/center-hub/hub.env config --quiet && docker compose --env-file /etc/center-hub/hub.env build hub-api center-hub-mcp web'))
+  step('hub-images',ssh('hub','bash /var/cache/center-hub-candidate/deploy/build-hub.sh /var/cache/center-hub-candidate'))
   commands=f'''set -eu
 export PATH="$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH"
 export CUDA_HOME=/usr/local/cuda XENGINE_CUDA_ARCHITECTURES=121 CARGO_BUILD_JOBS=4
