@@ -11,6 +11,23 @@ from scripts.t510_correction_real_ip_check import (ROOT, PROOF_CHECKS, check_pro
 
 
 class DigitalProofTests(unittest.TestCase):
+    def test_failed_run_evidence_survives_in_place_report_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory);run=base/'demo-ant.runs/impl_1';run.mkdir(parents=True)
+            report=run/'current_placed_hierarchy.rpt';report.write_text('failed placement')
+            checkpoint=run/'current_placed_resource_error.dcp';checkpoint.write_bytes(b'failed checkpoint')
+            script='source {'+str(ROOT/'scripts/t510_correction_verified_build.tcl')+'}\n'
+            script+='set ::t510_correction_build::root {'+str(base)+'}\n'
+            script+='set ::t510_correction_build::out {'+str(base/'queue')+'}\n'
+            script+='set ::t510_correction_build::queue_started 0\n::t510_correction_build::preserve_failure\n'
+            result=subprocess.run(['tclsh'],input=script,text=True,capture_output=True)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            copied=base/'queue/failure-artifacts/impl_1'
+            self.assertNotEqual(report.stat().st_ino,(copied/report.name).stat().st_ino)
+            report.write_text('next run');checkpoint.write_bytes(b'next checkpoint')
+            self.assertEqual((copied/report.name).read_text(),'failed placement')
+            self.assertEqual((copied/checkpoint.name).read_bytes(),b'failed checkpoint')
+
     def test_profile_worker_runs_the_required_cases_and_marks_release_scope(self):
         for profile in ('iteration','qualification'):
             with self.subTest(profile=profile),tempfile.TemporaryDirectory() as directory:

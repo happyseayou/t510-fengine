@@ -145,7 +145,9 @@ proc ::t510_correction_build::preserve_failure {} {
             if {[file mtime $file]<$queue_started} {continue}
             set copy [file join $target [file tail $file]]
             if {![file exists $copy]} {
-                if {[catch {file link -hard $copy $file}]} {file copy $file $copy}
+                # A later run may truncate a same-named report in place.
+                # Evidence must not share its inode with mutable run output.
+                file copy $file $copy
             }
             lappend entries [list path $copy bytes [file size $copy] mtime [file mtime $copy]]
         }

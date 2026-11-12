@@ -7,6 +7,26 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 HEADER='WNS(ns) TNS(ns) TNS Failing Endpoints TNS Total Endpoints WHS(ns) THS(ns) THS Failing Endpoints THS Total Endpoints WPWS(ns) TPWS(ns) TPWS Failing Endpoints TPWS Total Endpoints'
 class TimingGateTests(unittest.TestCase):
+    def test_placed_budget_preserves_failed_placement_without_relaxing_limit(self):
+        for used in (44966,45186,45187,45920):
+            with self.subTest(used=used), tempfile.TemporaryDirectory() as temp:
+                script='''
+proc report_utilization args {return {| CLB | USED | 0 | 0 | 53160 | 0 |}}
+proc report_design_analysis args {}
+proc report_timing args {}
+proc get_cells args {return {}}
+proc write_checkpoint args {
+    set f [open [lindex $args end] w];puts $f {placed evidence};close $f
+}
+'''.replace('USED',str(used))
+                script+='if {[catch {source {'+str(ROOT/'scripts/t510_placed_resource_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
+                r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
+                failed=used>45186
+                self.assertEqual(r.returncode!=0,failed,r.stdout+r.stderr)
+                self.assertEqual((Path(temp)/'current_placed_resource_error.dcp').exists(),failed)
+                self.assertIn(str(used),(Path(temp)/'current_placed_utilization.rpt').read_text())
+                if failed:self.assertIn('85% placement budget',r.stdout)
+
     def post_route_hook(self, count):
         with tempfile.TemporaryDirectory() as temp:
             text='incomplete report' if count is None else '# of nets with routing errors.......... : '+str(count)+' :'

@@ -9,7 +9,10 @@ module science_cordic (
     output logic signed [17:0] cos_q16, sin_q16
 );
     localparam integer STAGES=24;
-    logic signed [31:0] x[0:STAGES], y[0:STAGES], z[0:STAGES];
+    // Spare DSP ALUs replace the fabric coordinate carry chains without
+    // changing the number of pipeline stages or the 32-bit wrap semantics.
+    (* use_dsp="yes" *) logic signed [31:0] x[0:STAGES], y[0:STAGES];
+    logic signed [31:0] z[0:STAGES];
     logic [STAGES:0] valid, cardinal;
     logic [1:0] quadrant[0:STAGES];
     function automatic signed [31:0] atan_turns(input integer index);
@@ -54,16 +57,18 @@ module science_cordic (
     end
     genvar g;
     generate for(g=0;g<STAGES;g=g+1) begin : iteration
+        // Explicit two's-complement add/subtract permits one DSP ALU per
+        // coordinate even with production resource sharing disabled. All
+        // operations still wrap at exactly 32 bits.
+        wire subtract_x = !z[g][31];
+        wire subtract_y = z[g][31];
+        wire [31:0] x_operand = $signed(y[g]) >>> g;
+        wire [31:0] y_operand = $signed(x[g]) >>> g;
+        wire [31:0] z_operand = z[g][31] ? atan_turns(g) : -atan_turns(g);
         always_ff @(posedge clk) begin
-            if (!z[g][31]) begin
-                x[g+1]<=x[g]-(y[g] >>> g);
-                y[g+1]<=y[g]+(x[g] >>> g);
-                z[g+1]<=z[g]-atan_turns(g);
-            end else begin
-                x[g+1]<=x[g]+(y[g] >>> g);
-                y[g+1]<=y[g]-(x[g] >>> g);
-                z[g+1]<=z[g]+atan_turns(g);
-            end
+            x[g+1] <= x[g] + (x_operand ^ {32{subtract_x}}) + subtract_x;
+            y[g+1] <= y[g] + (y_operand ^ {32{subtract_y}}) + subtract_y;
+            z[g+1] <= z[g] + z_operand;
             cardinal[g+1]<=cardinal[g]; quadrant[g+1]<=quadrant[g];
         end
     end endgenerate

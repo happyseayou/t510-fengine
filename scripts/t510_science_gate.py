@@ -55,6 +55,22 @@ def coefficient_vectors(output):
     (output/'science_coeff_expected.mem').write_text('\n'.join(expected)+'\n')
 
 
+def cordic_vectors(output):
+    """Independent scalar oracle, including quantized quadrant boundaries."""
+    from python.t510_tracking import cordic
+    rng=random.Random(0xC039)
+    phases=[]
+    for quadrant in range(4):
+        for offset in (-2**32-1,-2**32,-1,0,1,2**32-1,2**32,2**32+1):
+            phases.append(((quadrant<<62)+offset)&((1<<64)-1))
+    phases += [rng.getrandbits(64) for _ in range(16384-len(phases))]
+    rows=[]
+    for phase in phases:
+        x,y=cordic(phase)
+        rows.append(f'{(phase<<36)|((y&0x3ffff)<<18)|(x&0x3ffff):025x}')
+    (output/'science_cordic_vectors.mem').write_text('\n'.join(rows)+'\n')
+
+
 def aa_vectors(output):
     """Independent causal 55-tap oracle; no RTL helper or symmetric tree."""
     h=[-8,0,27,0,-67,0,144,0,-277,0,490,0,-817,0,1301,0,-2006,0,3043,0,-4631,0,
@@ -147,6 +163,7 @@ def run(output):
         execute('f-agent',['cargo','test','--manifest-path','rust/t510_board_agent/Cargo.toml','--lib'])
         execute('f-receiver',['cargo','test','--manifest-path','rust/t510_time_rx/Cargo.toml','--lib','--bin','t510_time_rx'])
         coefficient_vectors(output)
+        cordic_vectors(output)
         aa_vectors(output)
         benches={
             'tb_science_aa_dsp':['science_decim2_halfband_aa.sv'],
@@ -156,6 +173,7 @@ def run(output):
             'tb_science_arithmetic':['science_model_reader.sv'],
             'tb_science_f_model_numeric':['science_model_reader.sv'],
             'tb_science_coefficients':['science_cordic.sv','science_spectral_coefficients.sv'],
+            'tb_science_cordic_vectors':['science_cordic.sv'],
             'tb_science_timing_capture':['science_timing_capture.sv'],
             'tb_science_model_contract':['science_model_reader.sv'],
             'tb_science_queue_contract':['science_model_queue.sv','science_model_reader.sv'],
