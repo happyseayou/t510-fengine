@@ -1079,6 +1079,19 @@ module feng_channelizer_4096_streaming #(
                 wire coeff_we = coeff_write_accept &&
                                 (shadow_bank == coeff_bank_idx[0]) &&
                                 (coeff_write_tap == coeff_tap_idx[2:0]);
+                // Localize the slow programming bus at each bank/tap. Keep
+                // these payload registers distinct so synthesis cannot merge
+                // them back into one long, device-wide BRAM write net.
+                (* DONT_TOUCH="true" *) logic [17:0] coeff_write_data_local;
+                (* DONT_TOUCH="true" *) logic [11:0] coeff_write_address_local;
+                logic coeff_write_valid_local;
+                always_ff @(posedge clk) begin
+                    coeff_write_data_local<=coeff_data;
+                    coeff_write_address_local<=coeff_write_phase;
+                end
+                always_ff @(posedge clk or negedge rst_n)
+                    if(!rst_n) coeff_write_valid_local<=0;
+                    else coeff_write_valid_local<=coeff_we;
                 xpm_memory_sdpram #(
                     .ADDR_WIDTH_A(12),
                     .ADDR_WIDTH_B(12),
@@ -1107,11 +1120,11 @@ module feng_channelizer_4096_streaming #(
                     .dbiterrb(),
                     .doutb(coeff_dout[coeff_bank_idx][coeff_tap_idx]),
                     .sbiterrb(),
-                    .addra(coeff_write_phase),
+                    .addra(coeff_write_address_local),
                     .addrb(gen_frame_mem[coeff_tap_idx].frame_read_address),
                     .clka(clk),
                     .clkb(clk),
-                    .dina(coeff_data),
+                    .dina(coeff_write_data_local),
                     .ena(1'b1),
                     .enb(gen_frame_mem[coeff_tap_idx].frame_read_valid && pfb_pipe_advance),
                     .injectdbiterra(1'b0),
@@ -1119,7 +1132,7 @@ module feng_channelizer_4096_streaming #(
                     .regceb(pfb_pipe_advance),
                     .rstb(1'b0),
                     .sleep(1'b0),
-                    .wea(coeff_we)
+                    .wea(coeff_write_valid_local)
                 );
             end
         end

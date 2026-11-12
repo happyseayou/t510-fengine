@@ -428,16 +428,17 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
     output logic [SIDE_W-1:0] m_side, output logic m_valid, m_last
 );
     (* ASYNC_REG="TRUE" *) logic [1:0] req_sync;
-    // Ingress -> RAM read -> operands -> products -> sums -> rounded -> output.
-    // RAM addresses/enables and DSP operands are all registered independently.
-    (* max_fanout=32 *) logic [5:0] valid_pipe;
-    logic [5:0] last_pipe;
-    logic [11:0] bin_pipe[0:5];
-    logic [SIDE_W-1:0] sides[0:5];
+    // Ingress -> RAM read -> RAM output -> operands -> products -> sums ->
+    // rounded -> output. The RAM landing stage separates clock-to-output and
+    // coefficient selection, preserving one complex vector per clock.
+    (* max_fanout=32 *) logic [6:0] valid_pipe;
+    logic [6:0] last_pipe;
+    logic [11:0] bin_pipe[0:6];
+    logic [SIDE_W-1:0] sides[0:6];
     logic [12:0] coeff_address;
-    logic unity0, unity1, dynamic0, dynamic1;
-    logic [143:0] dynamic_re0, dynamic_re1, dynamic_im0, dynamic_im1;
-    logic [255:0] data0, data1;
+    logic unity0, unity1, unity2, dynamic0, dynamic1, dynamic2;
+    logic [143:0] dynamic_re0, dynamic_re1, dynamic_re2, dynamic_im0, dynamic_im1, dynamic_im2;
+    logic [255:0] data0, data1, data2;
     // Dynamic effective time is observed at the first parameter-window VALID
     // bin zero, not assumed equal to the segment reference. The combinational
     // bypass gives bin zero exactly the same identity as all following bins.
@@ -473,6 +474,7 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
     end
     logic signed [15:0] in_i[0:7], in_q[0:7];
     logic signed [17:0] real_q[0:7], imag_q[0:7], re[0:7], im[0:7];
+    logic signed [17:0] real_hold[0:7], imag_hold[0:7];
     logic signed [33:0] ir[0:7], qi[0:7], ii[0:7], qr[0:7];
     logic signed [34:0] sum_i[0:7], sum_q[0:7];
     logic signed [19:0] rounded_i[0:7], rounded_q[0:7];
@@ -506,19 +508,22 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
                 imag_q[g]<=imag_table[coeff_address];
             end
             if (valid_pipe[1]) begin
-                re[g]<=dynamic1 ? $signed(dynamic_re1[g*18+:18]) : unity1 ? 18'sd65536 : real_q[g];
-                im[g]<=dynamic1 ? $signed(dynamic_im1[g*18+:18]) : unity1 ? 18'sd0 : imag_q[g];
-                in_i[g]<=$signed(data1[g*32+:16]); in_q[g]<=$signed(data1[g*32+16+:16]);
+                real_hold[g]<=real_q[g];imag_hold[g]<=imag_q[g];
             end
             if (valid_pipe[2]) begin
+                re[g]<=dynamic2 ? $signed(dynamic_re2[g*18+:18]) : unity2 ? 18'sd65536 : real_hold[g];
+                im[g]<=dynamic2 ? $signed(dynamic_im2[g*18+:18]) : unity2 ? 18'sd0 : imag_hold[g];
+                in_i[g]<=$signed(data2[g*32+:16]); in_q[g]<=$signed(data2[g*32+16+:16]);
+            end
+            if (valid_pipe[3]) begin
                 ir[g]<=in_i[g]*re[g]; qi[g]<=in_q[g]*im[g];
                 ii[g]<=in_i[g]*im[g]; qr[g]<=in_q[g]*re[g];
             end
-            if (valid_pipe[3]) begin
+            if (valid_pipe[4]) begin
                 sum_i[g]<=$signed({ir[g][33],ir[g]})-$signed({qi[g][33],qi[g]});
                 sum_q[g]<=$signed({ii[g][33],ii[g]})+$signed({qr[g][33],qr[g]});
             end
-            if (valid_pipe[4]) begin
+            if (valid_pipe[5]) begin
                 rounded_i[g]<=symmetric_round(sum_i[g]);
                 rounded_q[g]<=symmetric_round(sum_q[g]);
             end
@@ -527,14 +532,14 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
         assign clipped[g]=result_i[16] | result_q[16];
         logic [1:0] clip_increment;
         wire [32:0] next_count={1'b0,clip_counts[g*32+:32]}+{31'd0,clip_increment};
-        always_ff @(posedge clk) if(valid_pipe[5])
+        always_ff @(posedge clk) if(valid_pipe[6])
             m_data[g*32+:32]<={result_q[15:0],result_i[15:0]};
         always_ff @(posedge clk or negedge rst_n) begin
             if (!rst_n) begin
                 clip_counts[g*32+:32]<=0; clip_increment<=0;
             end else if (clear) begin clip_counts[g*32+:32]<=0; clip_increment<=0; end
             else begin
-                clip_increment<=valid_pipe[5] ? {1'b0,result_i[16]}+{1'b0,result_q[16]} : 2'd0;
+                clip_increment<=valid_pipe[6] ? {1'b0,result_i[16]}+{1'b0,result_q[16]} : 2'd0;
                 // Count the registered component flags on the next clock;
                 // rounding and the saturating 32-bit increment never cascade.
                 if (clip_increment!=0) clip_counts[g*32+:32]<=next_count[32] ? 32'hffffffff : next_count[31:0];
@@ -551,11 +556,12 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
             dynamic0<=dynamic_mode === 1'b1; dynamic_re0<=dynamic_re; dynamic_im0<=dynamic_im;
         end
         if (valid_pipe[0]) begin data1<=data0; unity1<=unity0; dynamic1<=dynamic0; dynamic_re1<=dynamic_re0; dynamic_im1<=dynamic_im0; end
+        if (valid_pipe[1]) begin data2<=data1; unity2<=unity1; dynamic2<=dynamic1; dynamic_re2<=dynamic_re1; dynamic_im2<=dynamic_im1; end
         bin_pipe[0]<=s_bin; sides[0]<=s_side;
         if(use_dynamic) sides[0][255:192]<=selected_effective;
-        for (j=1;j<6;j=j+1) begin bin_pipe[j]<=bin_pipe[j-1]; sides[j]<=sides[j-1]; end
-        m_bin<=bin_pipe[5];m_side<=sides[5];
-        if(valid_pipe[5] && |clipped) m_side[319:288]<=sides[5][319:288] | 32'd8;
+        for (j=1;j<7;j=j+1) begin bin_pipe[j]<=bin_pipe[j-1]; sides[j]<=sides[j-1]; end
+        m_bin<=bin_pipe[6];m_side<=sides[6];
+        if(valid_pipe[6] && |clipped) m_side[319:288]<=sides[6][319:288] | 32'd8;
     end
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -565,11 +571,11 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
             req_sync<={req_sync[0],request};
             if (clear) begin valid_pipe<=0; last_pipe<=0; m_valid<=0; m_last<=0; end
             else begin
-                valid_pipe<={valid_pipe[4:0],s_valid}; last_pipe<={last_pipe[4:0],s_last};
-                m_valid<=valid_pipe[5]; m_last<=last_pipe[5];
-                if (valid_pipe[5] && bin_pipe[5] == 0 && sides[5][288] &&
-                    sides[5][127:64] == cfg_id) begin
-                    effective_sample0<=sides[5][255:192]; ack<=req_sync[1];
+                valid_pipe<={valid_pipe[5:0],s_valid}; last_pipe<={last_pipe[5:0],s_last};
+                m_valid<=valid_pipe[6]; m_last<=last_pipe[6];
+                if (valid_pipe[6] && bin_pipe[6] == 0 && sides[6][288] &&
+                    sides[6][127:64] == cfg_id) begin
+                    effective_sample0<=sides[6][255:192]; ack<=req_sync[1];
                 end
             end
         end

@@ -20,6 +20,10 @@ module science_model_reader #(
     logic [5:0] consumed;
     logic [7:0] index;
     logic [1:0] state;
+    // A dedicated BRAM landing register keeps the cascaded queue RAM read
+    // from directly driving every lane's descriptor bank at 322 MHz.
+    logic [31:0] read_word;
+    always_ff @(posedge clk) read_word<=rd_data;
     assign rd_addr={consumed[4:0],index};
     wire [5:0] next_consumed=consumed+1;
     always_ff @(posedge clk or negedge rst_n) begin
@@ -39,27 +43,28 @@ module science_model_reader #(
                 if(take) pending<=0;
                 case(state)
                     0: if(!pending && consumed_gray!=publish_sync) begin index<=0; state<=1; end
-                    1: state<=2; // synchronous RAM address -> registered data
-                    2: begin
+                    1: state<=2; // synchronous RAM address -> data
+                    2: state<=3; // local landing register -> descriptor copy
+                    3: begin
                         case(index)
-                            2: plan_tag[31:0]<=rd_data; 3: plan_tag[63:32]<=rd_data;
-                            4: segment_id[31:0]<=rd_data; 5: segment_id[63:32]<=rd_data;
-                            6: reference_offset[31:0]<=rd_data; 7: reference_offset[63:32]<=rd_data;
-                            8: until_offset[31:0]<=rd_data; 9: until_offset[63:32]<=rd_data;
-                            10: source_epoch[31:0]<=rd_data; 11: source_epoch[63:32]<=rd_data;
-                            12: source_model_id[31:0]<=rd_data; 13: source_model_id[63:32]<=rd_data;
-                            14: config_crc<=rd_data; 15: sample_rate_msps<=rd_data;
+                            2: plan_tag[31:0]<=read_word; 3: plan_tag[63:32]<=read_word;
+                            4: segment_id[31:0]<=read_word; 5: segment_id[63:32]<=read_word;
+                            6: reference_offset[31:0]<=read_word; 7: reference_offset[63:32]<=read_word;
+                            8: until_offset[31:0]<=read_word; 9: until_offset[63:32]<=read_word;
+                            10: source_epoch[31:0]<=read_word; 11: source_epoch[63:32]<=read_word;
+                            12: source_model_id[31:0]<=read_word; 13: source_model_id[63:32]<=read_word;
+                            14: config_crc<=read_word; 15: sample_rate_msps<=read_word;
                             default: begin end
                         endcase
                         for(integer c=0;c<8;c=c+1) begin
-                            if(index==16+SOURCE_BANK*64+c*8) delay_q48[c*64+:32]<=rd_data;
-                            if(index==17+SOURCE_BANK*64+c*8) delay_q48[c*64+32+:32]<=rd_data;
-                            if(index==18+SOURCE_BANK*64+c*8) delay_rate_q48[c*64+:32]<=rd_data;
-                            if(index==19+SOURCE_BANK*64+c*8) delay_rate_q48[c*64+32+:32]<=rd_data;
-                            if(index==20+SOURCE_BANK*64+c*8) phase_u64[c*64+:32]<=rd_data;
-                            if(index==21+SOURCE_BANK*64+c*8) phase_u64[c*64+32+:32]<=rd_data;
-                            if(index==22+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+:32]<=rd_data;
-                            if(index==23+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+32+:32]<=rd_data;
+                            if(index==16+SOURCE_BANK*64+c*8) delay_q48[c*64+:32]<=read_word;
+                            if(index==17+SOURCE_BANK*64+c*8) delay_q48[c*64+32+:32]<=read_word;
+                            if(index==18+SOURCE_BANK*64+c*8) delay_rate_q48[c*64+:32]<=read_word;
+                            if(index==19+SOURCE_BANK*64+c*8) delay_rate_q48[c*64+32+:32]<=read_word;
+                            if(index==20+SOURCE_BANK*64+c*8) phase_u64[c*64+:32]<=read_word;
+                            if(index==21+SOURCE_BANK*64+c*8) phase_u64[c*64+32+:32]<=read_word;
+                            if(index==22+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+:32]<=read_word;
+                            if(index==23+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+32+:32]<=read_word;
                         end
                         if(index==143) begin
                             pending<=1; consumed<=next_consumed;

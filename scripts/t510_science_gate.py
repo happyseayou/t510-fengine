@@ -159,6 +159,7 @@ def run(output):
             'tb_science_timing_capture':['science_timing_capture.sv'],
             'tb_science_model_contract':['science_model_reader.sv'],
             'tb_science_queue_contract':['science_model_queue.sv','science_model_reader.sv'],
+            'tb_science_model_reader_copy':['science_model_reader.sv'],
             'tb_science_effective':['fengine_correction.sv'],
             'tb_science_pfb_metadata':['pfb_channelizer.sv'],
         }
