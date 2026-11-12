@@ -231,7 +231,9 @@ module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PRE
     // A two-entry FIFO cuts the PFB READY -> ring address/metadata path.
     // It preserves one accepted beat per cycle; READY depends only on local
     // registered occupancy, never combinationally on downstream READY.
-    axis512_register_slice #(.DATA_W(1088+EXTRA_W),.KEEP_W(8),.DEPTH(2)) u_output_fifo (
+    // Capacity two needs exactly two count bits. The generic five-bit default
+    // left unreachable upper bits on the high-fanout ring advance/CE path.
+    axis512_register_slice #(.DATA_W(1088+EXTRA_W),.KEEP_W(8),.DEPTH(2),.COUNT_W(2)) u_output_fifo (
         .clk(clk),.rst_n(rst_n),.clear(clear),
         .s_axis_tdata({aligned_extra,aligned_sample0,aligned_data}),
         .s_axis_tkeep(8'hff),.s_axis_tvalid(aligned_valid),.s_axis_tlast(1'b0),
