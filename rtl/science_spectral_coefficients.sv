@@ -10,23 +10,25 @@ module science_spectral_coefficients (
     output wire [1407:0] m_side, output wire m_valid, m_last,
     output wire [143:0] coefficients_re, coefficients_im
 );
-    localparam integer DELAY=28;
+    localparam integer DELAY=29;
     logic [255:0] data_pipe[0:DELAY-1];
     logic [11:0] bin_pipe[0:DELAY-1];
     logic [1407:0] side_pipe[0:DELAY-1];
     logic [DELAY-1:0] last_pipe;
-    logic valid0, valid1;
+    logic ingress_valid, valid0, valid1;
     wire [7:0] coefficient_valid;
-    wire signed [12:0] signed_bin={s_bin[11],s_bin};
+    // The frame identity comes from a distributed RAM/mux. Land it before
+    // the per-lane DSP multiply; keep the entire beat on the same pipeline.
+    wire signed [12:0] signed_bin={bin_pipe[0][11],bin_pipe[0]};
     genvar g;
     generate for(g=0;g<8;g=g+1) begin : lane
         logic signed [29:0] bin_delay;
         logic [63:0] centre, angle;
-        wire signed [16:0] fine=s_side[64+512+g*32+:17];
+        wire signed [16:0] fine=side_pipe[0][64+512+g*32+:17];
         wire signed [63:0] product={{34{bin_delay[29]}},bin_delay};
         always_ff @(posedge clk) begin
             bin_delay<=fine*signed_bin;
-            centre<=s_side[64+768+g*64+:64];
+            centre<=side_pipe[0][64+768+g*64+:64];
             angle<=centre-(product<<36);
         end
         science_cordic u_cordic(.clk(clk),.rst_n(rst_n),.clear(clear),
@@ -41,9 +43,9 @@ module science_spectral_coefficients (
         end
     end
     always_ff @(posedge clk or negedge rst_n) begin
-        if(!rst_n) begin valid0<=0; valid1<=0; last_pipe<=0; end
-        else if(clear) begin valid0<=0; valid1<=0; last_pipe<=0; end
-        else begin valid0<=s_valid; valid1<=valid0; last_pipe<={last_pipe[DELAY-2:0],s_last}; end
+        if(!rst_n) begin ingress_valid<=0; valid0<=0; valid1<=0; last_pipe<=0; end
+        else if(clear) begin ingress_valid<=0; valid0<=0; valid1<=0; last_pipe<=0; end
+        else begin ingress_valid<=s_valid; valid0<=ingress_valid; valid1<=valid0; last_pipe<={last_pipe[DELAY-2:0],s_last}; end
     end
     assign m_data=data_pipe[DELAY-1]; assign m_bin=bin_pipe[DELAY-1];
     assign m_side=side_pipe[DELAY-1]; assign m_valid=coefficient_valid[0]; assign m_last=last_pipe[DELAY-1];

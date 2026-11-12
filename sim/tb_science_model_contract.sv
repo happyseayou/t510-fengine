@@ -27,7 +27,9 @@ begin repeat(10)@(negedge clk);sample0=value;frame_accept=1;@(negedge clk);frame
 task next_model;
 begin @(negedge clk);id=2;ref_offset=8192;until_offset=16384;sourceid=12;pending=1;delay[63:0]=64'h0001000000000000;phase[63:0]=64'h4000000000000000;end endtask
 initial begin
- load_first();frame(100);
+ load_first();frame(96);
+ if(active||expired||time_invalid)$fatal(1,"pre-origin frame changed scientific state");
+ frame(100);
  if(delay_q16[31:0]!=1 || phase_out[63:0]!=64'd268435456)$fatal(1,"per raw tick rate failed");
  next_model();frame(4196);
  if(model_id!=2 || reference_sample0!=8292 || valid_until_sample0!=16484 || source_model_id!=12 || delay_q16[31:0]!=65536 || phase_out[63:0]!=64'h4000000000000000)$fatal(1,"continuous model boundary mismatch");

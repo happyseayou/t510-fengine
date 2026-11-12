@@ -22,7 +22,7 @@ module science_model_reader #(
     logic [1:0] state;
     // A dedicated BRAM landing register keeps the cascaded queue RAM read
     // from directly driving every lane's descriptor bank at 322 MHz.
-    logic [31:0] read_word;
+    (* DONT_TOUCH="true" *) logic [31:0] read_word;
     always_ff @(posedge clk) read_word<=rd_data;
     assign rd_addr={consumed[4:0],index};
     wire [5:0] next_consumed=consumed+1;
@@ -150,6 +150,10 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
     logic arm_seen, cancel_seen, reset_seen, have_model, waiting_next;
     logic [63:0] relative_time, relative_ref, relative_until;
     logic [63:0] last_sample0;
+    // This payload is consulted only after a qualified frame sets active.
+    // Capturing every frame boundary keeps the 64-bit time comparison off
+    // its wide CE tree; rejected frames still latch the same fault state.
+    always_ff @(posedge clk) if(frame_accept) last_sample0<=frame_sample0;
     logic [31:0] rate;
     logic signed [63:0] delays[0:7], delay_steps[0:7];
     logic [63:0] phases[0:7], phase_steps[0:7];
@@ -234,7 +238,7 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
         if(!rst_n) begin
             arm_sync<=0; cancel_sync<=0; reset_sync<=0; arm_seen<=0; cancel_seen<=0; reset_seen<=0;
             take<=0; armed<=0; active<=0; expired<=0; time_invalid<=0; have_model<=0; waiting_next<=0;
-            origin_sample0<=0; relative_time<=0; relative_ref<=0; relative_until<=0; last_sample0<=0; rate<=320;
+            origin_sample0<=0; relative_time<=0; relative_ref<=0; relative_until<=0; rate<=320;
             frame_ticks<=4096;prepare_age<=5;
             load_pending<=0;advance_pending<=0;
             model_id<=0; model_tag<=0;
@@ -287,7 +291,7 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
                     else if(!have_model || prepare_age!=0 || !accepted_time_matches) begin
                         time_invalid<=1; active<=0; armed<=0;
                     end else begin
-                        active<=1; last_sample0<=frame_sample0;
+                        active<=1;
                         for(integer c=0;c<8;c=c+1) previous_coarse[c]<=coarse_codes[c];
                         relative_time<=relative_next;prepare_age<=5;
                         if(relative_next==relative_until) begin

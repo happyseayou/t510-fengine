@@ -6,8 +6,8 @@
 
 Hub→F固定补偿→X真实相关[软件交接队列](../../build/science-software-20261111T081918Z/state.json)7/7自动通过：[固定闭环摘要](../../build/science-software-20261111T081918Z/fixed-bridge-summary.json)相位误差≤0.428°、功率变化≤0.099dB、SNR≥51.98dB、相干幅度≥0.999992、稳定有效比例100%。仅证明320／220MHz固定接口与符号；连续跟踪及人工签核pending。
 
-core39上一[完整GUI链](../../build/science-tone-verified-20261111T145450Z/state.txt)FAILED于bitstream前时序门禁：CLB 44,309／53,160（83.35%）通过85%预算，合法布线路由错误0；最终WNS −0.247ns、TNS −140.517ns、setup失败1967端点，WHS +0.004ns、hold失败0。该版34项科学门禁、13项数字RTL及两组真实XFFT／官方模型通过。[失败报告及检查点](../../build/science-tone-verified-20261111T145450Z/review-snapshot/manifest.json)已独立保留，无合格新bitstream。
+core39最新[完整GUI链](../../build/science-tone-verified-20261112T043100Z/state.txt)FAILED于bitstream前setup门禁：WNS −0.074ns、TNS −18.886ns、568失败端点，较上轮−0.247ns／1967端点改善；WHS +0.001ns、hold失败0，合法布线路由错误0，CLB 44,966／53,160（84.59%）通过85%预算。此前数值、数字RTL和两组真实XFFT／官方模型通过，仍无合格新bitstream。[失败报告及检查点](../../build/science-tone-verified-20261112T043100Z/review-snapshot/manifest.json)已独立保留。
 
-[全部失败端点诊断](../../build/science-timing-20261112T042000Z/summary.json)完成：模型读取609端点，371条路径起于两项FIFO的冗余计数位。当前候选增加系数写本地副本、模型／旋转器BRAM落地流水，并将该FIFO计数收敛为2位；每拍吞吐、样本时间、数据／模型侧带及门槛保持。[短检查PASS](../../build/science-timing-20261112T042000Z/unit/result.json)：粗延迟序列／背压、旋转数值／饱和／生效时间、双时钟全部模型字段、复位、DAC控制和Vivado严格编译。[新完整GUI链](../../build/science-tone-verified-20261112T043100Z/state.txt)已确认健康启动（armed=1，memory_synth Running synth_design）；验证→综合→实现→bitstream自动接续、失败即停。[GUI确认](../../build/science-tone-verified-20261112T043100Z/healthy-handoff.json)后按规则停止轮询并交还控制。整机时序改善尚未验证。
+[568端点完整诊断](../../build/science-timing-20261112T093000Z/summary.json)定位：系数计算入口150、PFB输入载荷164、模型读取74、模型时序控制51及XFFT40端点。当前候选增加系数入口寄存、八路本地复位与注册释放屏障，保留模型BRAM外部落地寄存；输入载荷允许仅在无效／末cell时预装，时间载荷与有效状态判断分离。样本时基、每拍吞吐、参数身份及全部门槛保持。[短检查PASS](../../build/science-timing-20261112T093000Z/unit/result.json)：1024系数及侧带、八路复位／错开配置／吞吐、23种载荷控制组合、参考时刻前帧／非法跳变／续段、双时钟全部模型字段，简化及真实FFT两分支严格编译。新完整构建待提交；当前候选物理收敛尚未验证。
 
 完成仍需：新固件数字／物理门禁及发布、160／320完整单音自动资格（186阶段／3122秒正式录制）、独立复读和Hub人工复现签核；未达到条件不放宽阈值、不回退。标准入口见[控制合同](../../docs/science_control.md)，源和校时见[寄存器合同](../../docs/science_source_registers.md)。

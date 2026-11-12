@@ -1,3 +1,16 @@
+// Capture may be speculative only while the word is invalid, or on its final
+// consumed cell. Valid/ownership state stays in the serializer controller;
+// the wide payload CE does not need the global enable/config/READY decode.
+module feng_fill_word_payload #(parameter integer DATA_W=1024)(
+    input wire clk,word_valid,cell_fire,last_cell,last_frame_cell,prefetch_valid,
+    input wire [DATA_W-1:0] input_data,prefetch_data,
+    output logic [DATA_W-1:0] word_data
+);
+    wire load=!word_valid || (cell_fire && last_cell && !last_frame_cell);
+    always_ff @(posedge clk) if(load)
+        word_data<=word_valid && prefetch_valid ? prefetch_data : input_data;
+endmodule
+
 // Parameter-window validity only; no FFT/data arithmetic. Source restarts
 // always invalidate a mixed window, including fixed correction ID zero.
 module feng_window_metadata #(parameter integer TAPS=8)(
@@ -211,23 +224,30 @@ module t510_fengine_xfft_4096_8lane_streaming (
     wire [7:0] lane_cfg_tvalid;
     wire [7:0] lane_cfg_fire;
     wire [7:0] lane_cfg_done_next;
+    wire [7:0] lane_aresetn;
+    // Register the release barrier too: a combinational eight-lane reduction
+    // must not sit on every steady-state READY/VALID path.
+    logic all_lanes_released;
+    always_ff @(posedge aclk or negedge aresetn)
+        if(!aresetn) all_lanes_released<=0;
+        else all_lanes_released<=&lane_aresetn;
     wire       lane_cfg_new_transaction = s_axis_config_tvalid && !lane_cfg_seen_valid;
     wire [7:0] lane_cfg_done_base = lane_cfg_new_transaction ? 8'd0 : lane_cfg_done;
     wire all_lane_data_valid = &lane_m_axis_tvalid;
     wire all_lane_status_valid = &lane_status_tvalid;
 
-    assign lane_cfg_tvalid = {8{s_axis_config_tvalid}} & ~lane_cfg_done_base;
+    assign lane_cfg_tvalid = {8{s_axis_config_tvalid && all_lanes_released}} & ~lane_cfg_done_base;
     assign lane_cfg_fire = lane_cfg_tvalid & lane_cfg_tready;
     assign lane_cfg_done_next = lane_cfg_done_base | lane_cfg_fire;
-    assign s_axis_config_tready = s_axis_config_tvalid && (&lane_cfg_done_next);
+    assign s_axis_config_tready = all_lanes_released && s_axis_config_tvalid && (&lane_cfg_done_next);
     assign config_done_debug = lane_cfg_done_next;
     assign config_ready_debug = lane_cfg_tready;
-    assign s_axis_data_tready = &lane_data_tready;
+    assign s_axis_data_tready = all_lanes_released && (&lane_data_tready);
     assign lane_data_tvalid = {8{s_axis_data_tvalid && s_axis_data_tready}};
     assign lane_data_tlast = {8{s_axis_data_tlast}};
 
     always_ff @(posedge aclk) begin
-        if (!aresetn) begin
+        if (!all_lanes_released) begin
             lane_cfg_seen_valid <= 1'b0;
             lane_cfg_done <= 8'd0;
         end else if (!s_axis_config_tvalid) begin
@@ -266,6 +286,16 @@ module t510_fengine_xfft_4096_8lane_streaming (
     genvar lane;
     generate
         for (lane = 0; lane < 8; lane = lane + 1) begin : gen_lane_xfft
+            // Asynchronous assertion, two-clock synchronous release. Keep
+            // eight local final drivers rather than one device-wide reset
+            // net reaching every XFFT BRAM. Handshakes wait for all lanes.
+            (* ASYNC_REG="TRUE" *) logic reset_release_meta;
+            (* ASYNC_REG="TRUE", DONT_TOUCH="true" *) logic local_aresetn;
+            always_ff @(posedge aclk or negedge aresetn) begin
+                if(!aresetn) begin reset_release_meta<=0;local_aresetn<=0;end
+                else begin reset_release_meta<=1;local_aresetn<=reset_release_meta;end
+            end
+            assign lane_aresetn[lane]=local_aresetn;
             wire [11:0] lane_scale_schedule =
                 s_axis_config_tdata[(8 + lane*12) +: 12];
             wire [15:0] lane_config_tdata = {
@@ -281,7 +311,7 @@ module t510_fengine_xfft_4096_8lane_streaming (
 `else
                 .aclk(aclk),
 `endif
-                .aresetn(aresetn),
+                .aresetn(local_aresetn),
                 .s_axis_config_tdata(lane_config_tdata),
                 .s_axis_config_tvalid(lane_cfg_tvalid[lane]),
                 .s_axis_config_tready(lane_cfg_tready[lane]),
@@ -307,14 +337,14 @@ module t510_fengine_xfft_4096_8lane_streaming (
         end
     endgenerate
 
-    assign m_axis_data_tvalid = all_lane_data_valid;
+    assign m_axis_data_tvalid = all_lanes_released && all_lane_data_valid;
     assign m_axis_data_tlast = lane_m_axis_tlast[0] && (&lane_m_axis_tlast);
     assign m_axis_data_tuser = {
         lane_m_axis_ovflo,
         4'd0,
         lane_m_axis_tuser[11:0]
     };
-    assign m_axis_status_tvalid = all_lane_status_valid;
+    assign m_axis_status_tvalid = all_lanes_released && all_lane_status_valid;
     assign m_axis_status_tdata = {
         lane_status_tdata[7*8 +: 8],
         lane_status_tdata[6*8 +: 8],
@@ -530,7 +560,7 @@ module feng_channelizer_4096_streaming #(
         end
     end
 
-    logic [DATA_W-1:0] fill_word;
+    wire [DATA_W-1:0] fill_word;
     logic [1343:0] fill_frame_extra, prefetch_extra;
     (* ram_style="distributed" *) logic [1343:0] frame_extra_buf [0:PFB_TAPS-1];
     logic [1343:0] feed_extra;
@@ -627,6 +657,11 @@ module feng_channelizer_4096_streaming #(
     wire fill_cell_fire = fill_word_valid && fill_cell_allowed;
     wire fill_last_cell = (fill_subidx == (CELLS_PER_BEAT - 1));
     wire fill_last_frame_cell = fill_word_valid && fill_final_cell;
+    feng_fill_word_payload #(.DATA_W(DATA_W)) u_fill_payload(
+        .clk(clk),.word_valid(fill_word_valid),.cell_fire(fill_cell_fire),
+        .last_cell(fill_last_cell),.last_frame_cell(fill_last_frame_cell),
+        .prefetch_valid(prefetch_word_valid),.input_data(s_axis_tdata),
+        .prefetch_data(prefetch_word),.word_data(fill_word));
     // Do not prefetch across the 4096-cell frame boundary.  The next frame can
     // require a different backing buffer, and that ownership change is made
     // only when the current frame's final cell is committed.
@@ -1288,13 +1323,11 @@ module feng_channelizer_4096_streaming #(
             if(!fill_last_frame_cell) begin
                 if(fill_last_cell) begin
                     if(prefetch_word_valid) begin
-                        fill_word<=prefetch_word;
                         if((fill_bin_idx+12'd1)==12'd0) begin
                             fill_frame_sample0<=prefetch_sample0;
                             fill_frame_extra<=prefetch_extra;
                         end
                     end else if(input_word_fire) begin
-                        fill_word<=s_axis_tdata;
                         if((fill_bin_idx+12'd1)==12'd0) begin
                             fill_frame_sample0<=s_axis_sample0;
                             fill_frame_extra<=s_axis_extra;
@@ -1307,7 +1340,6 @@ module feng_channelizer_4096_streaming #(
                 end
             end
         end else if(input_word_fire) begin
-            fill_word<=s_axis_tdata;
             if(fill_first_cell) begin
                 fill_frame_sample0<=s_axis_sample0;
                 fill_frame_extra<=s_axis_extra;
