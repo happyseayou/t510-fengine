@@ -10,6 +10,6 @@ core39最新[完整GUI链](../../build/science-tone-verified-20261113T021515Z/st
 
 [全部端点分析](../../build/science-timing-20261113-afternoon/endpoint-summary.json)：当前主要为SPEC载荷606、粗延迟332、其他PFB267、模型读取237、F模型211；DAC单音发生器无失败端点。本轮针对模型BRAM级联／描述符扇出、F模型宽使能、PFB预取和SPEC载荷使能做分组流水化；模型准备窗口、采样吞吐、sample0和时序门槛保持不变。粗延迟、IP及剩余路径仍须新整机布线复核，不能据短测宣称时序收敛。
 
-[短验证](../../build/science-timing-20261113-afternoon/units/results.json)PASS：模型RAM全部地址／八分组／异步时钟24,584次比较、描述符完整复制、160／320八路数值与到期、五拍准备窗口、随机预取保持；[实际XPM SPEC v5整包](../../build/science-timing-20261113-afternoon/spec-packet/results.json)PASS（16块字节核对、背压和重启）。构建／物理门禁44项单测PASS。新增布局后16个已寄存模型BRAM映射检查；完整验证与构建队列待提交。
+[短验证](../../build/science-timing-20261113-afternoon/units/results.json)PASS：模型RAM全部地址／八分组／异步时钟24,584次比较、描述符完整复制、160／320八路数值与到期、五拍准备窗口、随机预取保持；[实际XPM SPEC v5整包](../../build/science-timing-20261113-afternoon/spec-packet/results.json)PASS（16块字节核对、背压和重启）。[构建／物理门禁44项单测](../../build/science-timing-20261113-afternoon/verification.json)PASS。新增布局后16个已寄存模型BRAM映射检查；修复提交`33aa967`，[新完整GUI队列](../../build/science-tone-verified-20261113T085854Z/state.txt)已[确认健康启动](../../build/science-tone-verified-20261113T085854Z/healthy-handoff.json)：armed=1，memory_synth为Running synth_design；验证→综合→实现→bitstream自动接续、失败即停。停止轮询并交还控制；新整机物理结果pending。
 
 完成仍需：新固件数字／物理门禁及发布、160／320完整单音自动资格（186阶段／3122秒正式录制）、独立复读和Hub人工复现签核；未达到条件不放宽阈值、不回退。标准入口见[控制合同](../../docs/science_control.md)，源和校时见[寄存器合同](../../docs/science_source_registers.md)。
