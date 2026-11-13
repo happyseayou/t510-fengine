@@ -99,6 +99,7 @@ def main():
             run("compile-" + top, compiler + ["-g2012", "-s", top, "-o", evidence / (top + ".vvp")] + files)
         run("guards", [args.vvp, evidence / "tb_science_source_guards.vvp"])
         run("controller", [args.vvp, evidence / "tb_science_source_controller.vvp"])
+        run("controller-early-arm", [args.vvp, evidence / "tb_science_source_controller.vvp", "+EARLY_ARM"])
         from tests.test_t510_science_source import compare_rtl
         for frequency in range(3):
             for mode in (0,2,3):

@@ -174,7 +174,7 @@ proc ::t510_correction_build::poll {} {
                 set status [worker_state]
                 switch -- $status {
                     PASS {begin_synth}
-                    FAIL {error "real-XFFT/model gate failed; see real-ip/queue-state.json and real-ip-driver.log"}
+                    FAIL {error "validation worker failed; see real-ip/queue-state.json for the failing phase and real-ip-driver.log"}
                     RUNNING {}
                     default {error "unexpected real-IP worker state: $status"}
                 }

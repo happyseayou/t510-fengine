@@ -15,7 +15,12 @@ module tb_science_source_controller;
     wire[255:0]saturation_counts;
     logic[31:0]memory[0:8191];
     science_source_controller #(.MIN_MAP_LEAD_TICKS(64'd128)) dut(.*);
-    always @(posedge dac_clk) model_rd_data<=memory[model_rd_addr];
+    // Independent peer for the production three-clock model RAM interface.
+    logic [31:0] model_pipe0,model_pipe1;
+    always @(posedge dac_clk) begin
+        model_pipe0<=memory[model_rd_addr];model_pipe1<=model_pipe0;
+        model_rd_data<=model_pipe1;
+    end
     task write(input[7:0]a,input[31:0]d);
         begin @(negedge ctrl_clk);wr_en=1;wr_addr=a;wr_data=d;@(negedge ctrl_clk);wr_en=0;end
     endtask
@@ -54,7 +59,24 @@ module tb_science_source_controller;
         rd_addr='hac;#1;if(rd_data!=4096)$fatal(1,"wrong DAC origin %d",rd_data);
         if(data_epoch!=epoch_before)$fatal(1,"time map reset source epoch");
         published_gray=3; // two immutable source models
-        repeat(450)@(negedge dac_clk);
+        if($test$plusargs("EARLY_ARM")) begin
+            // The old fixed wait is deliberately too short for the pipelined
+            // reader. An incomplete descriptor must never arm the source.
+            repeat(450)@(negedge dac_clk);
+            if(dut.pending)$fatal(1,"early-arm case unexpectedly has a complete model");
+            arm_toggle=1;repeat(8)@(negedge dac_clk);
+            if(!time_invalid || active || dut.armed || data_epoch!=epoch_before)
+                $fatal(1,"early arm was not rejected without resetting the source");
+            $display("PASS source controller rejects arm before model prefetch completes");$finish;
+        end
+        // Wait for the observable completed-copy pointer and descriptor
+        // qualification, while keeping the original scheduled origin fixed.
+        // This is bounded by data time, not an unbounded wait or a later start.
+        while(consumed_gray==0 || !dut.compatible) begin
+            @(negedge dac_clk);
+            if(raw_counter>=4096-16 || time_invalid)
+                $fatal(1,"initial model was not ready before the fixed arm deadline");
+        end
         arm_toggle=1;
         while(raw_counter<4096)begin
             @(negedge dac_clk);
