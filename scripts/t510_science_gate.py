@@ -178,6 +178,7 @@ def run(output):
             'tb_science_model_contract':['science_model_reader.sv'],
             'tb_science_queue_contract':['science_model_queue.sv','science_model_reader.sv'],
             'tb_science_model_reader_copy':['science_model_reader.sv'],
+            'tb_science_model_memory':['science_model_queue.sv'],
             'tb_xfft_local_reset':['pfb_channelizer.sv'],
             'tb_pfb_fill_payload':['pfb_channelizer.sv'],
             'tb_frame_metadata_store':['pfb_channelizer.sv'],

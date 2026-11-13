@@ -4,6 +4,22 @@ report_design_analysis -congestion -file current_placed_congestion.rpt
 report_timing -max_paths 30 -file current_placed_timing.rpt
 set old_source_cells [get_cells -quiet -hierarchical -filter {NAME =~ *u_science_source_controller/producer/FILTER_COMPONENT* || NAME =~ *u_science_source_controller/producer/*INTERPOLATE* || NAME =~ *u_science_source_controller/producer/*storage*}]
 if {[llength $old_source_cells]} {error "T510_PLACED_RESOURCE_FAIL: obsolete broadband source instances remain"}
+# The model read pipeline must actually land in registered 1K BRAM banks.
+# RTL simulation alone cannot prove that synthesis removed the deep cascade.
+set model_bram [get_cells -quiet -hierarchical -filter {NAME =~ *u_science_queue/* && REF_NAME == RAMB36E2}]
+set model_proof [open current_model_memory_mapping.rpt w]
+set registered_model_bram 0
+foreach cell $model_bram {
+    set a [get_property DOA_REG $cell]
+    set b [get_property DOB_REG $cell]
+    puts $model_proof [list $cell DOA_REG $a DOB_REG $b]
+    if {$a==1 || $b==1} {incr registered_model_bram}
+}
+close $model_proof
+if {[llength $model_bram]!=16 || $registered_model_bram!=16} {
+    write_checkpoint -force current_placed_resource_error.dcp
+    error "T510_PLACED_RESOURCE_FAIL: model queue requires 16 registered BRAM banks, found [llength $model_bram]/$registered_model_bram"
+}
 set utilization [report_utilization -return_string]
 set utilization_file [open current_placed_utilization.rpt w]
 puts $utilization_file $utilization

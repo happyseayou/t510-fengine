@@ -10,7 +10,7 @@ module tb_science_model_reader_copy;
     reg [5:0] published=0;
     reg [31:0] memory[0:511];
     wire [12:0] address[0:1];
-    reg [31:0] data[0:1];
+    reg [31:0] data[0:1],pipe0[0:1],pipe1[0:1];
     wire [1:0] pending;
     wire [5:0] consumed[0:1];
     wire [63:0] tag[0:1],id[0:1],ref0[0:1],until0[0:1],epoch[0:1],sourceid[0:1];
@@ -18,7 +18,10 @@ module tb_science_model_reader_copy;
     wire [511:0] delay0[0:1],delay_rate[0:1],phase0[0:1],phase_rate[0:1];
     genvar g;
     generate for(g=0;g<2;g=g+1) begin : bank
-        always @(posedge clk[g]) data[g]<=memory[address[g]];
+        // Independent three-clock RAM peer, matching the production contract.
+        always @(posedge clk[g]) begin
+            pipe0[g]<=memory[address[g]];pipe1[g]<=pipe0[g];data[g]<=pipe1[g];
+        end
         science_model_reader #(.SOURCE_BANK(g)) dut(
             .clk(clk[g]),.rst_n(rst_n),.reset_toggle(reset_toggle),
             .published_gray(published),.consumed_gray(consumed[g]),.rd_addr(address[g]),.rd_data(data[g]),

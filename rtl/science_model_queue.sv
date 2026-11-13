@@ -18,8 +18,6 @@ module science_model_queue (
     output logic [63:0] target_origin_sample0,
     input wire f_active, f_expired, f_time_invalid, source_expired, source_time_invalid
 );
-    (* ram_style="block" *) logic [31:0] f_memory[0:8191];
-    (* ram_style="block" *) logic [31:0] source_memory[0:8191];
     (* ASYNC_REG="TRUE" *) logic [5:0] f_meta, f_sync, source_meta, source_sync;
     (* ASYNC_REG="TRUE" *) logic [4:0] state_meta, state_sync;
     // Domain-local snapshots stay immutable until the next request. ACK crosses
@@ -59,12 +57,12 @@ module science_model_queue (
     wire terminal=cancelled || |state_sync[4:1];
     wire write_word=wr_en && wr_strb==4'hf && wr_addr==8'h08 && loading && loaded<144 && !terminal && !full;
     wire [12:0] write_address={staged[4:0],loaded};
-    always_ff @(posedge clk) if(write_word) begin
-        f_memory[write_address]<=wr_data;
-        source_memory[write_address]<=wr_data;
-    end
-    always_ff @(posedge f_clk) f_rd_data<=f_memory[f_rd_addr];
-    always_ff @(posedge source_clk) source_rd_data<=source_memory[source_rd_addr];
+    science_model_memory f_memory(.wr_clk(clk),.wr_en(write_word),
+        .wr_addr(write_address),.wr_data(wr_data),.rd_clk(f_clk),
+        .rd_addr(f_rd_addr),.rd_data(f_rd_data));
+    science_model_memory source_memory(.wr_clk(clk),.wr_en(write_word),
+        .wr_addr(write_address),.wr_data(wr_data),.rd_clk(source_clk),
+        .rd_addr(source_rd_addr),.rd_data(source_rd_data));
     always_ff @(posedge f_clk or negedge rst_n) begin
         if(!rst_n) begin
             f_snapshot_req<=0; f_snapshot_ack<=0;
@@ -204,5 +202,35 @@ module science_model_queue (
             end
         end
     end
+endmodule
+// Three-clock read latency: registered 1K BRAM banks, then a registered
+// bank mux. Avoid an 8K deep BRAM cascade in the 322-MHz read cycle. Writes
+// are unpublished until the queue CRC/Gray-pointer transaction completes.
+module science_model_memory (
+    input wire wr_clk,wr_en,
+    input wire [12:0] wr_addr,
+    input wire [31:0] wr_data,
+    input wire rd_clk,
+    input wire [12:0] rd_addr,
+    output logic [31:0] rd_data
+);
+    wire [31:0] bank_data[0:7];
+    logic [2:0] select0,select1;
+    always_ff @(posedge rd_clk) begin
+        select0<=rd_addr[12:10];select1<=select0;
+        rd_data<=bank_data[select1];
+    end
+    genvar b;
+    generate for(b=0;b<8;b=b+1) begin: bank
+        (* ram_style="block",cascade_height=1 *) logic [31:0] memory[0:1023];
+        logic [31:0] ram_data,registered_data;
+        always_ff @(posedge wr_clk)
+            if(wr_en && wr_addr[12:10]==b) memory[wr_addr[9:0]]<=wr_data;
+        always_ff @(posedge rd_clk) begin
+            ram_data<=memory[rd_addr[9:0]];
+            registered_data<=ram_data;
+        end
+        assign bank_data[b]=registered_data;
+    end endgenerate
 endmodule
 `default_nettype wire

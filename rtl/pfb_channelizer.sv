@@ -13,12 +13,26 @@ endmodule
 
 // Invalid prefetch payload may follow the input speculatively. The existing
 // valid bit is set only on a real accepted word and then freezes the payload.
-module feng_prefetch_payload #(parameter integer WIDTH=2432)(
-    input wire clk,valid,
+module feng_prefetch_payload #(parameter integer WIDTH=2432, BANK_W=64)(
+    input wire clk,rst_n,next_valid,
+    output logic valid,
     input wire [WIDTH-1:0] input_data,
-    output logic [WIDTH-1:0] data
+    output wire [WIDTH-1:0] data
 );
-    always_ff @(posedge clk) if(!valid) data<=input_data;
+    always_ff @(posedge clk or negedge rst_n)
+        if(!rst_n) valid<=0;else valid<=next_valid;
+    genvar b;
+    generate for(b=0;b<(WIDTH+BANK_W-1)/BANK_W;b=b+1) begin: bank
+        localparam integer W=(WIDTH-b*BANK_W<BANK_W) ? WIDTH-b*BANK_W : BANK_W;
+        // Identical next-state, not a delayed copy of valid: the word must
+        // freeze on the very edge that accepts it, including backpressure.
+        (* DONT_TOUCH="true" *) logic occupied;
+        logic [W-1:0] payload;
+        always_ff @(posedge clk or negedge rst_n)
+            if(!rst_n) occupied<=0;else occupied<=next_valid;
+        always_ff @(posedge clk) if(!occupied) payload<=input_data[b*BANK_W+:W];
+        assign data[b*BANK_W+:W]=payload;
+    end endgenerate
 endmodule
 
 // Delay the physical RAM write by one clock to localize its control, while
@@ -617,9 +631,10 @@ module feng_channelizer_4096_streaming #(
     logic              fill_word_valid;
     wire [DATA_W-1:0] prefetch_word;
     wire [63:0]       prefetch_sample0;
-    (* max_fanout=64 *) logic prefetch_word_valid;
+    wire prefetch_word_valid;
+    logic prefetch_word_valid_next;
     feng_prefetch_payload #(.WIDTH(DATA_W+1408)) u_prefetch_payload (
-        .clk(clk),.valid(prefetch_word_valid),
+        .clk(clk),.rst_n(rst_n),.next_valid(prefetch_word_valid_next),.valid(prefetch_word_valid),
         .input_data({s_axis_extra,s_axis_sample0,s_axis_tdata}),
         .data({prefetch_extra,prefetch_sample0,prefetch_word})
     );
@@ -1065,9 +1080,19 @@ module feng_channelizer_4096_streaming #(
     end
 
     // Cache frame-position decisions and the count of safely read locations.
-    // Wide ingress registers then depend on narrow registered flags rather
-    // than a fresh bin-index comparison on every accepted word. During the
-    // initial eight frames credit is ignored; start_feed establishes zero.
+    // One canonical next-state drives the control flag and every local
+    // payload bank on the same edge. This preserves the original FIFO timing.
+    always_comb begin
+        prefetch_word_valid_next=prefetch_word_valid;
+        if(!config_valid || clear || !enable) prefetch_word_valid_next=0;
+        else if(fill_cell_fire) begin
+            if(fill_last_frame_cell || (fill_last_cell && prefetch_word_valid))
+                prefetch_word_valid_next=0;
+            else if(!fill_last_cell && input_word_fire) prefetch_word_valid_next=1;
+        end
+    end
+    // Wide ingress registers depend on narrow registered flags rather than
+    // fresh bin-index comparisons. Initial eight frames ignore read credit.
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             fill_final_cell<=0; fill_final_word<=0; fill_first_cell<=1; fill_read_credit<=0;
@@ -1467,7 +1492,6 @@ module feng_channelizer_4096_streaming #(
         if (!rst_n) begin
             fill_subidx <= {PACK_IDX_W{1'b0}};
             fill_word_valid <= 1'b0;
-            prefetch_word_valid <= 1'b0;
             fill_buf <= 3'd0;
             fill_bin_idx <= 12'd0;
             valid_frame_count <= 4'd0;
@@ -1605,7 +1629,6 @@ module feng_channelizer_4096_streaming #(
             end
             if (!config_valid) begin
                 fill_word_valid <= 1'b0;
-                prefetch_word_valid <= 1'b0;
                 fill_subidx <= {PACK_IDX_W{1'b0}};
                 fill_bin_idx <= 12'd0;
                 valid_frame_count <= 4'd0;
@@ -1653,7 +1676,6 @@ module feng_channelizer_4096_streaming #(
                 end
                 if (clear || !enable) begin
                     fill_word_valid <= 1'b0;
-                    prefetch_word_valid <= 1'b0;
                     fill_subidx <= {PACK_IDX_W{1'b0}};
                     fill_bin_idx <= 12'd0;
                     valid_frame_count <= 4'd0;
@@ -1720,7 +1742,6 @@ module feng_channelizer_4096_streaming #(
                             fill_bin_idx <= 12'd0;
                             fill_subidx <= {PACK_IDX_W{1'b0}};
                             fill_word_valid <= 1'b0;
-                            prefetch_word_valid <= 1'b0;
                             if (valid_frame_count < 4'd8) begin
                                 win_buf[valid_frame_count[2:0]] <= fill_buf;
                                 valid_frame_count <= valid_frame_count + 4'd1;
@@ -1742,7 +1763,6 @@ module feng_channelizer_4096_streaming #(
                                 fill_subidx <= {PACK_IDX_W{1'b0}};
                                 if (prefetch_word_valid) begin
                                     fill_word_valid <= 1'b1;
-                                    prefetch_word_valid <= 1'b0;
                                 end else if (input_word_fire) begin
                                     // Simultaneous consume/replace is the
                                     // empty-prefetch fall-through case.
@@ -1752,9 +1772,6 @@ module feng_channelizer_4096_streaming #(
                                 end
                             end else begin
                                 fill_subidx <= fill_subidx + {{(PACK_IDX_W-1){1'b0}}, 1'b1};
-                                if (input_word_fire) begin
-                                    prefetch_word_valid <= 1'b1;
-                                end
                             end
                         end
                     end else if (input_word_fire) begin

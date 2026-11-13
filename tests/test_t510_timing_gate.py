@@ -14,7 +14,11 @@ class TimingGateTests(unittest.TestCase):
 proc report_utilization args {return {| CLB | USED | 0 | 0 | 53160 | 0 |}}
 proc report_design_analysis args {}
 proc report_timing args {}
-proc get_cells args {return {}}
+proc get_cells args {
+    if {[string first RAMB36E2 $args]>=0} {return [lrepeat 16 ram]}
+    return {}
+}
+proc get_property {key cell} {return [expr {$key eq "DOB_REG"}]}
 proc write_checkpoint args {
     set f [open [lindex $args end] w];puts $f {placed evidence};close $f
 }
@@ -26,6 +30,28 @@ proc write_checkpoint args {
                 self.assertEqual((Path(temp)/'current_placed_resource_error.dcp').exists(),failed)
                 self.assertIn(str(used),(Path(temp)/'current_placed_utilization.rpt').read_text())
                 if failed:self.assertIn('85% placement budget',r.stdout)
+
+    def test_placed_model_ram_requires_registered_banks(self):
+        for count,registered in ((16,1),(15,1),(16,0)):
+            with self.subTest(count=count,registered=registered), tempfile.TemporaryDirectory() as temp:
+                script=f'set banks {count};set registered {registered}\n'+'''
+proc report_utilization args {return {| CLB | 43000 | 0 | 0 | 53160 | 0 |}}
+proc report_design_analysis args {}
+proc report_timing args {}
+proc get_cells args {
+    if {[string first RAMB36E2 $args]>=0} {return [lrepeat $::banks ram]}
+    return {}
+}
+proc get_property {key cell} {return [expr {$key eq "DOB_REG" && $::registered}]}
+proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;close $f}
+'''
+                script+='if {[catch {source {'+str(ROOT/'scripts/t510_placed_resource_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
+                r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
+                failed=count!=16 or not registered
+                self.assertEqual(r.returncode!=0,failed,r.stdout+r.stderr)
+                self.assertEqual((Path(temp)/'current_placed_resource_error.dcp').exists(),failed)
+                self.assertEqual(len((Path(temp)/'current_model_memory_mapping.rpt').read_text().splitlines()),count)
+                if failed:self.assertIn('16 registered BRAM banks',r.stdout)
 
     def post_route_hook(self, count):
         with tempfile.TemporaryDirectory() as temp:

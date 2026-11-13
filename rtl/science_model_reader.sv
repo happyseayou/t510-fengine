@@ -19,11 +19,16 @@ module science_model_reader #(
     logic reset_seen;
     logic [5:0] consumed;
     logic [7:0] index;
-    logic [1:0] state;
-    // A dedicated BRAM landing register keeps the cascaded queue RAM read
-    // from directly driving every lane's descriptor bank at 322 MHz.
+    logic [2:0] state;
+    // Header and lane-local landing registers limit the read bus fanout.
+    // All copies sample the same cycle of the three-clock queue RAM.
     (* DONT_TOUCH="true" *) logic [31:0] read_word;
     always_ff @(posedge clk) read_word<=rd_data;
+    (* DONT_TOUCH="true" *) logic [31:0] lane_word[0:7];
+    genvar reader_lane;
+    generate for(reader_lane=0;reader_lane<8;reader_lane=reader_lane+1) begin: landing
+        always_ff @(posedge clk) lane_word[reader_lane]<=rd_data;
+    end endgenerate
     assign rd_addr={consumed[4:0],index};
     wire [5:0] next_consumed=consumed+1;
     always_ff @(posedge clk or negedge rst_n) begin
@@ -43,9 +48,11 @@ module science_model_reader #(
                 if(take) pending<=0;
                 case(state)
                     0: if(!pending && consumed_gray!=publish_sync) begin index<=0; state<=1; end
-                    1: state<=2; // synchronous RAM address -> data
-                    2: state<=3; // local landing register -> descriptor copy
-                    3: begin
+                    1: state<=2; // BRAM array
+                    2: state<=3; // BRAM output register
+                    3: state<=4; // registered bank mux
+                    4: state<=5; // local landing register
+                    5: begin
                         case(index)
                             2: plan_tag[31:0]<=read_word; 3: plan_tag[63:32]<=read_word;
                             4: segment_id[31:0]<=read_word; 5: segment_id[63:32]<=read_word;
@@ -57,14 +64,14 @@ module science_model_reader #(
                             default: begin end
                         endcase
                         for(integer c=0;c<8;c=c+1) begin
-                            if(index==16+SOURCE_BANK*64+c*8) delay_q48[c*64+:32]<=read_word;
-                            if(index==17+SOURCE_BANK*64+c*8) delay_q48[c*64+32+:32]<=read_word;
-                            if(index==18+SOURCE_BANK*64+c*8) delay_rate_q48[c*64+:32]<=read_word;
-                            if(index==19+SOURCE_BANK*64+c*8) delay_rate_q48[c*64+32+:32]<=read_word;
-                            if(index==20+SOURCE_BANK*64+c*8) phase_u64[c*64+:32]<=read_word;
-                            if(index==21+SOURCE_BANK*64+c*8) phase_u64[c*64+32+:32]<=read_word;
-                            if(index==22+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+:32]<=read_word;
-                            if(index==23+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+32+:32]<=read_word;
+                            if(index==16+SOURCE_BANK*64+c*8) delay_q48[c*64+:32]<=lane_word[c];
+                            if(index==17+SOURCE_BANK*64+c*8) delay_q48[c*64+32+:32]<=lane_word[c];
+                            if(index==18+SOURCE_BANK*64+c*8) delay_rate_q48[c*64+:32]<=lane_word[c];
+                            if(index==19+SOURCE_BANK*64+c*8) delay_rate_q48[c*64+32+:32]<=lane_word[c];
+                            if(index==20+SOURCE_BANK*64+c*8) phase_u64[c*64+:32]<=lane_word[c];
+                            if(index==21+SOURCE_BANK*64+c*8) phase_u64[c*64+32+:32]<=lane_word[c];
+                            if(index==22+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+:32]<=lane_word[c];
+                            if(index==23+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+32+:32]<=lane_word[c];
                         end
                         if(index==143) begin
                             pending<=1; consumed<=next_consumed;
@@ -210,6 +217,36 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
     endfunction
     genvar g;
     generate for(g=0;g<8;g=g+1) begin : lane
+        // Local decision registers drive only this lane's payload CE. The
+        // extra control stage is inside the existing five-clock preparation
+        // window; no accepted frame moves and no arithmetic is approximated.
+        (* DONT_TOUCH="true" *) logic load_lane,advance_lane,snapshot_lane;
+        always_ff @(posedge clk or negedge rst_n) begin
+            if(!rst_n) begin
+                load_lane<=0;advance_lane<=0;snapshot_lane<=0;
+                delays[g]<=0;delay_steps[g]<=0;phases[g]<=0;phase_steps[g]<=0;
+                previous_coarse[g]<=0;
+            end else begin
+                load_lane<=0;advance_lane<=0;snapshot_lane<=0;
+                if(reset_sync[1]==reset_seen && cancel_sync[1]==cancel_seen && !expired && !time_invalid) begin
+                    load_lane<=load_pending;
+                    advance_lane<=advance_pending && !load_pending;
+                    snapshot_lane<=frame_accept && armed && time_valid && frame_sample0>=origin_sample0 &&
+                        !waiting_next && have_model && prepare_age==0 && accepted_time_matches;
+                end
+                if(load_lane) begin
+                    delays[g]<=$signed(next_delay[g*64+:64]);
+                    delay_steps[g]<=next_rate160 ? (next_delay_rate[g*64+:64]<<13) : (next_delay_rate[g*64+:64]<<12);
+                    phases[g]<=next_phase[g*64+:64];
+                    phase_steps[g]<=next_rate160 ? (next_phase_rate[g*64+:64]<<13) : (next_phase_rate[g*64+:64]<<12);
+                end else if(advance_lane) begin
+                    delays[g]<=delay_next[g];phases[g]<=phase_next[g];
+                end
+                // codes remain unchanged until the later payload/rounding
+                // stages. This captures exactly the accepted frame's coarse.
+                if(snapshot_lane) previous_coarse[g]<=coarse_codes[g];
+            end
+        end
         science_add64_pipeline delay_add(.clk(clk),.a(delays[g]),.b(delay_steps[g]),.sum(delay_next[g]));
         science_add64_pipeline phase_add(.clk(clk),.a(phases[g]),.b(phase_steps[g]),.sum(phase_next[g]));
         // The existing five-clock preparation window covers both rounding
@@ -243,9 +280,6 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
             load_pending<=0;advance_pending<=0;
             model_id<=0; model_tag<=0;
             source_epoch<=0; source_model_id<=0; config_crc<=0;
-            for(integer c=0;c<8;c=c+1) begin
-                delays[c]<=0; delay_steps[c]<=0; phases[c]<=0; phase_steps[c]<=0; previous_coarse[c]<=0;
-            end
         end else begin
             arm_sync<={arm_sync[0],arm_toggle}; cancel_sync<={cancel_sync[0],cancel_toggle}; reset_sync<={reset_sync[0],reset_toggle};
             take<=0;
@@ -259,25 +293,16 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
                 cancel_seen<=cancel_sync[1]; armed<=0; active<=0; time_invalid<=1;
             end else if(!expired && !time_invalid) begin
                 // Register the control decision before it fans out to lane
-                // state. Data/identity are applied together on this edge;
-                // no spectrum can consume them during prepare_age.
+                // state. Identity and local payload settle inside prepare_age;
+                // no spectrum can consume a partially prepared model.
                 if(load_pending) begin
                     have_model<=1;waiting_next<=0;model_id<=next_id;model_tag<=next_tag;
                     relative_ref<=next_ref;relative_until<=next_until;
                     source_epoch<=next_epoch;source_model_id<=next_source_id;
                     config_crc<=next_crc;rate<=next_rate;
                     frame_ticks<=next_rate160 ? 64'd8192 : 64'd4096;prepare_age<=5;
-                    for(integer c=0;c<8;c=c+1) begin
-                        delays[c]<=$signed(next_delay[c*64+:64]);
-                        delay_steps[c]<=next_rate160 ? (next_delay_rate[c*64+:64]<<13) : (next_delay_rate[c*64+:64]<<12);
-                        phases[c]<=next_phase[c*64+:64];
-                        phase_steps[c]<=next_rate160 ? (next_phase_rate[c*64+:64]<<13) : (next_phase_rate[c*64+:64]<<12);
-                    end
-                end else if(advance_pending) begin
-                    for(integer c=0;c<8;c=c+1) begin
-                        delays[c]<=delay_next[c];phases[c]<=phase_next[c];
-                    end
                 end
+
                 if(arm_sync[1]!=arm_seen) begin
                     arm_seen<=arm_sync[1]; armed<=1; origin_sample0<=target_origin_sample0;prepare_age<=5;
                 end
@@ -292,7 +317,6 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
                         time_invalid<=1; active<=0; armed<=0;
                     end else begin
                         active<=1;
-                        for(integer c=0;c<8;c=c+1) previous_coarse[c]<=coarse_codes[c];
                         relative_time<=relative_next;prepare_age<=5;
                         if(relative_next==relative_until) begin
                             if(descriptor_ready && !take && next_shape_valid && next_at_boundary && next_contiguous) begin

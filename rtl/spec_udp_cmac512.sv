@@ -234,6 +234,9 @@ module spec_udp_cmac512 #(
     logic [511:0]      payload_b1;
     logic [PREFIX_BITS-1:0]      payload_c0;
     logic [PREFIX_BITS-1:0]      payload_c1;
+    wire [DATA_W-1:0] payload0,payload1;
+    assign payload_a0=payload_seg_a(payload0);assign payload_b0=payload_seg_b(payload0);assign payload_c0=payload_seg_c(payload0);
+    assign payload_a1=payload_seg_a(payload1);assign payload_b1=payload_seg_b(payload1);assign payload_c1=payload_seg_c(payload1);
     logic [7:0]  payload_base_idx;
     logic [7:0]  m_out_beat;
     logic [511:0] out_tdata;
@@ -995,6 +998,18 @@ module spec_udp_cmac512 #(
         end
     end
 
+    wire payload_shift=m_load_beat && !m_send_last && should_shift_after(m_out_beat);
+    wire payload_load0=!m_reset && ((m_state==M_IDLE && !token_fifo_empty && data_prefetch_valid && !token_rd_rst_busy) ||
+        (payload_shift && !payload_sel));
+    wire payload_load1=!m_reset && ((m_state==M_LOAD1 && data_prefetch_valid) ||
+        (payload_shift && payload_sel));
+    // The replaced bank is first used two beats after a shift. Stage its
+    // physical write by one clock; the next beat uses the other bank's B.
+    // Initial loads precede payload use by the header beats. Neither case
+    // adds a transport bubble or changes packet/sample timestamps.
+    spec_payload_pair #(.WIDTH(DATA_W)) payload_storage(.clk(m_clk),
+        .load0(payload_load0),.load1(payload_load1),.input_data(data_prefetch),
+        .data0(payload0),.data1(payload1));
     always_ff @(posedge m_clk) begin
         if (m_reset) begin
             payload_base_idx <= 8'd0;
@@ -1004,17 +1019,7 @@ module spec_udp_cmac512 #(
                 M_IDLE: begin
                     payload_base_idx <= 8'd0;
                     if (!token_fifo_empty && data_prefetch_valid && !token_rd_rst_busy) begin
-                        payload_a0 <= payload_seg_a(data_prefetch);
-                        payload_b0 <= payload_seg_b(data_prefetch);
-                        payload_c0 <= payload_seg_c(data_prefetch);
                         payload_sel <= 1'b0;
-                    end
-                end
-                M_LOAD1: begin
-                    if (data_prefetch_valid) begin
-                        payload_a1 <= payload_seg_a(data_prefetch);
-                        payload_b1 <= payload_seg_b(data_prefetch);
-                        payload_c1 <= payload_seg_c(data_prefetch);
                     end
                 end
                 M_SEND: begin
@@ -1024,14 +1029,8 @@ module spec_udp_cmac512 #(
                             // The final cross-window beat keeps only its current
                             // C bytes. Unkept bytes need no data reset;
                             // FIFO consumption remains gated by prefetch need.
-                            payload_a1 <= payload_seg_a(data_prefetch);
-                            payload_b1 <= payload_seg_b(data_prefetch);
-                            payload_c1 <= payload_seg_c(data_prefetch);
                             payload_sel <= 1'b0;
                         end else begin
-                            payload_a0 <= payload_seg_a(data_prefetch);
-                            payload_b0 <= payload_seg_b(data_prefetch);
-                            payload_c0 <= payload_seg_c(data_prefetch);
                             payload_sel <= 1'b1;
                         end
                     end
@@ -1129,7 +1128,7 @@ module spec_udp_cmac512 #(
     axis512_register_slice #(
         .DATA_W(512),
         .KEEP_W(64),
-        .DEPTH(2)
+        .DEPTH(2),.COUNT_W(2)
     ) u_output_slice (
         .clk(m_clk),
         .rst_n(m_rst_n),
@@ -1246,4 +1245,25 @@ module spec_udp_cmac512 #(
 
 endmodule
 
+// Bank-local write decisions remove the downstream FIFO occupancy decode
+// from the wide payload CE. The data stage aligns with the delayed decision.
+module spec_payload_pair #(parameter integer WIDTH=1024,BANK_W=64)(
+    input wire clk,load0,load1,
+    input wire [WIDTH-1:0] input_data,
+    output wire [WIDTH-1:0] data0,data1
+);
+    genvar b;
+    generate for(b=0;b<(WIDTH+BANK_W-1)/BANK_W;b=b+1) begin: bank
+        localparam integer W=(WIDTH-b*BANK_W<BANK_W) ? WIDTH-b*BANK_W : BANK_W;
+        (* DONT_TOUCH="true" *) logic pending0=0,pending1=0;
+        logic [W-1:0] stage_data,word0,word1;
+        always_ff @(posedge clk) begin
+            pending0<=load0;pending1<=load1;
+            stage_data<=input_data[b*BANK_W+:W];
+            if(pending0) word0<=stage_data;
+            if(pending1) word1<=stage_data;
+        end
+        assign data0[b*BANK_W+:W]=word0;assign data1[b*BANK_W+:W]=word1;
+    end endgenerate
+endmodule
 `default_nettype wire

@@ -69,7 +69,7 @@ module tb_science_f_model_numeric;
                 end
                 if(coarse_changed!==expected_change)$fatal(1,"coarse transition flag mismatch fs %0d frame %0d",fs,n);
                 frame_accept=1;#1;if(!ready)$fatal(1,"legal frame rejected");
-                @(negedge clk);frame_accept=0;repeat(12)@(negedge clk);
+                @(negedge clk);frame_accept=0;repeat(5)@(negedge clk);
             end
             sample0=ANCHOR+32768;frame_accept=1;#1;
             if(ready)$fatal(1,"exhausted model advertised VALID");

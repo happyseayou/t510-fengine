@@ -7,10 +7,11 @@ module tb_pfb_fill_payload;
     reg input_fire,next_valid;
     reg [1023:0] expected,seed;
     integer checked=0;
-    reg prefetch_valid=0;
+    reg prefetch_rst_n=0,prefetch_next_valid=0;
+    wire prefetch_valid;
     reg [2431:0] prefetch_input=0,prefetch_expected;
     wire [2431:0] prefetch_output;
-    feng_prefetch_payload prefetch_dut(.clk(clk),.valid(prefetch_valid),
+    feng_prefetch_payload prefetch_dut(.clk(clk),.rst_n(prefetch_rst_n),.next_valid(prefetch_next_valid),.valid(prefetch_valid),
         .input_data(prefetch_input),.data(prefetch_output));
     feng_fill_word_payload dut(.clk(clk),.word_valid(valid),.cell_fire(fire),
         .last_cell(last),.last_frame_cell(frame_last),.prefetch_valid(prefetched),
@@ -56,21 +57,17 @@ module tb_pfb_fill_payload;
             end
         end
         if(checked<16)$fatal(1,"insufficient control combinations");
-        for(integer word_id=0;word_id<16;word_id=word_id+1) begin
-            @(negedge clk);prefetch_valid=0;
-            for(integer w=0;w<76;w=w+1) prefetch_input[w*32+:32]=32'h13579bdf^(word_id*76+w);
-            prefetch_expected=prefetch_input;
+        for(integer word_id=0;word_id<500;word_id=word_id+1) begin
+            @(negedge clk);prefetch_rst_n=word_id%71!=0;
+            prefetch_next_valid=($random & 3)!=0;
+            for(integer w=0;w<76;w=w+1) prefetch_input[w*32+:32]=$random;
+            #1;
+            if(!prefetch_valid) prefetch_expected=prefetch_input;
             @(posedge clk);#1;
-            if(prefetch_output!==prefetch_expected)$fatal(1,"prefetch capture mismatch");
-            @(negedge clk);prefetch_valid=1;
-            repeat(4) begin
-                prefetch_input=~prefetch_input;
-                @(posedge clk);#1;
-                if(prefetch_output!==prefetch_expected)$fatal(1,"valid prefetch overwritten");
-                @(negedge clk);
-            end
+            if(prefetch_output!==prefetch_expected)$fatal(1,"prefetch bank capture/hold mismatch cycle %0d",word_id);
+            if(prefetch_valid!==(prefetch_rst_n && prefetch_next_valid))$fatal(1,"prefetch flag latency mismatch");
         end
         $display("PASS PFB fill payload: %0d control combinations, empty/gap, prefetch, frame boundary and stalls",checked);$finish;
     end
-    initial begin #10000;$fatal(1,"fill payload timeout");end
+    initial begin #20000;$fatal(1,"fill payload timeout");end
 endmodule
