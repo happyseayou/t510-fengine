@@ -15,10 +15,11 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 BENCHES = ['tb_fengine_correction', 'tb_fengine_rotate_vectors',
-           'tb_fengine_correction_registers', 'tb_spec_udp_cmac512',
+           'tb_fengine_correction_registers', 'tb_spec_udp_cmac512', 'tb_time_udp_cmac512',
            'tb_feng_ctrl_axi', 'tb_axi4_to_axil_bridge', 'tb_pfb_channelizer',
            'tb_t510_fengine_top_smoke', 'tb_fengine_correction_startup',
-           'tb_science_aa_dsp','tb_science_aa_exact','tb_science_rate_selector']
+           'tb_science_aa_dsp','tb_science_aa_exact','tb_science_rate_selector',
+           'tb_axis_sideband_async_fifo_banked']
 
 
 def run(vivado, output, selected=None):

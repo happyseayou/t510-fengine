@@ -11,6 +11,51 @@ module feng_fill_word_payload #(parameter integer DATA_W=1024)(
         word_data<=word_valid && prefetch_valid ? prefetch_data : input_data;
 endmodule
 
+// Invalid prefetch payload may follow the input speculatively. The existing
+// valid bit is set only on a real accepted word and then freezes the payload.
+module feng_prefetch_payload #(parameter integer WIDTH=2432)(
+    input wire clk,valid,
+    input wire [WIDTH-1:0] input_data,
+    output logic [WIDTH-1:0] data
+);
+    always_ff @(posedge clk) if(!valid) data<=input_data;
+endmodule
+
+// Delay the physical RAM write by one clock to localize its control, while
+// forwarding the pending write preserves the original asynchronous read.
+// Each 64-bit bank has its own control registers: the FFT READY/reset cone
+// only drives these registers, not every LUTRAM write-enable in the frame.
+module feng_frame_metadata_store #(
+    parameter integer WIDTH=1408, ADDR_W=4, BANK_W=64, READ_PORTS=1
+)(
+    input wire clk,rst_n,clear,wr_en,
+    input wire [ADDR_W-1:0] wr_addr,
+    input wire [READ_PORTS*ADDR_W-1:0] rd_addr,
+    input wire [WIDTH-1:0] wr_data,
+    output wire [READ_PORTS*WIDTH-1:0] rd_data
+);
+    genvar b,r;
+    generate for(b=0;b<(WIDTH+BANK_W-1)/BANK_W;b=b+1) begin: bank
+        localparam integer W=(WIDTH-b*BANK_W<BANK_W) ? WIDTH-b*BANK_W : BANK_W;
+        logic [W-1:0] data;
+        always_ff @(posedge clk) data<=wr_data[b*BANK_W+:W];
+        for(r=0;r<READ_PORTS;r=r+1) begin: port_copy
+            (* ram_style="distributed" *) logic [W-1:0] memory[0:(1<<ADDR_W)-1];
+            (* DONT_TOUCH="true" *) logic pending;
+            (* DONT_TOUCH="true" *) logic [ADDR_W-1:0] address;
+            wire [ADDR_W-1:0] read_address=rd_addr[r*ADDR_W+:ADDR_W];
+            always_ff @(posedge clk or negedge rst_n)
+                if(!rst_n) pending<=0;
+                else pending<=!clear && wr_en;
+            always_ff @(posedge clk) begin
+                address<=wr_addr;
+                if(pending) memory[address]<=data;
+            end
+            assign rd_data[r*WIDTH+b*BANK_W+:W]=pending && address==read_address ? data : memory[read_address];
+        end
+    end endgenerate
+endmodule
+
 // Parameter-window validity only; no FFT/data arithmetic. Source restarts
 // always invalidate a mixed window, including fixed correction ID zero.
 module feng_window_metadata #(parameter integer TAPS=8)(
@@ -561,19 +606,23 @@ module feng_channelizer_4096_streaming #(
     end
 
     wire [DATA_W-1:0] fill_word;
-    logic [1343:0] fill_frame_extra, prefetch_extra;
-    (* ram_style="distributed" *) logic [1343:0] frame_extra_buf [0:PFB_TAPS-1];
+    logic [1343:0] fill_frame_extra;
+    wire [1343:0] prefetch_extra;
     logic [1343:0] feed_extra;
     logic [1343:0] output_extra;
-    logic [1343:0] frame_extra_fifo [0:FRAME_FIFO_DEPTH-1];
     logic [1343:0] next_feed_extra;
     logic [31:0] next_feed_flags;
     logic [63:0]       fill_frame_sample0;
     logic [PACK_IDX_W-1:0] fill_subidx;
     logic              fill_word_valid;
-    logic [DATA_W-1:0] prefetch_word;
-    logic [63:0]       prefetch_sample0;
-    logic              prefetch_word_valid;
+    wire [DATA_W-1:0] prefetch_word;
+    wire [63:0]       prefetch_sample0;
+    (* max_fanout=64 *) logic prefetch_word_valid;
+    feng_prefetch_payload #(.WIDTH(DATA_W+1408)) u_prefetch_payload (
+        .clk(clk),.valid(prefetch_word_valid),
+        .input_data({s_axis_extra,s_axis_sample0,s_axis_tdata}),
+        .data({prefetch_extra,prefetch_sample0,prefetch_word})
+    );
     logic [2:0]        fill_buf;
     logic [11:0]       fill_bin_idx;
     logic fill_final_cell, fill_final_word, fill_first_cell;
@@ -582,11 +631,13 @@ module feng_channelizer_4096_streaming #(
     logic [2:0]        new_frame_buf;
     logic              new_frame_ready;
     logic              shift_pending;
-    (* ram_style="distributed" *) logic [63:0] frame_sample0_buf [0:PFB_TAPS-1];
     wire [PFB_TAPS*1344-1:0] window_metadata;
+    wire [PFB_TAPS*1408-1:0] window_metadata_read;
+    wire [PFB_TAPS*3-1:0] window_metadata_address;
     genvar metadata_tap;
     generate for(metadata_tap=0;metadata_tap<PFB_TAPS;metadata_tap=metadata_tap+1) begin : metadata_window
-        assign window_metadata[metadata_tap*1344+:1344]=frame_extra_buf[win_buf[metadata_tap]];
+        assign window_metadata_address[metadata_tap*3+:3]=win_buf[metadata_tap];
+        assign window_metadata[metadata_tap*1344+:1344]=window_metadata_read[metadata_tap*1408+64+:1344];
     end endgenerate
     feng_window_metadata #(.TAPS(PFB_TAPS)) u_window_metadata(
         .frames(window_metadata),.extra(next_feed_extra),.invalid_flags(next_feed_flags));
@@ -800,7 +851,6 @@ module feng_channelizer_4096_streaming #(
     wire pack_last_cell = (pack_slot == (CELLS_PER_BEAT - 1));
     wire pack_slot_mismatch = xfft_output_fire && (pack_slot != pack_subidx);
 
-    (* ram_style = "distributed" *) logic [63:0] frame_sample0_fifo [0:FRAME_FIFO_DEPTH-1];
     logic [FRAME_FIFO_AW-1:0] frame_fifo_wr_ptr;
     logic [FRAME_FIFO_AW-1:0] frame_fifo_rd_ptr;
     logic [FRAME_FIFO_AW:0]   frame_fifo_count;
@@ -810,9 +860,15 @@ module feng_channelizer_4096_streaming #(
     wire frame_sample0_dequeue = xfft_raw_valid && xfft_raw_last;
     wire frame_sample0_push = frame_sample0_enqueue && (!frame_fifo_full || frame_sample0_dequeue);
     wire frame_sample0_pop = frame_sample0_dequeue && !frame_fifo_empty;
+    wire [1407:0] frame_metadata_read;
+    feng_frame_metadata_store #(.WIDTH(1408),.ADDR_W(FRAME_FIFO_AW)) u_frame_metadata (
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
+        .wr_en(frame_sample0_push),.wr_addr(frame_fifo_wr_ptr),
+        .wr_data({feed_extra,feed_sample0}),.rd_addr(frame_fifo_rd_ptr),.rd_data(frame_metadata_read)
+    );
     wire [63:0] current_output_frame_sample0 =
-        !frame_fifo_empty ? frame_sample0_fifo[frame_fifo_rd_ptr] : feed_sample0;
-    wire [1343:0] current_output_frame_extra = !frame_fifo_empty ? frame_extra_fifo[frame_fifo_rd_ptr] : feed_extra;
+        !frame_fifo_empty ? frame_metadata_read[63:0] : feed_sample0;
+    wire [1343:0] current_output_frame_extra = !frame_fifo_empty ? frame_metadata_read[1407:64] : feed_extra;
 
     wire feng_busy =
         fill_word_valid ||
@@ -1295,12 +1351,6 @@ module feng_channelizer_4096_streaming #(
         .m_data(xfft_m_axis_tdata), .m_bin(rotated_bin), .m_side(rotated_side),
         .m_valid(xfft_m_axis_tvalid), .m_last(xfft_m_axis_tlast)
     );
-    always_ff @(posedge clk) begin
-        if (frame_sample0_push) begin
-            frame_sample0_fifo[frame_fifo_wr_ptr] <= feed_sample0;
-            frame_extra_fifo[frame_fifo_wr_ptr] <= feed_extra;
-        end
-    end
 
     wire [13:0] output_occupancy_reserved =
         {1'b0, output_fifo_level[12:0]} + {1'b0, reserved_output_beats};
@@ -1310,13 +1360,15 @@ module feng_channelizer_4096_streaming #(
     // count and FIFO pointers invalidate it on clear/disable/config changes.
     // Keeping the wide buses outside those control branches removes reset and
     // enable fanout without moving a sample, coefficient or frame identity.
-    always_ff @(posedge clk) if(fill_cell_fire && fill_last_frame_cell) begin
-        frame_sample0_buf[fill_buf]<=fill_frame_sample0;
-        frame_extra_buf[fill_buf]<=fill_frame_extra;
-    end
+    feng_frame_metadata_store #(.WIDTH(1408),.ADDR_W(3),.READ_PORTS(PFB_TAPS)) u_window_storage (
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
+        .wr_en(fill_cell_fire && fill_last_frame_cell),.wr_addr(fill_buf),
+        .wr_data({fill_frame_extra,fill_frame_sample0}),
+        .rd_addr(window_metadata_address),.rd_data(window_metadata_read)
+    );
     always_ff @(posedge clk) begin
         if(start_feed) begin
-            feed_sample0<=frame_sample0_buf[win_buf[0]];
+            feed_sample0<=window_metadata_read[63:0];
             feed_extra<=next_feed_extra;
         end
         if(fill_cell_fire) begin
@@ -1333,10 +1385,6 @@ module feng_channelizer_4096_streaming #(
                             fill_frame_extra<=s_axis_extra;
                         end
                     end
-                end else if(input_word_fire) begin
-                    prefetch_word<=s_axis_tdata;
-                    prefetch_sample0<=s_axis_sample0;
-                    prefetch_extra<=s_axis_extra;
                 end
             end
         end else if(input_word_fire) begin

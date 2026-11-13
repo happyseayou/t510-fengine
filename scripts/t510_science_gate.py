@@ -180,6 +180,7 @@ def run(output):
             'tb_science_model_reader_copy':['science_model_reader.sv'],
             'tb_xfft_local_reset':['pfb_channelizer.sv'],
             'tb_pfb_fill_payload':['pfb_channelizer.sv'],
+            'tb_frame_metadata_store':['pfb_channelizer.sv'],
             'tb_science_effective':['fengine_correction.sv'],
             'tb_science_pfb_metadata':['pfb_channelizer.sv'],
         }

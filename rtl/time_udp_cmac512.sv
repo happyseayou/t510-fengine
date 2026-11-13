@@ -826,11 +826,18 @@ module time_udp_cmac512 #(
         end
     end
 
-    always_ff @(posedge m_clk) begin
-        if (data_rd_en) begin
-            data_prefetch <= data_fifo_dout;
+    // Parallel copies of the existing read-enable register, not an extra
+    // pipeline stage. Keep each copy local to 64 payload bits; the original
+    // data_rd_en still controls the FIFO and validity with identical timing.
+    genvar prefetch_bank;
+    generate for(prefetch_bank=0;prefetch_bank<(DATA_W+63)/64;prefetch_bank=prefetch_bank+1) begin: prefetch_capture
+        localparam integer W=(DATA_W-prefetch_bank*64<64) ? DATA_W-prefetch_bank*64 : 64;
+        (* DONT_TOUCH="true" *) logic capture=1'b0;
+        always_ff @(posedge m_clk) begin
+            capture<=!m_reset && data_rd_request;
+            if(capture) data_prefetch[prefetch_bank*64+:W]<=data_fifo_dout[prefetch_bank*64+:W];
         end
-    end
+    end endgenerate
 
     always_ff @(posedge m_clk) begin
         if (m_reset) begin
