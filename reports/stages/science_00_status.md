@@ -12,6 +12,6 @@ core39最近完成布线的[完整GUI链](../../build/science-tone-verified-2026
 
 [短验证](../../build/science-timing-20261113-afternoon/units/results.json)PASS：模型RAM全部地址／八分组／异步时钟24,584次比较、描述符完整复制、160／320八路数值与到期、五拍准备窗口、随机预取保持；[实际XPM SPEC v5整包](../../build/science-timing-20261113-afternoon/spec-packet/results.json)PASS（16块字节核对、背压和重启）。[构建／物理门禁44项单测](../../build/science-timing-20261113-afternoon/verification.json)PASS。新增布局后16个已寄存模型BRAM映射检查；RTL修复提交`33aa967`。
 
-最新[队列](../../build/science-tone-verified-20261113T085854Z/state.txt)在离线源控制器测试FAIL，未进入整机综合／布线；GUI原impl失败和−0.235ns为前轮结果。[定位与验证](../../build/science-source-start-review-20261113/review.json)：测试仍按450拍提前启动，未适配模型读取流水线。现按完成复制指针及模型就绪等待，保留原预约时刻／超时边界，RAM仿真匹配三拍接口；正常启动、续段、到期与过早启动拒绝均PASS，控制／队列／门禁69项单测PASS。生产Agent已等待两端预取，无需改RTL或放宽验收；完整队列待重新提交。
+最新[队列](../../build/science-tone-verified-20261113T085854Z/state.txt)在离线源控制器测试FAIL，未进入整机综合／布线；GUI原impl失败和−0.235ns为前轮结果。[定位与验证](../../build/science-source-start-review-20261113/review.json)：测试仍按450拍提前启动，未适配模型读取流水线。现按完成复制指针及模型就绪等待，保留原预约时刻／超时边界，RAM仿真匹配三拍接口；正常启动、续段、到期与过早启动拒绝均PASS，控制／队列／门禁69项单测PASS。生产Agent已等待两端预取，无需改RTL或放宽验收；修复提交`516a68b`；[新完整队列](../../build/science-tone-verified-20261113T094258Z/state.txt)已[确认健康启动](../../build/science-tone-verified-20261113T094258Z/healthy-handoff.json)：armed=1、memory_synth Running synth_design，完整验证→综合→实现→bitstream自动接续、失败即停。停止轮询交还控制，新物理结果pending。
 
 完成仍需：新固件数字／物理门禁及发布、160／320完整单音自动资格（186阶段／3122秒正式录制）、独立复读和Hub人工复现签核；未达到条件不放宽阈值、不回退。标准入口见[控制合同](../../docs/science_control.md)，源和校时见[寄存器合同](../../docs/science_source_registers.md)。
