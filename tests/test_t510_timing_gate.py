@@ -15,6 +15,10 @@ proc report_utilization args {return {| CLB | USED | 0 | 0 | 53160 | 0 |}}
 proc report_design_analysis args {}
 proc report_timing args {}
 proc get_cells args {
+    if {[string first u_spec_feng_output_cdc $args]>=0} {
+        if {[string first RAMB36E2 $args]>=0} {return [lrepeat 132 ram]}
+        return {}
+    }
     if {[string first RAMB36E2 $args]>=0} {return [lrepeat 16 ram]}
     return {}
 }
@@ -39,6 +43,10 @@ proc report_utilization args {return {| CLB | 43000 | 0 | 0 | 53160 | 0 |}}
 proc report_design_analysis args {}
 proc report_timing args {}
 proc get_cells args {
+    if {[string first u_spec_feng_output_cdc $args]>=0} {
+        if {[string first RAMB36E2 $args]>=0} {return [lrepeat 132 ram]}
+        return {}
+    }
     if {[string first RAMB36E2 $args]>=0} {return [lrepeat $::banks ram]}
     return {}
 }
@@ -52,6 +60,28 @@ proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;c
                 self.assertEqual((Path(temp)/'current_placed_resource_error.dcp').exists(),failed)
                 self.assertEqual(len((Path(temp)/'current_model_memory_mapping.rpt').read_text().splitlines()),count)
                 if failed:self.assertIn('16 registered BRAM banks',r.stdout)
+
+    def test_output_descriptor_mapping_requires_real_memory_reduction(self):
+        for tiles in (0,132,144,145,192):
+            with self.subTest(tiles=tiles), tempfile.TemporaryDirectory() as temp:
+                script=f'set output_tiles {tiles}\n'+'''
+proc report_utilization args {return {| CLB | 43000 | 0 | 0 | 53160 | 0 |}}
+proc report_design_analysis args {}
+proc report_timing args {}
+proc get_cells args {
+    if {[string first RAMB36E2 $args]<0} {return {}}
+    if {[string first u_spec_feng_output_cdc $args]>=0} {return [lrepeat $::output_tiles ram]}
+    return [lrepeat 16 ram]
+}
+proc get_property {key cell} {return [expr {$key eq "DOB_REG"}]}
+proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;close $f}
+'''
+                script+='if {[catch {source {'+str(ROOT/'scripts/t510_placed_resource_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
+                r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
+                failed=tiles==0 or tiles>144
+                self.assertEqual(r.returncode!=0,failed,r.stdout+r.stderr)
+                self.assertEqual((Path(temp)/'current_placed_resource_error.dcp').exists(),failed)
+                if failed:self.assertIn('split output descriptor FIFO',r.stdout)
 
     def post_route_hook(self, count):
         with tempfile.TemporaryDirectory() as temp:

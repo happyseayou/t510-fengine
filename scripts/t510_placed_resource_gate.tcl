@@ -20,6 +20,19 @@ if {[llength $model_bram]!=16 || $registered_model_bram!=16} {
     write_checkpoint -force current_placed_resource_error.dcp
     error "T510_PLACED_RESOURCE_FAIL: model queue requires 16 registered BRAM banks, found [llength $model_bram]/$registered_model_bram"
 }
+# The descriptor/data split must reduce the formerly 192-BRAM36 output FIFO.
+# Count the complete hierarchy, including any unexpectedly inferred descriptor
+# BRAM. Keep the original 4096 data-beat capacity; do not pass by shrinking it.
+set output_bram36 [llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_spec_feng_output_cdc/* && REF_NAME == RAMB36E2}]]
+set output_bram18 [llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_spec_feng_output_cdc/* && REF_NAME == RAMB18E2}]]
+set output_tiles [expr {$output_bram36+0.5*$output_bram18}]
+set output_proof [open current_output_descriptor_mapping.rpt w]
+puts $output_proof [list BRAM36 $output_bram36 BRAM18 $output_bram18 tiles $output_tiles budget 144 original_tiles 192]
+close $output_proof
+if {$output_tiles<=0 || $output_tiles>144} {
+    write_checkpoint -force current_placed_resource_error.dcp
+    error "T510_PLACED_RESOURCE_FAIL: split output descriptor FIFO uses $output_tiles BRAM tiles, expected 1..144"
+}
 set utilization [report_utilization -return_string]
 set utilization_file [open current_placed_utilization.rpt w]
 puts $utilization_file $utilization

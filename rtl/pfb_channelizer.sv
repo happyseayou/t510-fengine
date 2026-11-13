@@ -92,6 +92,47 @@ module feng_window_metadata #(parameter integer TAPS=8)(
     end
 endmodule
 
+// A window needs only identity/validity from all eight taps. Numeric lane
+// parameters are read once from the oldest frame's full descriptor. Each tap
+// comparison is registered before the final invalid-union reduction.
+module feng_window_check_pipeline #(parameter integer TAPS=8)(
+    input wire clk,rst_n,clear,capture,
+    input wire [TAPS*257-1:0] keys,
+    output logic [31:0] flags,
+    output logic ready
+);
+    logic pending;
+    logic [31:0] tap_flags[0:TAPS-1];
+    logic [31:0] merged;
+    always_comb begin
+        merged=0;
+        for(integer t=0;t<TAPS;t=t+1) merged=merged|tap_flags[t];
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin pending<=0;ready<=0;end
+        else if(clear) begin pending<=0;ready<=0;end
+        else begin
+            pending<=capture;
+            if(pending) ready<=1;
+            if(capture) ready<=0;
+        end
+    end
+    always_ff @(posedge clk) begin
+        if(capture) begin
+            for(integer t=0;t<TAPS;t=t+1) begin
+                tap_flags[t]<=keys[t*257+160+:32]&~32'd1;
+                if(keys[t*257+192+:64]!=keys[192+:64] ||
+                   (keys[t*257+:64]!=keys[0+:64] &&
+                    !(keys[t*257+256] && keys[256] &&
+                      keys[t*257+64+:64]==keys[64+:64] &&
+                      keys[t*257+128+:32]==keys[128+:32])))
+                    tap_flags[t]<=(keys[t*257+160+:32]&~32'd1)|32'd2;
+            end
+        end
+        if(pending) flags<=merged==0 ? 32'd1 : merged;
+    end
+endmodule
+
 `ifdef T510_SIM_FFT_MODEL
 module t510_fengine_xfft_4096_sim_model (
     input  wire         aclk,
@@ -622,10 +663,12 @@ module feng_channelizer_4096_streaming #(
     wire [DATA_W-1:0] fill_word;
     logic [1343:0] fill_frame_extra;
     wire [1343:0] prefetch_extra;
-    logic [1343:0] feed_extra;
+    logic [1343:0] feed_extra_payload;
+    wire [1343:0] feed_extra;
+    wire [31:0] feed_window_flags;
+    wire feed_metadata_ready;
+    assign feed_extra={feed_extra_payload[1343:256],feed_window_flags,feed_extra_payload[223:0]};
     logic [1343:0] output_extra;
-    logic [1343:0] next_feed_extra;
-    logic [31:0] next_feed_flags;
     logic [63:0]       fill_frame_sample0;
     logic [PACK_IDX_W-1:0] fill_subidx;
     logic              fill_word_valid;
@@ -646,16 +689,14 @@ module feng_channelizer_4096_streaming #(
     logic [2:0]        new_frame_buf;
     logic              new_frame_ready;
     logic              shift_pending;
-    wire [PFB_TAPS*1344-1:0] window_metadata;
-    wire [PFB_TAPS*1408-1:0] window_metadata_read;
+    wire [1407:0] window_metadata_read;
+    wire [PFB_TAPS*257-1:0] window_keys;
     wire [PFB_TAPS*3-1:0] window_metadata_address;
     genvar metadata_tap;
-    generate for(metadata_tap=0;metadata_tap<PFB_TAPS;metadata_tap=metadata_tap+1) begin : metadata_window
+    generate for(metadata_tap=0;metadata_tap<PFB_TAPS;metadata_tap=metadata_tap+1) begin: window_address
         assign window_metadata_address[metadata_tap*3+:3]=win_buf[metadata_tap];
-        assign window_metadata[metadata_tap*1344+:1344]=window_metadata_read[metadata_tap*1408+64+:1344];
     end endgenerate
-    feng_window_metadata #(.TAPS(PFB_TAPS)) u_window_metadata(
-        .frames(window_metadata),.extra(next_feed_extra),.invalid_flags(next_feed_flags));
+
 
     logic              feed_active;
     logic [12:0]       feed_read_addr;
@@ -1385,16 +1426,36 @@ module feng_channelizer_4096_streaming #(
     // count and FIFO pointers invalidate it on clear/disable/config changes.
     // Keeping the wide buses outside those control branches removes reset and
     // enable fanout without moving a sample, coefficient or frame identity.
-    feng_frame_metadata_store #(.WIDTH(1408),.ADDR_W(3),.READ_PORTS(PFB_TAPS)) u_window_storage (
+    feng_frame_metadata_store #(.WIDTH(1408),.ADDR_W(3)) u_window_storage (
         .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
         .wr_en(fill_cell_fire && fill_last_frame_cell),.wr_addr(fill_buf),
         .wr_data({fill_frame_extra,fill_frame_sample0}),
-        .rd_addr(window_metadata_address),.rd_data(window_metadata_read)
+        .rd_addr(win_buf[0]),.rd_data(window_metadata_read)
     );
+    feng_frame_metadata_store #(.WIDTH(257),.ADDR_W(3),.READ_PORTS(PFB_TAPS-1)) u_window_keys (
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
+        .wr_en(fill_cell_fire && fill_last_frame_cell),.wr_addr(fill_buf),
+        .wr_data({fill_frame_extra[1280],fill_frame_extra[447:384],fill_frame_extra[255:192],fill_frame_extra[127:0]}),
+        .rd_addr(window_metadata_address[PFB_TAPS*3-1:3]),.rd_data(window_keys[PFB_TAPS*257-1:257])
+    );
+    // Tap zero already has a full read port; do not duplicate its key RAM.
+    assign window_keys[256:0]={window_metadata_read[1344],window_metadata_read[511:448],
+                              window_metadata_read[319:256],window_metadata_read[191:64]};
+    // start_feed launches RAM reads/PFB arithmetic. The window check finishes
+    // one clock later, before the first FFT input consumes its descriptor.
+    // It adds no frame gap and never changes the sample0 associated with data.
+    feng_window_check_pipeline #(.TAPS(PFB_TAPS)) u_window_check (
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable || !config_valid),
+        .capture(start_feed),.keys(window_keys),.flags(feed_window_flags),.ready(feed_metadata_ready)
+    );
+`ifndef SYNTHESIS
+    always @(posedge clk) if(rst_n && !clear && enable && config_valid && frame_sample0_enqueue && !feed_metadata_ready)
+        $fatal(1,"PFB descriptor consumed before window identity check completed");
+`endif
     always_ff @(posedge clk) begin
         if(start_feed) begin
             feed_sample0<=window_metadata_read[63:0];
-            feed_extra<=next_feed_extra;
+            feed_extra_payload<=window_metadata_read[1407:64];
         end
         if(fill_cell_fire) begin
             if(!fill_last_frame_cell) begin

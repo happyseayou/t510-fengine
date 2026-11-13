@@ -2712,13 +2712,7 @@ module t510_fengine_top (
         .packet_time_count(pfb_packet_time_count)
     );
 
-    axis_sideband_async_fifo #(
-        .DATA_W(SCIENCE_DATA_W),
-        .SIDE_W(704),
-        .DEPTH(4096),
-        .COUNT_W(13),
-        .BANKS(4)
-    ) u_spec_feng_output_cdc (
+    axis_spec_descriptor_fifo #(.DEPTH(4096),.COUNT_W(13),.DESC_DEPTH(64)) u_spec_feng_output_cdc (
         .s_clk(cmac_tx_clk),
         .s_rst_n(cmac_tx_rst_n),
         .s_clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
