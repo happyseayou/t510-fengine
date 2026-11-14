@@ -11,6 +11,66 @@ module feng_fill_word_payload #(parameter integer DATA_W=1024)(
         word_data<=word_valid && prefetch_valid ? prefetch_data : input_data;
 endmodule
 
+// A frame starts on an accepted 1024-bit word, independently of serializer
+// subcell progress. Register the first-word event before it drives wide
+// metadata. Bank-local enables and a one-cycle payload delay keep ownership
+// exact without a subidx->1408-bit CE cone.
+module feng_ingress_frame_metadata #(parameter integer WORDS=1024)(
+    input wire clk,rst_n,clear,accept,
+    input wire [1407:0] side,
+    output wire [1407:0] frame_side
+);
+    logic [$clog2(WORDS)-1:0] word_index;
+    always_ff @(posedge clk or negedge rst_n)
+        if(!rst_n) word_index<=0;
+        else if(clear) word_index<=0;
+        else if(accept) word_index<=word_index+1'b1;
+    genvar b;
+    generate for(b=0;b<22;b=b+1)begin: bank
+        logic [63:0] delayed_data,held;
+        (* DONT_TOUCH="true" *) logic capture;
+        always_ff @(posedge clk or negedge rst_n)
+            if(!rst_n) capture<=0;
+            else capture<=!clear && accept && word_index==0;
+        always_ff @(posedge clk) begin
+            delayed_data<=side[b*64+:64];
+            if(capture) held<=delayed_data;
+        end
+        assign frame_side[b*64+:64]=held;
+    end endgenerate
+endmodule
+
+// Register clipping events before the counter feedback adder. The event valid
+// includes advance, so a stalled PFB sample is never counted twice.
+module feng_pfb_clip_statistics #(parameter integer LANES=8)(
+    input wire clk,rst_n,clear,enabled,event_valid,
+    input wire [LANES*2-1:0] component_clip,
+    output logic [LANES*32-1:0] counts,
+    output logic [31:0] tiles
+);
+    logic pending,tile_event;
+    logic [1:0] increments[0:LANES-1];
+    always_ff @(posedge clk or negedge rst_n)begin
+        if(!rst_n)begin pending<=0;tile_event<=0;counts<=0;tiles<=0;end
+        else begin
+            pending<=!clear && enabled && event_valid;
+            tile_event<=|component_clip;
+            if(clear)tiles<=0;
+            else if(pending && tile_event)tiles<=tiles+1'b1;
+            if(clear || !enabled)counts<=0;
+            else if(pending)begin
+                for(integer n=0;n<LANES;n=n+1)
+                    if({1'b0,counts[n*32+:32]}+increments[n]>33'hffffffff)
+                        counts[n*32+:32]<=32'hffffffff;
+                    else counts[n*32+:32]<=counts[n*32+:32]+increments[n];
+            end
+        end
+    end
+    always_ff @(posedge clk)
+        for(integer n=0;n<LANES;n=n+1)
+            increments[n]<={1'b0,component_clip[n*2]}+{1'b0,component_clip[n*2+1]};
+endmodule
+
 // Invalid prefetch payload may follow the input speculatively. The existing
 // valid bit is set only on a real accepted word and then freezes the payload.
 module feng_prefetch_payload #(parameter integer WIDTH=2432, BANK_W=64)(
@@ -661,7 +721,7 @@ module feng_channelizer_4096_streaming #(
     end
 
     wire [DATA_W-1:0] fill_word;
-    logic [1343:0] fill_frame_extra;
+    wire [1343:0] fill_frame_extra;
     wire [1343:0] prefetch_extra;
     logic [1343:0] feed_extra_payload;
     wire [1343:0] feed_extra;
@@ -669,7 +729,7 @@ module feng_channelizer_4096_streaming #(
     wire feed_metadata_ready;
     assign feed_extra={feed_extra_payload[1343:256],feed_window_flags,feed_extra_payload[223:0]};
     logic [1343:0] output_extra;
-    logic [63:0]       fill_frame_sample0;
+    wire [63:0]       fill_frame_sample0;
     logic [PACK_IDX_W-1:0] fill_subidx;
     logic              fill_word_valid;
     wire [DATA_W-1:0] prefetch_word;
@@ -1422,6 +1482,19 @@ module feng_channelizer_4096_streaming #(
         {1'b0, output_fifo_level[12:0]} + {1'b0, reserved_output_beats};
 
 
+    feng_ingress_frame_metadata #(.WORDS(OUTPUT_BEATS_PER_FRAME)) u_ingress_frame_metadata (
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable || !config_valid),
+        .accept(input_word_fire),.side({s_axis_extra,s_axis_sample0}),
+        .frame_side({fill_frame_extra,fill_frame_sample0}));
+    wire [NINPUT*2-1:0] gain_component_clip;
+    generate for(genvar comp=0;comp<NINPUT*2;comp=comp+1)begin: gain_clip_event
+        assign gain_component_clip[comp]=pfb_s5_magnitude[comp] >
+            (pfb_s5_negative[comp] ? 30'd32768 : 30'd32767);
+    end endgenerate
+    feng_pfb_clip_statistics #(.LANES(NINPUT)) u_gain_statistics(
+        .clk(clk),.rst_n(rst_n),.clear(clear),.enabled(enable && config_valid),
+        .event_valid(pfb_pipe_advance && pfb_s5_valid),.component_clip(gain_component_clip),
+        .counts(gain_clip_counts),.tiles(tile_overflow_count));
     // Payload storage has no reset semantics. The original valid bits, window
     // count and FIFO pointers invalidate it on clear/disable/config changes.
     // Keeping the wide buses outside those control branches removes reset and
@@ -1456,28 +1529,6 @@ module feng_channelizer_4096_streaming #(
         if(start_feed) begin
             feed_sample0<=window_metadata_read[63:0];
             feed_extra_payload<=window_metadata_read[1407:64];
-        end
-        if(fill_cell_fire) begin
-            if(!fill_last_frame_cell) begin
-                if(fill_last_cell) begin
-                    if(prefetch_word_valid) begin
-                        if((fill_bin_idx+12'd1)==12'd0) begin
-                            fill_frame_sample0<=prefetch_sample0;
-                            fill_frame_extra<=prefetch_extra;
-                        end
-                    end else if(input_word_fire) begin
-                        if((fill_bin_idx+12'd1)==12'd0) begin
-                            fill_frame_sample0<=s_axis_sample0;
-                            fill_frame_extra<=s_axis_extra;
-                        end
-                    end
-                end
-            end
-        end else if(input_word_fire) begin
-            if(fill_first_cell) begin
-                fill_frame_sample0<=s_axis_sample0;
-                fill_frame_extra<=s_axis_extra;
-            end
         end
         case({xfft_q_push,xfft_q_pop})
             2'b10: if(xfft_q_empty) xfft_q_head_data<=pfb_s6_cell;
@@ -1578,7 +1629,7 @@ module feng_channelizer_4096_streaming #(
             pfb_s2_valid <= 1'b0;
             pfb_s3_valid <= 1'b0;
             pfb_s4_valid <= 1'b0;
-            pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0; gain_clip_counts <= 0;
+            pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0;
             pfb_s5_valid <= 1'b0;
             pfb_s6_valid <= 1'b0;
             pfb_s0_idx <= 12'd0;
@@ -1606,7 +1657,7 @@ module feng_channelizer_4096_streaming #(
             overflow_count <= 32'd0;
             data_halt_count <= 32'd0;
             xfft_event_count <= 32'd0;
-            tile_overflow_count <= 32'd0;
+
             xfft_tlast_unexpected_count <= 32'd0;
             xfft_tlast_missing_count <= 32'd0;
             xfft_fft_overflow_count <= 32'd0;
@@ -1706,7 +1757,7 @@ module feng_channelizer_4096_streaming #(
                 pfb_s2_valid <= 1'b0;
                 pfb_s3_valid <= 1'b0;
                 pfb_s4_valid <= 1'b0;
-            pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0; gain_clip_counts <= 0;
+            pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0;
                 pfb_s5_valid <= 1'b0;
                 pfb_s6_valid <= 1'b0;
                 xfft_q_count <= 2'd0;
@@ -1759,7 +1810,7 @@ module feng_channelizer_4096_streaming #(
                     pfb_s2_valid <= 1'b0;
                     pfb_s3_valid <= 1'b0;
                     pfb_s4_valid <= 1'b0;
-            pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0; gain_clip_counts <= 0;
+            pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0;
                     pfb_s5_valid <= 1'b0;
                     pfb_s6_valid <= 1'b0;
                     xfft_q_count <= 2'd0;
@@ -1773,7 +1824,7 @@ module feng_channelizer_4096_streaming #(
                         overflow_count <= 32'd0;
                         data_halt_count <= 32'd0;
                         xfft_event_count <= 32'd0;
-                        tile_overflow_count <= 32'd0;
+
                         xfft_tlast_unexpected_count <= 32'd0;
                         xfft_tlast_missing_count <= 32'd0;
                         xfft_fft_overflow_count <= 32'd0;
@@ -1890,20 +1941,7 @@ module feng_channelizer_4096_streaming #(
 	                        pfb_s5_idx <= pfb_gain_idx;
 	                        pfb_s6_valid <= pfb_s5_valid;
 	                        pfb_s6_idx <= pfb_s5_idx;
-                            if (pfb_s5_valid) begin
-                                for (integer ch=0;ch<NINPUT;ch=ch+1) begin
-                                    if (gain_clip_counts[ch*32+:32] < 32'hfffffffe)
-                                        gain_clip_counts[ch*32+:32] <= gain_clip_counts[ch*32+:32] +
-                                            {31'd0,(pfb_s5_magnitude[ch*2] > (pfb_s5_negative[ch*2] ? 30'd32768 : 30'd32767))} +
-                                            {31'd0,(pfb_s5_magnitude[ch*2+1] > (pfb_s5_negative[ch*2+1] ? 30'd32768 : 30'd32767))};
-                                    else if ((pfb_s5_magnitude[ch*2] > (pfb_s5_negative[ch*2] ? 30'd32768 : 30'd32767)) ||
-                                             (pfb_s5_magnitude[ch*2+1] > (pfb_s5_negative[ch*2+1] ? 30'd32768 : 30'd32767)))
-                                        gain_clip_counts[ch*32+:32] <= 32'hffffffff;
-                                end
-                            end
-	                        if (pfb_s5_valid && pfb_s5_any_saturation) begin
-	                            tile_overflow_count <= tile_overflow_count + 32'd1;
-	                        end
+
 	                    end
                     if (feed_done) begin
                         if (new_frame_ready) begin

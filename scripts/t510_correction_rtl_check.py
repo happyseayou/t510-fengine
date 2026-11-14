@@ -20,7 +20,7 @@ BENCHES = ['tb_fengine_correction', 'tb_fengine_rotate_vectors',
            'tb_t510_fengine_top_smoke', 'tb_fengine_correction_startup',
            'tb_science_aa_dsp','tb_science_aa_exact','tb_science_rate_selector',
            'tb_axis_sideband_async_fifo_banked','tb_axis_spec_descriptor_fifo',
-                'tb_cmac_reset_tree','tb_coarse_metadata_pipeline','tb_axis_correction_descriptor_fifo']
+                'tb_cmac_reset_tree','tb_coarse_metadata_pipeline','tb_axis_correction_descriptor_fifo','tb_receive_domain_crossing']
 
 
 def run(vivado, output, selected=None):

@@ -54,3 +54,5 @@ foreach row [split $utilization \n] {
 }
 if {!$found} {error "CLB occupancy absent from placed report"}
 puts T510_PLACED_RESOURCE_PASS
+
+source [file join [file dirname [info script]] t510_receive_partition_gate.tcl]

@@ -27,7 +27,7 @@ PROOF_CHECKS = {'tb_fengine_correction', 'tb_fengine_rotate_vectors',
                 'pfb-live-correction', 'tb_t510_fengine_top_smoke', 'tb_fengine_correction_startup',
                 'tb_science_aa_dsp','tb_science_aa_exact','tb_science_rate_selector',
                 'tb_axis_sideband_async_fifo_banked','tb_axis_spec_descriptor_fifo',
-                'tb_cmac_reset_tree','tb_coarse_metadata_pipeline','tb_axis_correction_descriptor_fifo'}
+                'tb_cmac_reset_tree','tb_coarse_metadata_pipeline','tb_axis_correction_descriptor_fifo','tb_receive_domain_crossing'}
 IP = ROOT/'demo-ant.gen/sources_1/ip/t510_fengine_xfft_4096_lane/sim/t510_fengine_xfft_4096_lane.vhd'
 IP_CONFIG = ROOT/'demo-ant.srcs/sources_1/ip/t510_fengine_xfft_4096_lane/t510_fengine_xfft_4096_lane.xci'
 LIBRARIES = ('xil_defaultlib', 'xbip_utils_v3_0_10', 'axi_utils_v2_0_6',

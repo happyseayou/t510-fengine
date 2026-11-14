@@ -49,7 +49,9 @@ module tb_t510_fengine_top_smoke;
     integer       data_pipeline_reset_count = 0;
     integer       cmac_pipeline_reset_count = 0;
 
-    always #5 clk = ~clk;
+    always #6.25 clk = ~clk;
+    logic cmac_clk=0;
+    always #1.5515 cmac_clk=~cmac_clk;
 
     function automatic [255:0] make_subsample(input integer beat, input integer sub);
         begin
@@ -121,7 +123,7 @@ module tb_t510_fengine_top_smoke;
         .m_axis_tx_tvalid(m_axis_tx_tvalid),
         .m_axis_tx_tlast(m_axis_tx_tlast),
         .m_axis_tx_tready(m_axis_tx_tready),
-        .cmac_tx_clk(clk),
+        .cmac_tx_clk(cmac_clk),
         .cmac_tx_rst_n(rst_n),
         .cmac_tx_axis_tdata(cmac_tx_axis_tdata),
         .cmac_tx_axis_tkeep(cmac_tx_axis_tkeep),
@@ -190,7 +192,6 @@ module tb_t510_fengine_top_smoke;
         if (!rst_n) begin
             adc_beat_idx <= 0;
             data_pipeline_reset_count <= 0;
-            cmac_pipeline_reset_count <= 0;
             s_axis_adc_tdata <= make_sample(0);
             s_axis_adc_tuser <= START_TUSER;
             s_axis_adc_sample0 <= START_SAMPLE0;
@@ -198,10 +199,7 @@ module tb_t510_fengine_top_smoke;
             if (dut.packet_stream_reset_pulse) begin
                 data_pipeline_reset_count <= data_pipeline_reset_count + 1;
             end
-            if (dut.packet_stream_reset_pulse_cmac) begin
-                cmac_pipeline_reset_count <= cmac_pipeline_reset_count + 1;
-            end
-            if (s_axis_adc_tvalid && s_axis_adc_tready) begin
+            if (s_axis_adc_tvalid) begin
                 adc_beat_idx <= adc_beat_idx + 1;
                 s_axis_adc_tdata <= make_sample(adc_beat_idx + 1);
                 s_axis_adc_tuser <= s_axis_adc_tuser + 32'd1;
@@ -209,6 +207,10 @@ module tb_t510_fengine_top_smoke;
             end
         end
     end
+
+    always @(posedge cmac_clk)
+        if(!rst_n)cmac_pipeline_reset_count<=0;
+        else if(dut.packet_stream_reset_pulse_cmac)cmac_pipeline_reset_count<=cmac_pipeline_reset_count+1;
 
     task automatic reset_dut;
         begin
@@ -562,7 +564,7 @@ module tb_t510_fengine_top_smoke;
             seen = 0;
             timeout = 0;
             while ((seen < 4) && (timeout < 560000)) begin
-                @(posedge clk);
+                @(posedge cmac_clk);
                 if (dut.wide_spec_live_cmac_tvalid && dut.wide_spec_live_cmac_tready) begin
                     spec_udp_seen = spec_udp_seen + 1;
                 end
@@ -663,6 +665,7 @@ module tb_t510_fengine_top_smoke;
             s_axis_adc_tvalid = 1'b1;
             collect_science_spec_cmac_frame();
             s_axis_adc_tvalid = 1'b0;
+            `TB_CHECK(!dut.correction_receive_fault,"80MHz continuous ADC accepted without loss")
 
             axi_read(16'h0304, rd);
             `TB_CHECK(rd > 32'd0, "top production SPEC packet counter increments")
@@ -671,6 +674,13 @@ module tb_t510_fengine_top_smoke;
             axi_write(32'h0000_b130, 32'd0);
             axi_read(32'h0000_b140, rd);
             `TB_CHECK(rd > 32'd0, "top production SPEC route 0 hit")
+            // The physical ADC cannot stall: block the consumer and prove
+            // that lost input revokes science and requests STOP even in fixed mode.
+            @(negedge clk);force dut.correction_ingress_ready=0;s_axis_adc_tvalid=1;
+            repeat(20)@(negedge clk);
+            `TB_CHECK(dut.correction_receive_fault,"ADC loss latched as terminal fault")
+            `TB_CHECK(dut.science_stop_sync[1],"ADC loss requests observation stop")
+            release dut.correction_ingress_ready;s_axis_adc_tvalid=0;
         end
     endtask
 

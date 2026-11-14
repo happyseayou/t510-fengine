@@ -1,14 +1,18 @@
 `timescale 1ns/1ps
 module tb_science_queue_contract;
 reg clk=0;always #5 clk=~clk;
+reg output_clk=0,output_run=1;
+always #1.5515 if(output_run)output_clk=~output_clk;
+reg [63:0]output_counter=64'h2fffffff0;
+always @(posedge output_clk)if(rst_n)output_counter<=output_counter+1;
 reg adc_clk=0;always #7 adc_clk=~adc_clk;
 reg[63:0]adc_counter=64'hfffffff0;always @(posedge adc_clk) if(rst_n)adc_counter<=adc_counter+4;
 reg rst_n=0,wr_en=0;reg[7:0]wr_addr=0,rd_addr=0;reg[31:0]wr_data=0;wire[31:0]rd_data;
 wire[5:0]published,consumed;wire arm,cancel,reset_toggle;wire[12:0]read_addr;wire[31:0]read_data;wire[63:0]origin;
 reg take=0;wire pending;wire[63:0]tag,id,ref_offset,until_offset,epoch,sourceid;wire[31:0]crc,rate;wire[511:0]delay,delay_rate,phase,phase_rate;
-science_model_queue queue(.clk(clk),.rst_n(rst_n),.wr_en(wr_en),.wr_addr(wr_addr),.wr_data(wr_data),.wr_strb(4'hf),.rd_addr(rd_addr),.rd_data(rd_data),
- .f_clk(clk),.source_clk(clk),.adc_clk(adc_clk),.f_rd_addr(read_addr),.f_rd_data(read_data),.source_rd_addr(13'd0),.source_rd_data(),.f_consumed_gray(consumed),.source_consumed_gray(6'd0),
- .published_gray(published),.arm_toggle(arm),.cancel_toggle(cancel),.reset_toggle(reset_toggle),.f_origin(64'd0),.f_active_id(64'd0),.f_output_id(64'd0),.f_frame_sample0(64'd0),.adc_sample0(adc_counter),.target_origin_sample0(origin),
+science_model_queue #(.SEPARATE_OUTPUT_CLOCK(1)) queue(.clk(clk),.rst_n(rst_n),.wr_en(wr_en),.wr_addr(wr_addr),.wr_data(wr_data),.wr_strb(4'hf),.rd_addr(rd_addr),.rd_data(rd_data),
+ .f_clk(clk),.output_clk(output_clk),.source_clk(clk),.adc_clk(adc_clk),.f_rd_addr(read_addr),.f_rd_data(read_data),.source_rd_addr(13'd0),.source_rd_data(),.f_consumed_gray(consumed),.source_consumed_gray(6'd0),
+ .published_gray(published),.arm_toggle(arm),.cancel_toggle(cancel),.reset_toggle(reset_toggle),.f_origin(64'd0),.f_active_id(64'd0),.f_output_id(output_counter),.f_frame_sample0(64'd0),.adc_sample0(adc_counter),.target_origin_sample0(origin),
  .f_active(1'b0),.f_expired(1'b0),.f_time_invalid(1'b0),.source_expired(1'b0),.source_time_invalid(1'b0));
 science_model_reader reader(.clk(clk),.rst_n(rst_n),.reset_toggle(reset_toggle),.published_gray(published),.consumed_gray(consumed),.rd_addr(read_addr),.rd_data(read_data),
  .take(take),.pending(pending),.plan_tag(tag),.segment_id(id),.reference_offset(ref_offset),.until_offset(until_offset),.source_epoch(epoch),.source_model_id(sourceid),.config_crc(crc),.sample_rate_msps(rate),
@@ -39,8 +43,12 @@ begin
 end endtask
 reg[63:0]snapshot_value,snapshot_before,snapshot_after;
 initial begin
- repeat(3)@(negedge clk);rst_n=1;
- snapshot_before=adc_counter;write_reg(4,32);repeat(15)@(negedge clk);snapshot_after=adc_counter;
+ repeat(3)@(negedge clk);output_run=0;rst_n=1;
+ snapshot_before=adc_counter;write_reg(4,32);repeat(15)@(negedge clk);
+ if(!queue.snapshot_busy || queue.snapshot_valid)$fatal(1,"snapshot completed without output-domain ACK");
+ output_run=1;repeat(15)@(negedge clk);snapshot_after=adc_counter;
+ if(!queue.snapshot_valid || queue.snapshot_busy)$fatal(1,"output snapshot did not complete after clock resumed");
+ check(8'h38,queue.held_output[31:0]);check(8'h3c,queue.held_output[63:32]);
  rd_addr=8'h70;#1;snapshot_value[31:0]=rd_data;rd_addr=8'h74;#1;snapshot_value[63:32]=rd_data;
  if(snapshot_value<snapshot_before || snapshot_value>snapshot_after)$fatal(1,"torn ADC snapshot across low-word carry");
  check(8'h7c,1);repeat(20)@(negedge clk);check(8'h70,snapshot_value[31:0]);check(8'h74,snapshot_value[63:32]);

@@ -14,7 +14,15 @@ class TimingGateTests(unittest.TestCase):
 proc report_utilization args {return {| CLB | USED | 0 | 0 | 53160 | 0 |}}
 proc report_design_analysis args {}
 proc report_timing args {}
+proc get_pins args {return pins}
+proc get_clocks args {return receive_clock}
 proc get_cells args {
+    if {[string first u_correction_delay $args]>=0} {return [lrepeat 32 uram]}
+    if {[string first origin_sample0 $args]>=0} {return origin}
+    if {[string first u_spec_feng_input_cdc $args]>=0} {
+        if {[string first RAMB36E2 $args]>=0} {return [lrepeat 128 ram]}
+        return {}
+    }
     if {[string first u_spec_feng_output_cdc $args]>=0} {
         if {[string first RAMB36E2 $args]>=0} {return [lrepeat 132 ram]}
         return {}
@@ -22,7 +30,7 @@ proc get_cells args {
     if {[string first RAMB36E2 $args]>=0} {return [lrepeat 16 ram]}
     return {}
 }
-proc get_property {key cell} {return [expr {$key eq "DOB_REG"}]}
+proc get_property {key cell} {if {$key eq "PERIOD"} {return 12.5}; return [expr {$key eq "DOB_REG"}]}
 proc write_checkpoint args {
     set f [open [lindex $args end] w];puts $f {placed evidence};close $f
 }
@@ -42,7 +50,15 @@ proc write_checkpoint args {
 proc report_utilization args {return {| CLB | 43000 | 0 | 0 | 53160 | 0 |}}
 proc report_design_analysis args {}
 proc report_timing args {}
+proc get_pins args {return pins}
+proc get_clocks args {return receive_clock}
 proc get_cells args {
+    if {[string first u_correction_delay $args]>=0} {return [lrepeat 32 uram]}
+    if {[string first origin_sample0 $args]>=0} {return origin}
+    if {[string first u_spec_feng_input_cdc $args]>=0} {
+        if {[string first RAMB36E2 $args]>=0} {return [lrepeat 128 ram]}
+        return {}
+    }
     if {[string first u_spec_feng_output_cdc $args]>=0} {
         if {[string first RAMB36E2 $args]>=0} {return [lrepeat 132 ram]}
         return {}
@@ -50,7 +66,7 @@ proc get_cells args {
     if {[string first RAMB36E2 $args]>=0} {return [lrepeat $::banks ram]}
     return {}
 }
-proc get_property {key cell} {return [expr {$key eq "DOB_REG" && $::registered}]}
+proc get_property {key cell} {if {$key eq "PERIOD"} {return 12.5}; return [expr {$key eq "DOB_REG" && $::registered}]}
 proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;close $f}
 '''
                 script+='if {[catch {source {'+str(ROOT/'scripts/t510_placed_resource_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
@@ -68,12 +84,20 @@ proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;c
 proc report_utilization args {return {| CLB | 43000 | 0 | 0 | 53160 | 0 |}}
 proc report_design_analysis args {}
 proc report_timing args {}
+proc get_pins args {return pins}
+proc get_clocks args {return receive_clock}
 proc get_cells args {
+    if {[string first u_correction_delay $args]>=0} {return [lrepeat 32 uram]}
+    if {[string first origin_sample0 $args]>=0} {return origin}
+    if {[string first u_spec_feng_input_cdc $args]>=0} {
+        if {[string first RAMB36E2 $args]>=0} {return [lrepeat 128 ram]}
+        return {}
+    }
     if {[string first RAMB36E2 $args]<0} {return {}}
     if {[string first u_spec_feng_output_cdc $args]>=0} {return [lrepeat $::output_tiles ram]}
     return [lrepeat 16 ram]
 }
-proc get_property {key cell} {return [expr {$key eq "DOB_REG"}]}
+proc get_property {key cell} {if {$key eq "PERIOD"} {return 12.5}; return [expr {$key eq "DOB_REG"}]}
 proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;close $f}
 '''
                 script+='if {[catch {source {'+str(ROOT/'scripts/t510_placed_resource_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
@@ -82,6 +106,27 @@ proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;c
                 self.assertEqual(r.returncode!=0,failed,r.stdout+r.stderr)
                 self.assertEqual((Path(temp)/'current_placed_resource_error.dcp').exists(),failed)
                 if failed:self.assertIn('split output descriptor FIFO',r.stdout)
+
+    def test_receive_partition_rejects_wrong_domain_or_wide_fifo(self):
+        for period,tiles in ((12.5,128),(3.103,128),(12.5,272),(12.5,0)):
+            with self.subTest(period=period,tiles=tiles), tempfile.TemporaryDirectory() as temp:
+                script=f"set period {period};set tiles {tiles}\n"+'''
+proc get_cells args {
+ if {[string first URAM288 $args]>=0} {return [lrepeat 32 uram]}
+ if {[string first origin_sample0 $args]>=0} {return origin}
+ if {[string first RAMB36E2 $args]>=0} {return [lrepeat $::tiles ram]}
+ return {}
+}
+proc get_pins args {return pins}
+proc get_clocks args {return clock}
+proc get_property args {return $::period}
+proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;close $f}
+'''
+                script+='if {[catch {source {'+str(ROOT/'scripts/t510_receive_partition_gate.tcl')+'}} detail]} {puts $detail;exit 1}\n'
+                r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
+                failed=period!=12.5 or tiles==0 or tiles>136
+                self.assertEqual(r.returncode!=0,failed,r.stdout+r.stderr)
+                self.assertEqual((Path(temp)/'current_placed_resource_error.dcp').exists(),failed)
 
     def post_route_hook(self, count):
         with tempfile.TemporaryDirectory() as temp:

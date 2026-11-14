@@ -3,12 +3,12 @@
 // independent consumer clocks. Slots become reusable only after BOTH readers
 // copied them into their local pending banks. Gray pointers cross clock domains.
 // A batch is invisible until PUBLISH; an interrupted partial write cannot run.
-module science_model_queue (
+module science_model_queue #(parameter integer SEPARATE_OUTPUT_CLOCK=0) (
     input wire clk, rst_n,
     input wire wr_en, input wire [7:0] wr_addr,
     input wire [31:0] wr_data, input wire [3:0] wr_strb,
     input wire [7:0] rd_addr, output logic [31:0] rd_data,
-    input wire f_clk, source_clk, adc_clk,
+    input wire f_clk, source_clk, adc_clk, output_clk,
     input wire [12:0] f_rd_addr, source_rd_addr,
     output logic [31:0] f_rd_data, source_rd_data,
     input wire [5:0] f_consumed_gray, source_consumed_gray,
@@ -27,8 +27,19 @@ module science_model_queue (
     logic snapshot_request, snapshot_busy, snapshot_valid;
     (* ASYNC_REG="TRUE" *) logic [1:0] f_snapshot_req, adc_snapshot_req;
     (* ASYNC_REG="TRUE" *) logic [1:0] f_snapshot_ack_sync, adc_snapshot_ack_sync;
-    logic f_snapshot_ack, adc_snapshot_ack;
     logic [63:0] held_origin, held_active, held_output, held_frame, held_adc;
+    logic f_snapshot_ack, adc_snapshot_ack;
+    (* ASYNC_REG="TRUE" *) logic [1:0] output_snapshot_req,output_snapshot_ack_sync;
+    logic output_snapshot_ack;
+    wire snapshot_output_clk=SEPARATE_OUTPUT_CLOCK ? output_clk : f_clk;
+    always_ff @(posedge snapshot_output_clk or negedge rst_n)
+        if(!rst_n) begin output_snapshot_req<=0;output_snapshot_ack<=0;held_output<=0;end
+        else begin
+            output_snapshot_req<={output_snapshot_req[0],snapshot_request};
+            if(output_snapshot_req[1]!=output_snapshot_ack) begin
+                held_output<=f_output_id;output_snapshot_ack<=output_snapshot_req[1];
+            end
+        end
     logic [2:0] held_f_state, snapshot_f_state;
     logic [31:0] snapshot_sequence;
     logic [5:0] published, staged, publish_target;
@@ -66,11 +77,11 @@ module science_model_queue (
     always_ff @(posedge f_clk or negedge rst_n) begin
         if(!rst_n) begin
             f_snapshot_req<=0; f_snapshot_ack<=0;
-            held_origin<=0; held_active<=0; held_output<=0; held_frame<=0; held_f_state<=0;
+            held_origin<=0; held_active<=0; held_frame<=0; held_f_state<=0;
         end else begin
             f_snapshot_req<={f_snapshot_req[0],snapshot_request};
             if(f_snapshot_req[1]!=f_snapshot_ack) begin
-                held_origin<=f_origin; held_active<=f_active_id; held_output<=f_output_id; held_frame<=f_frame_sample0;
+                held_origin<=f_origin; held_active<=f_active_id; held_frame<=f_frame_sample0;
                 held_f_state<={f_time_invalid,f_expired,f_active}; f_snapshot_ack<=f_snapshot_req[1];
             end
         end
@@ -124,7 +135,7 @@ module science_model_queue (
             target_origin_sample0<=0; frame_sync<=0; adc_sync<=0;
             origin_sync<=0; active_sync<=0; output_sync<=0;
             snapshot_request<=0; snapshot_busy<=0; snapshot_valid<=0; snapshot_f_state<=0; snapshot_sequence<=0;
-            f_snapshot_ack_sync<=0; adc_snapshot_ack_sync<=0;
+            f_snapshot_ack_sync<=0; adc_snapshot_ack_sync<=0; output_snapshot_ack_sync<=0;
             published<=0; published_gray<=0; staged<=0; publish_target<=0; publishing<=0; loaded<=0; loading<=0; armed<=0; cancelled<=0;
             arm_toggle<=0; cancel_toggle<=0; reset_toggle<=0;
             crc<=32'hffffffff; expected_crc<=0; errors<=0; magic<=0; version<=0; fs<=0;
@@ -135,9 +146,10 @@ module science_model_queue (
             f_meta<=f_consumed_gray; f_sync<=f_meta;
             source_meta<=source_consumed_gray; source_sync<=source_meta;
             state_meta<={source_time_invalid,f_time_invalid,source_expired,f_expired,f_active}; state_sync<=state_meta;
+            output_snapshot_ack_sync<={output_snapshot_ack_sync[0],output_snapshot_ack};
             f_snapshot_ack_sync<={f_snapshot_ack_sync[0],f_snapshot_ack};
             adc_snapshot_ack_sync<={adc_snapshot_ack_sync[0],adc_snapshot_ack};
-            if(snapshot_busy && f_snapshot_ack_sync[1]==snapshot_request && adc_snapshot_ack_sync[1]==snapshot_request) begin
+            if(snapshot_busy && output_snapshot_ack_sync[1]==snapshot_request && f_snapshot_ack_sync[1]==snapshot_request && adc_snapshot_ack_sync[1]==snapshot_request) begin
                 origin_sync<=held_origin; active_sync<=held_active; output_sync<=held_output; frame_sync<=held_frame; adc_sync<=held_adc;
                 snapshot_f_state<=held_f_state; snapshot_busy<=0; snapshot_valid<=1; snapshot_sequence<=snapshot_sequence+1;
             end
