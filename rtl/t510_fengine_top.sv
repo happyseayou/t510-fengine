@@ -492,8 +492,15 @@ module t510_fengine_top (
     wire [1343:0] delayed_spec_extra, corrected_spec_extra;
     wire [1343:0] qualified_delayed_extra;
     wire delayed_spec_valid, delayed_spec_ready;
+    // Equal-latency reset leaves keep all interacting CMAC-domain modules
+    // aligned, while removing the raw reset from their wide control fanout.
+    wire [20:0] cmac_local_rst_n;
+    t510_cmac_reset_tree #(.LEAVES(21)) u_cmac_reset_tree (
+        .clk(cmac_tx_clk),.raw_rst_n(cmac_tx_rst_n),.local_rst_n(cmac_local_rst_n));
+    // Leaves: 0=source_guard, 1=tracking_status, 2=time_ring, 3=time_slice, 4=control, 5=packet_config, 6=gain, 7=input_cdc, 8=input_slice, 9=rate, 10=snapshot, 11=model_reader, 12=model, 13=ingress, 14=delay, 15=pfb, 16=output_cdc, 17=spec_packet_cdc, 18=time_packet_cdc, 19=mux, 20=output_slice
+
     feng_source_validity_guard u_source_validity_guard (
-        .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),.calibrating(source_calibrating),
+        .clk(cmac_tx_clk),.rst_n(cmac_local_rst_n[0]),.calibrating(source_calibrating),
         .accepted(delayed_spec_valid && delayed_spec_ready),
         .s_extra(delayed_spec_extra),.m_extra(qualified_delayed_extra)
     );
@@ -520,8 +527,8 @@ module t510_fengine_top (
     always_ff @(posedge clk or negedge rst_n)
         if(!rst_n) science_stop_sync<=0;
         else science_stop_sync<={science_stop_sync[0],science_stop};
-    always_ff @(posedge cmac_tx_clk or negedge cmac_tx_rst_n) begin
-        if(!cmac_tx_rst_n) begin
+    always_ff @(posedge cmac_tx_clk or negedge cmac_local_rst_n[1]) begin
+        if(!cmac_local_rst_n[1]) begin
             tracking_time_sync<=0; source_fault_meta<=0; source_fault_sync<=0; source_epoch_meta<=0; source_epoch_sync<=0;
             source_invalid_start_meta<=0; source_invalid_start_sync<=0;
             source_invalid_until_meta<=0; source_invalid_until_sync<=0;
@@ -1193,7 +1200,7 @@ module t510_fengine_top (
                 .DEFAULT_SLOTS(64)
             ) u_time_live_ddr_ring (
                 .clk(cmac_tx_clk),
-                .rst_n(cmac_tx_rst_n),
+                .rst_n(cmac_local_rst_n[2]),
                 .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac ||
                        time_ddr_ring_clear_pulse_cmac),
                 .enable(time_ddr_ring_enable_cmac),
@@ -1302,7 +1309,7 @@ module t510_fengine_top (
         .DEPTH(2)
     ) u_time_live_cmac_tx_slice (
         .clk(cmac_tx_clk),
-        .rst_n(cmac_tx_rst_n),
+        .rst_n(cmac_local_rst_n[3]),
         .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .s_axis_tdata(time_live_ddr_tdata),
         .s_axis_tkeep(time_live_ddr_tkeep),
@@ -1364,8 +1371,8 @@ module t510_fengine_top (
     assign inactive_bridge_requested_data = 1'b0;
     assign inactive_bridge_requested_cmac_comb = 1'b0;
 
-    always_ff @(posedge cmac_tx_clk or negedge cmac_tx_rst_n) begin
-        if (!cmac_tx_rst_n) begin
+    always_ff @(posedge cmac_tx_clk or negedge cmac_local_rst_n[4]) begin
+        if (!cmac_local_rst_n[4]) begin
             time_live_requested_cmac <= 1'b0;
             spec_live_requested_cmac <= 1'b0;
             time_live_full_rate_cmac_meta <= 1'b0;
@@ -1814,7 +1821,7 @@ module t510_fengine_top (
     end
 
     always_ff @(posedge cmac_tx_clk) begin
-        if (!cmac_tx_rst_n) begin
+        if (!cmac_local_rst_n[5]) begin
             src_mac_cmac_meta <= 48'd0;
             src_mac_cmac <= 48'd0;
             src_ip_cmac_meta <= 32'd0;
@@ -2424,7 +2431,7 @@ module t510_fengine_top (
         .active_gain(time_gain_active), .snapshot_counts(gain_time_counts)
     );
     adc_gain_cdc u_spec_gain_cdc (
-        .clk(cmac_tx_clk), .rst_n(cmac_tx_rst_n), .request(gain_request), .bank(gain_spec_bank),
+        .clk(cmac_tx_clk), .rst_n(cmac_local_rst_n[6]), .request(gain_request), .bank(gain_spec_bank),
         .snapshot_request(gain_snapshot_request), .clip_counts(spec_clip_counts),
         .ack(gain_ack[1]), .snapshot_ack(gain_snapshot_ack[1]),
         .active_gain(spec_gain_active), .snapshot_counts(gain_spec_counts)
@@ -2532,7 +2539,7 @@ module t510_fengine_top (
         .s_axis_tvalid(spec_tvalid && spec_live_requested_data),
         .s_axis_tready(spec_feng_input_cdc_ready),
         .m_clk(cmac_tx_clk),
-        .m_rst_n(cmac_tx_rst_n),
+        .m_rst_n(cmac_local_rst_n[7]),
         .m_clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .m_axis_tdata(spec_feng_cdc_tdata),
         .m_axis_tside(spec_feng_cdc_sample0),
@@ -2551,7 +2558,7 @@ module t510_fengine_top (
         .COUNT_W(2)
     ) u_spec_feng_input_slice (
         .clk(cmac_tx_clk),
-        .rst_n(cmac_tx_rst_n),
+        .rst_n(cmac_local_rst_n[8]),
         .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .s_axis_tdata({spec_feng_cdc_sample0, spec_feng_cdc_tdata}),
         .s_axis_tkeep(8'hff),
@@ -2566,8 +2573,8 @@ module t510_fengine_top (
     );
     assign spec_tready = spec_live_requested_data ? spec_feng_input_cdc_ready : 1'b1;
 
-    always_ff @(posedge cmac_tx_clk or negedge cmac_tx_rst_n)
-        if (!cmac_tx_rst_n) begin correction_rate_meta<=1; correction_rate_mode<=1; end
+    always_ff @(posedge cmac_tx_clk or negedge cmac_local_rst_n[9])
+        if (!cmac_local_rst_n[9]) begin correction_rate_meta<=1; correction_rate_mode<=1; end
         else begin correction_rate_meta<=science_sample_rate_mode; correction_rate_mode<=correction_rate_meta; end
     feng_correction_registers u_correction_registers (
         .clk(ctrl_clk), .rst_n(ctrl_rst_n),
@@ -2582,7 +2589,7 @@ module t510_fengine_top (
         .snapshot_request(correction_snapshot_request), .snapshot_ack(correction_snapshot_ack)
     );
     feng_correction_snapshot u_correction_snapshot (
-        .clk(cmac_tx_clk), .rst_n(cmac_tx_rst_n), .request(correction_snapshot_request),
+        .clk(cmac_tx_clk), .rst_n(cmac_local_rst_n[10]), .request(correction_snapshot_request),
         .live_counts(correction_clip_counts), .held_counts(correction_held_counts), .ack(correction_snapshot_ack)
     );
     science_model_queue u_science_queue (
@@ -2600,7 +2607,7 @@ module t510_fengine_top (
         .source_expired(source_expired),.source_time_invalid(source_time_invalid)
     );
     science_model_reader #(.SOURCE_BANK(0)) u_science_reader (
-        .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),.reset_toggle(science_reset_toggle),
+        .clk(cmac_tx_clk),.rst_n(cmac_local_rst_n[11]),.reset_toggle(science_reset_toggle),
         .published_gray(science_published_gray),.consumed_gray(tracking_consumed_gray),
         .rd_addr(tracking_read_addr),.rd_data(tracking_read_data),.take(tracking_take),.pending(tracking_pending),
         .plan_tag(next_tracking_tag),.segment_id(next_tracking_id),.reference_offset(next_tracking_ref),.until_offset(next_tracking_until),
@@ -2608,7 +2615,7 @@ module t510_fengine_top (
         .delay_q48(next_tracking_delay),.delay_rate_q48(next_tracking_delay_rate),.phase_u64(next_tracking_phase),.phase_rate_i64(next_tracking_phase_rate)
     );
     science_f_model u_science_model (
-        .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),.arm_toggle(science_arm_toggle),
+        .clk(cmac_tx_clk),.rst_n(cmac_local_rst_n[12]),.arm_toggle(science_arm_toggle),
         .cancel_toggle(science_cancel_toggle),.reset_toggle(science_reset_toggle),
         .time_valid(tracking_time_sync[2]),.target_origin_sample0(tracking_target_origin),
         .frame_accept(tracking_frame_accept),.frame_sample0(tracking_frame_sample0),.pending(tracking_pending),
@@ -2624,7 +2631,7 @@ module t510_fengine_top (
     wire [63:0] correction_ingress_sample0, correction_ingress_reference;
     wire correction_ingress_valid, correction_ingress_ready;
     feng_correction_ingress u_correction_ingress (
-        .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),
+        .clk(cmac_tx_clk),.rst_n(cmac_local_rst_n[13]),
         .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac || !spec_enable_cmac),
         .sample_rate_mode(correction_rate_mode),
         .s_data(spec_feng_cmac_tdata),.s_sample0(spec_feng_cmac_sample0),
@@ -2634,7 +2641,7 @@ module t510_fengine_top (
         .m_valid(correction_ingress_valid),.m_ready(correction_ingress_ready)
     );
     feng_coarse_delay #(.PREPARED_REFERENCE(1)) u_correction_delay (
-        .clk(cmac_tx_clk), .rst_n(cmac_tx_rst_n),
+        .clk(cmac_tx_clk), .rst_n(cmac_local_rst_n[14]),
         .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac || !spec_enable_cmac),
         .dynamic_selected(tracking_selected),.dynamic_valid(tracking_ready),.dynamic_extra(tracking_extra),
         .static_source_epoch(source_epoch_sync),
@@ -2654,7 +2661,7 @@ module t510_fengine_top (
         .NCHAN(4096)
     ) u_pfb_channelizer (
         .clk(cmac_tx_clk),
-        .rst_n(cmac_tx_rst_n),
+        .rst_n(cmac_local_rst_n[15]),
         .enable(spec_enable_cmac && pfb_enable_cmac),
         .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .cfg_taps(16'd8),
@@ -2714,7 +2721,7 @@ module t510_fengine_top (
 
     axis_spec_descriptor_fifo #(.DEPTH(4096),.COUNT_W(13),.DESC_DEPTH(64)) u_spec_feng_output_cdc (
         .s_clk(cmac_tx_clk),
-        .s_rst_n(cmac_tx_rst_n),
+        .s_rst_n(cmac_local_rst_n[16]),
         .s_clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .s_axis_tdata(pfb_spec_cmac_tdata),
         .s_axis_tside(pfb_spec_cmac_sideband),
@@ -2805,7 +2812,7 @@ module t510_fengine_top (
         .s_axis_tvalid(pfb_spec_tvalid && spec_live_requested_data),
         .s_axis_tready(wide_pfb_spec_tready),
         .m_clk(cmac_tx_clk),
-        .m_rst_n(cmac_tx_rst_n),
+        .m_rst_n(cmac_local_rst_n[17]),
         .m_clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .m_axis_tdata(wide_spec_live_cmac_tdata),
         .m_axis_tkeep(wide_spec_live_cmac_tkeep),
@@ -2892,7 +2899,7 @@ module t510_fengine_top (
         .s_axis_tvalid(gained_time_valid),
         .s_axis_tready(wide_time_tready),
         .m_clk(cmac_tx_clk),
-        .m_rst_n(cmac_tx_rst_n),
+        .m_rst_n(cmac_local_rst_n[18]),
         .m_clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .m_axis_tdata(wide_time_live_cmac_tdata),
         .m_axis_tkeep(wide_time_live_cmac_tkeep),
@@ -2993,7 +3000,7 @@ module t510_fengine_top (
 
     cmac_tx_source_mux u_cmac_tx_source_mux (
         .clk(cmac_tx_clk),
-        .rst_n(cmac_tx_rst_n),
+        .rst_n(cmac_local_rst_n[19]),
         .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .select_time_live(time_live_full_rate_cmac),
         .select_spec_live(spec_live_requested_cmac),
@@ -3026,7 +3033,7 @@ module t510_fengine_top (
         .DEPTH(2)
     ) u_cmac_tx_output_slice (
         .clk(cmac_tx_clk),
-        .rst_n(cmac_tx_rst_n),
+        .rst_n(cmac_local_rst_n[20]),
         .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
         .s_axis_tdata(cmac_mux_axis_tdata),
         .s_axis_tkeep(cmac_mux_axis_tkeep),

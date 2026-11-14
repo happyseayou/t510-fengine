@@ -391,15 +391,18 @@ module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PRE
             extra0[63:0]<=select_new ? cfg_id : active_id;
             extra0[127:64]<=select_new ? cfg_tag : active_tag;
             extra0[223:192]<=select_new ? cfg_crc : active_crc;
-            extra0[255:224]<=zero_mask!=0 ? 32'd4 : 32'd1;
+            extra0[255:224]<=32'd1;
             if(use_dynamic) begin
                 extra0<=selected_dynamic_extra;
-                if(zero_mask!=0) extra0[255:224]<=(selected_dynamic_extra[255:224]&~32'd1)|32'd4;
             end
         end
         if(valid0) begin
             sample0_1<={time_hi0-{31'd0,time_borrow0},time_lo0};
             extra1<=extra0;
+            // History checks depend on the selected coarse parameters. Merge
+            // their already registered mask here, not in the model-selection
+            // cycle. zero0 and extra0 advance together under backpressure.
+            if(zero0!=0) extra1[255:224]<=(extra0[255:224]&~32'd1)|32'd4;
             if(!extra0[1280]) extra1[191:128]<=refresh0 ? effective_time1 : active_effective;
         end
         if(valid1) begin sample0_2<=sample0_1;extra2<=extra1;end

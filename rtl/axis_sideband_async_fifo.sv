@@ -195,4 +195,26 @@ module axis_spec_descriptor_fifo #(
         .m_axis_tready(consume && new_desc),
         .wr_level_words(),.rd_level_words(),.fifo_full(),.fifo_empty());
 endmodule
+// CMAC's reset is already synchronous to its TX clock, but distributing it
+// directly to thousands of CLR and enable pins creates a device-wide recovery
+// path. Assert immediately, qualify release, then drive independent local
+// leaves with identical latency. Only this small tree sees the raw reset.
+// Keep leaf registers distinct; downstream paths remain normally timed.
+module t510_cmac_reset_tree #(parameter integer LEAVES=21)(
+    input wire clk,raw_rst_n,
+    output wire [LEAVES-1:0] local_rst_n
+);
+    (* ASYNC_REG="TRUE", SHREG_EXTRACT="NO" *) logic [1:0] release_hold=2'b11;
+    always_ff @(posedge clk or negedge raw_rst_n)
+        if(!raw_rst_n) release_hold<=2'b11;
+        else release_hold<={release_hold[0],1'b0};
+    genvar leaf;
+    generate for(leaf=0;leaf<LEAVES;leaf=leaf+1) begin: branch
+        (* DONT_TOUCH="true" *) logic hold_reset=1'b1;
+        always_ff @(posedge clk or negedge raw_rst_n)
+            if(!raw_rst_n) hold_reset<=1'b1;
+            else hold_reset<=release_hold[1];
+        assign local_rst_n[leaf]=!hold_reset;
+    end endgenerate
+endmodule
 `default_nettype wire
