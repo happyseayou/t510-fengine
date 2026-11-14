@@ -8,7 +8,7 @@
 
 最新完整队列`science-reset-verified-20261114T023641Z`于15:26在bitstream前时序门禁停止。科学/数字/真实XFFT官方模型全部PASS；core39未发布。物理结果：WNS −0.256ns，TNS −255.411ns，setup汇总失败端点2,631，hold失败0、route错误0。相对上一轮−0.829ns/−5347.925ns/18,614明显改善；CLB81.26%、BRAM71.20%，router初始估计长线拥塞level5。TX域异步路径组WNS +0.111ns，复位相关门禁已通过；2,631个setup失败均在322.266MHz TX域，两路80MHz时钟域setup均通过。最终能否通过仍必须以全部setup/hold/route为准。
 
-[本轮报告及最终DCP快照](../build/science-reset-verified-20261114T023641Z/review-snapshot/manifest.json)。现有摘要中的最差10条为：时间范围判断→粗延迟flags（13级、9个CARRY8），URAM→四样本重排（仅1级LUT，但时钟偏斜约−0.44ns），输入参考时间→1344位held_dynamic_extra的CE（布线占比约86%）。另由同一GUI加载明确的最终DCP提取最多10,000个不同失败端点，结果与数量核对见[审计状态](../build/science-architecture-20261114/state.txt)及[路径表](../build/science-architecture-20261114/failing-paths.tsv)；提取完成前不将摘要样本外推为全部失败分类。
+[本轮报告及最终DCP快照](../build/science-reset-verified-20261114T023641Z/review-snapshot/manifest.json)。现有摘要中的最差10条为：时间范围判断→粗延迟flags（13级、9个CARRY8），URAM→四样本重排（仅1级LUT，但时钟偏斜约−0.44ns），输入参考时间→1344位held_dynamic_extra的CE（布线占比约86%）。另由同一GUI加载明确的最终DCP提取最多10,000个不同失败端点，结果与数量核对见[审计状态](../build/science-architecture-20261114/state.txt)及[路径表](../build/science-architecture-20261114/failing-paths.tsv)；端点提取已完成且数量与时序汇总一致；[分类](../build/science-architecture-20261114/classification.json)显示粗延迟1,503、PFB909，其余219。模块按终点归类，不能将来源跨模块的路径归因于单一模块。
 
 ## 实现中的根本错配
 
