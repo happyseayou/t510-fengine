@@ -562,26 +562,16 @@ module t510_dac_loopback_source (
     endfunction
 
     function automatic signed [15:0] sine_raw(input [31:0] phase_value);
-        reg [1:0] quadrant;
-        reg [8:0] idx;
-        reg [8:0] mirror_idx;
-        reg signed [15:0] mag;
+        reg [8:0] idx, address;
+        reg signed [15:0] magnitude;
         begin
-            quadrant = phase_value[31:30];
             idx = phase_value[29:21];
-            // The phase address has 512 uniformly spaced samples per
-            // quadrant.  Quadrants 1 and 3 need an explicit endpoint because
-            // the exact pi/2 magnitude would otherwise require LUT index 512.
-            // For every nonzero address, two's-complement negation implements
-            // 512-idx without widening the 9-bit LUT address.
-            mirror_idx = (~idx) + 9'd1;
-            case (quadrant)
-                2'd0: mag = quarter_sine_lut(idx);
-                2'd1: mag = (idx == 9'd0) ? 16'sd32767 : quarter_sine_lut(mirror_idx);
-                2'd2: mag = -quarter_sine_lut(idx);
-                default: mag = (idx == 9'd0) ? -16'sd32767 : -quarter_sine_lut(mirror_idx);
-            endcase
-            sine_raw = mag;
+            address = phase_value[30] ? -idx : idx;
+            magnitude = quarter_sine_lut(address);
+            // The mirrored zero address represents the missing pi/2 endpoint.
+            if (phase_value[30] && idx == 0)
+                magnitude = 16'sd32767;
+            sine_raw = phase_value[31] ? -magnitude : magnitude;
         end
     endfunction
 
@@ -626,83 +616,36 @@ module t510_dac_loopback_source (
         end
     endfunction
 
-    // Stage 33 direct-SSA plus complex ADC sideband measurements identify an
-    // inverted Q path with a one-sample relative skew at 320 MS/s.  An earlier
-    // 141/128-sample power-only fit restored the requested sideband but left
-    // 34.51 dBc rejection; the complex product phase showed that correction
-    // was excessive.  Keep mode 0 bit-for-bit compatible with the accepted
-    // DDS.  Modes 2 and 3 apply exact one-sample shifts in both directions so
-    // the physical correction remains explicit and independently testable.
-    function automatic [31:0] stage33_q_phase_shift(input [31:0] phase_step);
-        begin
-            stage33_q_phase_shift = phase_step;
-        end
-    endfunction
-
+    // Select the phase address before the sine lookup and amplitude multiply.
+    // Each of the four parallel samples needs only one I and one Q scaler.
     function automatic [127:0] channel_word_from(
-        input [31:0] phase_acc,
-        input [31:0] phase_step,
-        input [31:0] phase0,
-        input [31:0] phase_inject,
+        input [31:0] phase_acc, phase_step, phase0, phase_inject,
         input [15:0] amplitude,
         input [1:0] mode
     );
         reg [31:0] base_phase;
-        reg [31:0] step;
-        reg [15:0] amp;
-        reg signed [15:0] i0;
-        reg signed [15:0] q0;
-        reg signed [15:0] i1;
-        reg signed [15:0] q1;
-        reg signed [15:0] i2;
-        reg signed [15:0] q2;
-        reg signed [15:0] i3;
-        reg signed [15:0] q3;
-        reg [31:0] q_phase_shift;
+        reg [31:0] sample_phase [0:3];
+        reg [31:0] q_phase;
+        reg signed [15:0] q;
         begin
-            step = phase_step;
-            amp = amplitude;
             base_phase = phase_acc + phase0 + phase_inject;
-            q_phase_shift = stage33_q_phase_shift(step);
-            if (mode == 2'd1) begin
-                i0 = sine_sample(base_phase + 32'h4000_0000, amp);
-                q0 = sine_sample(base_phase, amp);
-                i1 = i0;
-                q1 = q0;
-                i2 = i0;
-                q2 = q0;
-                i3 = i0;
-                q3 = q0;
-            end else if (mode == 2'd0) begin
-                // Standard positive complex rotation in the conventional
-                // I=cos,Q=sin frame.  The Agent passes the signed baseband
-                // offset requested_rf-center without an extra sign change.
-                i0 = sine_sample(base_phase + 32'h4000_0000, amp);
-                q0 = sine_sample(base_phase, amp);
-                i1 = sine_sample(base_phase + step + 32'h4000_0000, amp);
-                q1 = sine_sample(base_phase + step, amp);
-                i2 = sine_sample(base_phase + (step << 1) + 32'h4000_0000, amp);
-                q2 = sine_sample(base_phase + (step << 1), amp);
-                i3 = sine_sample(base_phase + (step << 1) + step + 32'h4000_0000, amp);
-                q3 = sine_sample(base_phase + (step << 1) + step, amp);
-            end else begin
-                // Mode 2 advances the generated Q path by one sample;
-                // mode 3 applies the same correction in the opposite
-                // direction.  Both invert Q to cancel the measured Stage 33
-                // C2R polarity while preserving the requested DDS frequency.
-                if (mode == 2'd3) begin
-                    q_phase_shift = -q_phase_shift;
-                end
-                i0 = sine_sample(base_phase + 32'h4000_0000, amp);
-                q0 = -sine_sample(base_phase + q_phase_shift, amp);
-                i1 = sine_sample(base_phase + step + 32'h4000_0000, amp);
-                q1 = -sine_sample(base_phase + step + q_phase_shift, amp);
-                i2 = sine_sample(base_phase + (step << 1) + 32'h4000_0000, amp);
-                q2 = -sine_sample(base_phase + (step << 1) + q_phase_shift, amp);
-                i3 = sine_sample(base_phase + (step << 1) + step + 32'h4000_0000, amp);
-                q3 = -sine_sample(base_phase + (step << 1) + step + q_phase_shift, amp);
+            sample_phase[0] = base_phase;
+            sample_phase[1] = base_phase + phase_step;
+            sample_phase[2] = base_phase + (phase_step << 1);
+            sample_phase[3] = sample_phase[1] + (phase_step << 1);
+            for (integer k = 0; k < 4; k = k + 1) begin
+                channel_word_from[k*32 +: 16] = sine_sample(
+                    (mode == 1 ? base_phase : sample_phase[k]) + 32'h4000_0000, amplitude);
+                case (mode)
+                    2'd0: q_phase = sample_phase[k];
+                    2'd1: q_phase = base_phase;
+                    2'd2: q_phase = k == 3 ? base_phase + (phase_step << 2) : sample_phase[(k+1)%4];
+                    default: q_phase = k == 0 ? base_phase - phase_step : sample_phase[(k+3)%4];
+                endcase
+                q = sine_sample(q_phase, amplitude);
+                // Negate after signed truncation as in the RFDC skew correction.
+                channel_word_from[k*32+16 +: 16] = mode[1] ? -q : q;
             end
-            channel_word_from = {q3, i3, q2, i2, q1, i1, q0, i0};
         end
     endfunction
 

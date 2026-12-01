@@ -1,5 +1,14 @@
 # Pure report parser shared by the Vivado pre-bitstream hook and its tests.
 namespace eval ::t510_timing_gate {}
+proc ::t510_timing_gate::parse_bus_skew {report} {
+    # VIOLATED also catches a negative value rounded to -0.000 ns.
+    if {[regexp {Slack \(VIOLATED\)} $report]} {error "bus skew violation"}
+    if {![regexp {Slack \(MET\)} $report]} {error "bus skew evidence missing"}
+    foreach identity {retired_gray_reg retired_meta_reg} {
+        if {[string first $identity $report]<0} {error "FIFO retirement bus skew identity missing: $identity"}
+    }
+    return PASS
+}
 proc ::t510_timing_gate::parse_summary {report} {
     set in_summary 0
     foreach line [split $report \n] {

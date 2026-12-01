@@ -189,14 +189,39 @@ module feng_correction_ingress (
     end
 endmodule
 
+// Start the SPEC frame grid from a real sample at the queued reference.
+// If START arrived too late, the first later frame on that grid reaches
+// the existing model time check and fails closed.
+module feng_spec_start_grid (
+    input wire clk, rst_n, clear, model_armed,
+    input wire rate160,
+    input wire [63:0] reference_tick, sample0,
+    input wire s_valid, output wire s_ready,
+    output wire m_valid, input wire m_ready
+);
+    logic opened;
+    wire same_residue = sample0[11:0] == reference_tick[11:0] &&
+                        (!rate160 || sample0[12] == reference_tick[12]);
+    wire forward_beat = !model_armed || opened ||
+                        (same_residue && sample0 >= reference_tick);
+    assign s_ready = !forward_beat || m_ready;
+    assign m_valid = s_valid && forward_beat;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) opened <= 1'b0;
+        else if (clear) opened <= 1'b0;
+        else if (s_valid && s_ready && forward_beat) opened <= 1'b1;
+    end
+endmodule
+
 // Four interleaved time banks per ADC provide four independent time samples
 // each accepted cycle. Minimum physical lookback is five samples, avoiding
 // read/write collisions even when the relative delay is -4095 samples.
-module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PREPARED_REFERENCE=0) (
+module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PREPARED_REFERENCE=0, parameter integer STATIC_METADATA=0) (
     input wire clk, rst_n, clear,
     input wire request,
     input wire dynamic_selected, dynamic_valid,
-    input wire [1343:0] dynamic_extra,
+    input wire [EXTRA_W-1:0] dynamic_extra,
+    input wire [EXTRA_W-1:0] static_extra,
     input wire [63:0] static_source_epoch,
     output wire frame_accept, output wire [63:0] frame_sample0,
     input wire [255:0] cfg_delay,
@@ -383,7 +408,7 @@ module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PRE
         if(issue) begin
             time_hi0<=s_sample0[63:32];time_lo0<=low_time[31:0];time_borrow0<=low_time[32];
             effective_lo0<=low_effective[31:0];effective_borrow0<=low_effective[32];
-            extra0<='0;
+            extra0<=STATIC_METADATA ? static_extra : {EXTRA_W{1'b0}};
             if(EXTRA_W>=512) begin
                 extra0[383:320]<=64'hffffffffffffffff;
                 extra0[447:384]<=static_source_epoch;
@@ -391,7 +416,7 @@ module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PRE
             extra0[63:0]<=select_new ? cfg_id : active_id;
             extra0[127:64]<=select_new ? cfg_tag : active_tag;
             extra0[223:192]<=select_new ? cfg_crc : active_crc;
-            extra0[255:224]<=32'd1;
+            extra0[255:224]<=STATIC_METADATA ? static_extra[255:224] : 32'd1;
             if(use_dynamic) begin
                 extra0<=selected_dynamic_extra;
             end
@@ -449,30 +474,51 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
     // bypass gives bin zero exactly the same identity as all following bins.
     logic dynamic_key_seen, dynamic_effective_seen;
     logic [63:0] dynamic_id_seen, dynamic_epoch_seen, dynamic_tag_seen, dynamic_effective;
+    logic [127:0] dynamic_context_seen;
+    logic save_effective_pending,held_effective0,first_effective0,effective_dynamic0;
+    logic [63:0] effective_value0;
     wire use_dynamic=dynamic_mode === 1'b1;
     wire [63:0] input_source_epoch;
+    wire [127:0] input_context;
+    generate if(SIDE_W>=1920) begin : receiver_identity
+        assign input_context=s_side[1408+:128];
+    end else begin : legacy_receiver_identity
+        assign input_context=128'd0;
+    end endgenerate
     generate if(SIDE_W>=512) begin : source_identity
         assign input_source_epoch=s_side[511:448];
     end else begin : legacy_identity
         assign input_source_epoch=64'd0;
     end endgenerate
     wire same_dynamic_key=dynamic_key_seen && dynamic_id_seen==s_side[127:64] &&
-        dynamic_epoch_seen==input_source_epoch && dynamic_tag_seen==s_side[191:128];
+        dynamic_epoch_seen==input_source_epoch && dynamic_tag_seen==s_side[191:128] &&
+        dynamic_context_seen==input_context;
     wire first_dynamic_valid=s_bin==0 && s_side[319:288]==32'd1;
-    wire [63:0] selected_effective=same_dynamic_key && dynamic_effective_seen ? dynamic_effective :
-        first_dynamic_valid ? s_side[63:0] : 64'd0;
+    // Snapshot the key decision independently from the 64-bit time mux.
+    // A pending first-bin write bypasses the held value for the very next bin.
+    wire [63:0] live_effective=save_effective_pending ? sides[0][63:0] : dynamic_effective;
+    always_ff @(posedge clk)begin
+        held_effective0<=same_dynamic_key && dynamic_effective_seen;
+        first_effective0<=first_dynamic_valid;effective_dynamic0<=use_dynamic;
+        effective_value0<=live_effective;
+        if(save_effective_pending)dynamic_effective<=sides[0][63:0];
+    end
     always_ff @(posedge clk or negedge rst_n) begin
         if(!rst_n) begin
             dynamic_key_seen<=0;dynamic_effective_seen<=0;dynamic_id_seen<=0;
-            dynamic_epoch_seen<=0;dynamic_tag_seen<=0;dynamic_effective<=0;
-        end else if(clear) begin dynamic_key_seen<=0;dynamic_effective_seen<=0; end
-        else if(s_valid) begin
-            if(!use_dynamic) begin dynamic_key_seen<=0;dynamic_effective_seen<=0; end
-            else begin
-                dynamic_key_seen<=1;dynamic_id_seen<=s_side[127:64];dynamic_epoch_seen<=input_source_epoch;dynamic_tag_seen<=s_side[191:128];
-                if(!same_dynamic_key) dynamic_effective_seen<=0;
-                if(first_dynamic_valid && (!same_dynamic_key || !dynamic_effective_seen)) begin
-                    dynamic_effective_seen<=1;dynamic_effective<=s_side[63:0];
+            dynamic_epoch_seen<=0;dynamic_tag_seen<=0;dynamic_context_seen<=0;save_effective_pending<=0;
+        end else if(clear) begin dynamic_key_seen<=0;dynamic_effective_seen<=0;save_effective_pending<=0; end
+        else begin
+            save_effective_pending<=0;
+            if(s_valid) begin
+                if(!use_dynamic) begin dynamic_key_seen<=0;dynamic_effective_seen<=0; end
+                else begin
+                    dynamic_key_seen<=1;dynamic_id_seen<=s_side[127:64];dynamic_epoch_seen<=input_source_epoch;dynamic_tag_seen<=s_side[191:128];
+                    dynamic_context_seen<=input_context;
+                    if(!same_dynamic_key) dynamic_effective_seen<=0;
+                    if(first_dynamic_valid && (!same_dynamic_key || !dynamic_effective_seen)) begin
+                        dynamic_effective_seen<=1;save_effective_pending<=1;
+                    end
                 end
             end
         end
@@ -501,8 +547,8 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
     wire [7:0] clipped;
     genvar g;
     generate for (g=0;g<8;g=g+1) begin : lane
-        (* ram_style="block" *) reg signed [17:0] real_table[0:8191];
-        (* ram_style="block" *) reg signed [17:0] imag_table[0:8191];
+        (* ram_style="block",cascade_height=1 *) reg signed [17:0] real_table[0:8191];
+        (* ram_style="block",cascade_height=1 *) reg signed [17:0] imag_table[0:8191];
         always_ff @(posedge cfg_clk) if (coeff_write && coeff_index[15:13] == g) begin
             if (!coeff_index[0]) real_table[{coeff_bank,coeff_index[12:1]}]<=coeff_data;
             else imag_table[{coeff_bank,coeff_index[12:1]}]<=coeff_data;
@@ -563,8 +609,9 @@ module feng_spectral_rotate #(parameter integer SIDE_W=320) (
         if (valid_pipe[0]) begin data1<=data0; unity1<=unity0; dynamic1<=dynamic0; dynamic_re1<=dynamic_re0; dynamic_im1<=dynamic_im0; end
         if (valid_pipe[1]) begin data2<=data1; unity2<=unity1; dynamic2<=dynamic1; dynamic_re2<=dynamic_re1; dynamic_im2<=dynamic_im1; end
         bin_pipe[0]<=s_bin; sides[0]<=s_side;
-        if(use_dynamic) sides[0][255:192]<=selected_effective;
         for (j=1;j<7;j=j+1) begin bin_pipe[j]<=bin_pipe[j-1]; sides[j]<=sides[j-1]; end
+        if(effective_dynamic0)sides[1][255:192]<=held_effective0 ? effective_value0 :
+            first_effective0 ? sides[0][63:0] : 64'd0;
         m_bin<=bin_pipe[6];m_side<=sides[6];
         if(valid_pipe[6] && |clipped) m_side[319:288]<=sides[6][319:288] | 32'd8;
     end
@@ -589,14 +636,14 @@ endmodule
 // Calibration is never scientific. After the marker ends, count accepted
 // effective input beats through the full lookback; wall-clock stalls do not
 // consume history. PFB subsequently propagates this validity with its window.
-module feng_source_validity_guard #(parameter integer HOLD_BEATS=32768)(
+module feng_source_validity_guard #(parameter integer HOLD_BEATS=32768, parameter integer EXTRA_W=1344)(
     input wire clk,rst_n,calibrating,accepted,
-    input wire [1343:0] s_extra,output wire [1343:0] m_extra
+    input wire [EXTRA_W-1:0] s_extra,output wire [EXTRA_W-1:0] m_extra
 );
     (* ASYNC_REG="TRUE" *) logic [1:0] cal_sync;
     logic [15:0] remaining;
     wire invalid=cal_sync[1] || remaining!=0;
-    assign m_extra={s_extra[1343:256],invalid ? ((s_extra[255:224]&~32'd1)|32'd2) : s_extra[255:224],s_extra[223:0]};
+    assign m_extra={s_extra[EXTRA_W-1:256],invalid ? ((s_extra[255:224]&~32'd1)|32'd2) : s_extra[255:224],s_extra[223:0]};
     always_ff @(posedge clk or negedge rst_n) begin
         if(!rst_n) begin cal_sync<=0;remaining<=0;end
         else begin

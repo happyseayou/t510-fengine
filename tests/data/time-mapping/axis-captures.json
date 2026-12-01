@@ -1,0 +1,394 @@
+{
+  "captures": [
+    {
+      "capture_id": "6fb9e2a0-5f05-4fa0-b70d-a251f19b5f2a",
+      "chain_identity": {
+        "baseband_frequency_hz": 20000000,
+        "bitstream_sha256": "6465a7cb587b95975b8c40d4bbd208e27957fca352ff435b5cf094a2a8c8f9e7",
+        "board_id": 1,
+        "boot_id": "a74b470c-4f89-445a-843c-373a270db4b2",
+        "core_version": 65593,
+        "dac_phase_epoch": 13,
+        "marker_id": "PRBS15-x15-x14-1-seed32767-chip8-v1",
+        "mixer_frequencies": {
+          "available": true,
+          "errors": [
+            "adc[0].block[2]: Function XRFdc_GetMixerSettings call failed",
+            "adc[0].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "adc[1].block[2]: Function XRFdc_GetMixerSettings call failed",
+            "adc[1].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "adc[2].block[2]: Function XRFdc_GetMixerSettings call failed",
+            "adc[2].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "adc[3].block[2]: Function XRFdc_GetMixerSettings call failed",
+            "adc[3].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "dac[0].block[1]: Function XRFdc_GetMixerSettings call failed",
+            "dac[0].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "dac[1].block[1]: Function XRFdc_GetMixerSettings call failed",
+            "dac[1].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "dac[2].block[1]: Function XRFdc_GetMixerSettings call failed",
+            "dac[2].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "dac[3].block[1]: Function XRFdc_GetMixerSettings call failed",
+            "dac[3].block[3]: Function XRFdc_GetMixerSettings call failed"
+          ],
+          "mixers": [
+            {
+              "block": 0,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 0
+            },
+            {
+              "block": 1,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 0
+            },
+            {
+              "block": 0,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 1
+            },
+            {
+              "block": 1,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 1
+            },
+            {
+              "block": 0,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 2
+            },
+            {
+              "block": 1,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 2
+            },
+            {
+              "block": 0,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 3
+            },
+            {
+              "block": 1,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 3
+            },
+            {
+              "block": 0,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 0
+            },
+            {
+              "block": 2,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 0
+            },
+            {
+              "block": 0,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 1
+            },
+            {
+              "block": 2,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 1
+            },
+            {
+              "block": 0,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 2
+            },
+            {
+              "block": 2,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 2
+            },
+            {
+              "block": 0,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 3
+            },
+            {
+              "block": 2,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 3
+            }
+          ]
+        },
+        "mts_result_id": 3594658461,
+        "rfdc_active_mask": 65535,
+        "science_sample_rate_mode": 2,
+        "source_pipeline_ticks": 40,
+        "sync_config": 65538,
+        "sysref_adc_edge_count": 0,
+        "sysref_dac_edge_count": 0,
+        "sysref_pl_edge_count": 0,
+        "waveform_id": 1414483505,
+        "wiring_id": "eight-dac-adc-loopback-qualified-20261105"
+      },
+      "channels": [
+        {
+          "adc": 0,
+          "adc_sample0": "4378140083416",
+          "dac_sample0": "4378164788160"
+        }
+      ],
+      "completed_source_raw_sample0": "4378215260528",
+      "format": "T510_TIMING_CAPTURE_V1",
+      "iq_mode": 2,
+      "kind": "phase_coded_tone",
+      "marker_id": "PRBS15-x15-x14-1-seed32767-chip8-v1",
+      "source": {
+        "active_segment_id": "0",
+        "adc_origin": "0",
+        "amplitude_percent": 25.0,
+        "baseband_frequency_hz": 20000000,
+        "core_version": "0x00010039",
+        "dac_origin": "0",
+        "errors": 0,
+        "flags": 9,
+        "invalid_sample_count": "40",
+        "invalid_start_adc": "0",
+        "invalid_until_adc": "0",
+        "kind": "tone",
+        "marker_active": true,
+        "marker_id": "PRBS15-x15-x14-1-seed32767-chip8-v1",
+        "peak_adu": 2048,
+        "pipeline_ticks": 40,
+        "plan_tag": "0",
+        "raw_sample0": "4378094598184",
+        "rms_adu": 2048,
+        "saturated": false,
+        "saturation_counts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "sink_refusal_count": "0",
+        "source_epoch": "1",
+        "source_to_adc_ticks": "0",
+        "status": 577,
+        "supported": true,
+        "time_mapping_id": "0",
+        "uncertainty_ticks": 0,
+        "waveform_id": 1414483505
+      },
+      "source_epoch": "1"
+    },
+    {
+      "capture_id": "ad65aca8-da42-4e5d-b1f4-f1a0191795cb",
+      "chain_identity": {
+        "baseband_frequency_hz": 20000000,
+        "bitstream_sha256": "6465a7cb587b95975b8c40d4bbd208e27957fca352ff435b5cf094a2a8c8f9e7",
+        "board_id": 1,
+        "boot_id": "a74b470c-4f89-445a-843c-373a270db4b2",
+        "core_version": 65593,
+        "dac_phase_epoch": 13,
+        "marker_id": "PRBS15-x15-x14-1-seed32767-chip8-v1",
+        "mixer_frequencies": {
+          "available": true,
+          "errors": [
+            "adc[0].block[2]: Function XRFdc_GetMixerSettings call failed",
+            "adc[0].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "adc[1].block[2]: Function XRFdc_GetMixerSettings call failed",
+            "adc[1].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "adc[2].block[2]: Function XRFdc_GetMixerSettings call failed",
+            "adc[2].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "adc[3].block[2]: Function XRFdc_GetMixerSettings call failed",
+            "adc[3].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "dac[0].block[1]: Function XRFdc_GetMixerSettings call failed",
+            "dac[0].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "dac[1].block[1]: Function XRFdc_GetMixerSettings call failed",
+            "dac[1].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "dac[2].block[1]: Function XRFdc_GetMixerSettings call failed",
+            "dac[2].block[3]: Function XRFdc_GetMixerSettings call failed",
+            "dac[3].block[1]: Function XRFdc_GetMixerSettings call failed",
+            "dac[3].block[3]: Function XRFdc_GetMixerSettings call failed"
+          ],
+          "mixers": [
+            {
+              "block": 0,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 0
+            },
+            {
+              "block": 1,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 0
+            },
+            {
+              "block": 0,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 1
+            },
+            {
+              "block": 1,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 1
+            },
+            {
+              "block": 0,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 2
+            },
+            {
+              "block": 1,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 2
+            },
+            {
+              "block": 0,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 3
+            },
+            {
+              "block": 1,
+              "frequency_mhz": -199.99999999999545,
+              "kind": "adc",
+              "tile": 3
+            },
+            {
+              "block": 0,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 0
+            },
+            {
+              "block": 2,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 0
+            },
+            {
+              "block": 0,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 1
+            },
+            {
+              "block": 2,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 1
+            },
+            {
+              "block": 0,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 2
+            },
+            {
+              "block": 2,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 2
+            },
+            {
+              "block": 0,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 3
+            },
+            {
+              "block": 2,
+              "frequency_mhz": 199.99999999999545,
+              "kind": "dac",
+              "tile": 3
+            }
+          ]
+        },
+        "mts_result_id": 3594658461,
+        "rfdc_active_mask": 65535,
+        "science_sample_rate_mode": 2,
+        "source_pipeline_ticks": 40,
+        "sync_config": 65538,
+        "sysref_adc_edge_count": 0,
+        "sysref_dac_edge_count": 0,
+        "sysref_pl_edge_count": 0,
+        "waveform_id": 1414483505,
+        "wiring_id": "eight-dac-adc-loopback-qualified-20261105"
+      },
+      "channels": [
+        {
+          "adc": 0,
+          "adc_sample0": "4383644841676",
+          "dac_sample0": "4383669546420"
+        }
+      ],
+      "completed_source_raw_sample0": "4383720435208",
+      "format": "T510_TIMING_CAPTURE_V1",
+      "iq_mode": 2,
+      "kind": "phase_coded_tone",
+      "marker_id": "PRBS15-x15-x14-1-seed32767-chip8-v1",
+      "source": {
+        "active_segment_id": "0",
+        "adc_origin": "0",
+        "amplitude_percent": 25.0,
+        "baseband_frequency_hz": 20000000,
+        "core_version": "0x00010039",
+        "dac_origin": "0",
+        "errors": 0,
+        "flags": 9,
+        "invalid_sample_count": "40",
+        "invalid_start_adc": "0",
+        "invalid_until_adc": "0",
+        "kind": "tone",
+        "marker_active": true,
+        "marker_id": "PRBS15-x15-x14-1-seed32767-chip8-v1",
+        "peak_adu": 2048,
+        "pipeline_ticks": 40,
+        "plan_tag": "0",
+        "raw_sample0": "4383599513032",
+        "rms_adu": 2048,
+        "saturated": false,
+        "saturation_counts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "sink_refusal_count": "0",
+        "source_epoch": "1",
+        "source_to_adc_ticks": "0",
+        "status": 577,
+        "supported": true,
+        "time_mapping_id": "0",
+        "uncertainty_ticks": 0,
+        "waveform_id": 1414483505
+      },
+      "source_epoch": "1"
+    }
+  ],
+  "expected_source_to_adc_ticks": "-24704600",
+  "provenance": "Two independent 4096-sample phase-coded tone captures from firmware SHA6465a7cb. Content-addressed originals retained in the hardware queue time-map-audit. AXIS taps are specified in science_timing_capture.sv and t510_fengine_board_top.sv."
+}

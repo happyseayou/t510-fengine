@@ -1,18 +1,20 @@
 {
   "schema_version": 1,
   "product": "fengine-current",
-  "target_core_version": "0x00010039",
-  "spec_header_version": 5,
-  "spec_header_bytes": 192,
-  "tracking_format": "T510_TRACKING_V1",
-  "state": "SOURCE_CANDIDATE_NOT_BUILT",
+  "target_core_version": "0x0001003a",
+  "spec_header_version": 6,
+  "spec_header_bytes": 256,
+  "tracking_format": "T510_MODEL_V2",
+  "state": "PHYSICAL_REVIEW_PASS_NUMERIC_PENDING",
   "published_manifest": "current_release.json",
-  "publication_rule": "Replace the published manifest only after current GUI build, routed timing and bitstream identity checks pass. Never relabel the previous bitstream SHA as core39.",
+  "publication_rule": "Publish only the current GUI-exported core3a bitstream matched to current_release.json; never fall back automatically.",
   "source_format": "T510_TONE_SOURCE_V1",
   "source_frequencies_hz": [
     180000000,
     220000000,
     240000000
   ],
-  "source_amplitude_percent": 25
+  "source_amplitude_percent": 25,
+  "candidate_scope": "Core3a SPEC v6 startup grid alignment for independent 160/320 MS/s. Candidate must pass GUI implementation and fresh numeric and hardware qualification before publication.",
+  "bitstream_sha256": "7ef66a016641d4f9f3e02147f3956287dcb2870d5b3f79ac1032eff30c4c2bee"
 }

@@ -21,8 +21,6 @@ module science_dac_source #(
     output logic [255:0] saturation_count_vec,
     output logic [63:0] invalid_sample_count,sink_refusal_count
 );
-    localparam signed [63:0] DELAY_LIMIT=64'sh0fff000000000000;
-    localparam signed [63:0] RATE_LIMIT=64'sh0000000400000000;
     logic [63:0] epoch_seen,prior_raw,deadline;
     logic have_raw,model_present;
     wire clear=!rst_n || source_epoch!=epoch_seen;
@@ -30,7 +28,16 @@ module science_dac_source #(
     logic signed [63:0] delay_now[0:7],delay_rate[0:7];
     logic [63:0] phase_now[0:7],phase_rate[0:7];
     logic [63:0] carrier_phases[0:7][0:3],slow_phases[0:7][0:3];
+    logic [63:0] carrier_step[0:7],slow_step[0:7];
     logic range_bad;
+    wire [7:0] delay_invalid;
+    genvar guard_lane;
+    generate for(guard_lane=0;guard_lane<8;guard_lane=guard_lane+1) begin: DELAY_GUARD
+        science_source_delay_guard guard(
+            .delay_q48(model_load ? delay_q48_vec[guard_lane*64+:64] : delay_now[guard_lane]),
+            .rate_q48(model_load ? delay_rate_q48_vec[guard_lane*64+:64] : delay_rate[guard_lane]),
+            .invalid(delay_invalid[guard_lane]));
+    end endgenerate
     logic [14:0] marker_state;
     logic marker_half;
     always_ff @(posedge clk) begin
@@ -61,23 +68,21 @@ module science_dac_source #(
         end
     endfunction
     always_comb begin
-        range_bad=mode_wideband || frequency_select==3;
+        range_bad=mode_wideband || frequency_select==3 || |delay_invalid;
         for(integer ch=0;ch<8;ch=ch+1) begin
-            if($signed(model_load ? delay_rate_q48_vec[ch*64+:64] : delay_rate[ch])>RATE_LIMIT ||
-               $signed(model_load ? delay_rate_q48_vec[ch*64+:64] : delay_rate[ch])< -RATE_LIMIT) range_bad=1;
-            for(integer sub=0;sub<4;sub=sub+1) begin
-                if(($signed(model_load ? delay_q48_vec[ch*64+:64] : delay_now[ch])+
-                    $signed(model_load ? delay_rate_q48_vec[ch*64+:64] : delay_rate[ch])*sub)>DELAY_LIMIT ||
-                   ($signed(model_load ? delay_q48_vec[ch*64+:64] : delay_now[ch])+
-                    $signed(model_load ? delay_rate_q48_vec[ch*64+:64] : delay_rate[ch])*sub)< -DELAY_LIMIT) range_bad=1;
-                carrier_phases[ch][sub]=carrier_turns(raw_sample0+sub,frequency_select)+
-                    delay_turns($signed(model_load ? delay_q48_vec[ch*64+:64] : delay_now[ch])+
-                        $signed(model_load ? delay_rate_q48_vec[ch*64+:64] : delay_rate[ch])*sub,frequency_select);
-                slow_phases[ch][sub]=(model_load ? phase_u64_vec[ch*64+:64] : phase_now[ch])+
-                    (model_load ? phase_rate_i64_vec[ch*64+:64] : phase_rate[ch])*sub;
-                slow_phases[ch][sub]=slow_phases[ch][sub]^
-                    ((calibration_marker && marker_state[14]) ? 64'h8000000000000000 : 64'd0);
-            end
+            carrier_phases[ch][0]=carrier_turns(raw_sample0,frequency_select)+
+                delay_turns(model_load ? delay_q48_vec[ch*64+:64] : delay_now[ch],frequency_select);
+            carrier_step[ch]=carrier_turns(64'd1,frequency_select)+
+                delay_turns(model_load ? delay_rate_q48_vec[ch*64+:64] : delay_rate[ch],frequency_select);
+            carrier_phases[ch][1]=carrier_phases[ch][0]+carrier_step[ch];
+            carrier_phases[ch][2]=carrier_phases[ch][0]+(carrier_step[ch]<<1);
+            carrier_phases[ch][3]=carrier_phases[ch][0]+(carrier_step[ch]<<1)+carrier_step[ch];
+            slow_phases[ch][0]=(model_load ? phase_u64_vec[ch*64+:64] : phase_now[ch])^
+                ((calibration_marker && marker_state[14]) ? 64'h8000000000000000 : 64'd0);
+            slow_step[ch]=model_load ? phase_rate_i64_vec[ch*64+:64] : phase_rate[ch];
+            slow_phases[ch][1]=slow_phases[ch][0]+slow_step[ch];
+            slow_phases[ch][2]=slow_phases[ch][0]+(slow_step[ch]<<1);
+            slow_phases[ch][3]=slow_phases[ch][0]+(slow_step[ch]<<1)+slow_step[ch];
         end
     end
     always_ff @(posedge clk) begin
@@ -123,11 +128,6 @@ module science_dac_source #(
     logic [63:0] analytic_clip_bits,previous_clip_bits;
     logic [7:0] preceding_q_clipped;
     logic [15:0] preceding_q[0:7];
-    function automatic signed [19:0] round16(input signed [35:0] value);
-        reg signed [36:0] mag;
-        begin mag=value<0 ? -$signed({value[35],value}) : $signed({value[35],value});
-            mag=(mag+37'd32768)>>>16;round16=value<0 ? -mag : mag;end
-    endfunction
     function automatic [15:0] clamp16(input signed [19:0] value);
         begin clamp16=value>32767 ? 16'h7fff : value< -32768 ? 16'h8000 : value[15:0];end
     endfunction
@@ -142,7 +142,9 @@ module science_dac_source #(
             logic signed [35:0] product_i,product_q;
             logic [31:0] voltage_pipe[0:1];
             logic [1:0] clips[0:1];
-            wire signed [19:0] ri=round16(product_i),rq=round16(product_q);
+            wire signed [19:0] ri,rq;
+            science_round_q16 round_i(.value(product_i),.rounded(ri));
+            science_round_q16 round_q(.value(product_q),.rounded(rq));
             always_ff @(posedge clk) begin
                 product_i<=cs*$signed({1'b0,amplitude_pipe[4]});product_q<=sn*$signed({1'b0,amplitude_pipe[4]});
                 voltage_pipe[0]<={clamp16(rq),clamp16(ri)};
@@ -218,6 +220,37 @@ module science_dac_source #(
     end
 endmodule
 
+// Check the complete four-sample beat with explicit two's-complement widths.
+// Avoid mixed signed/unsigned comparisons after loop unrolling: the production
+// mapped design previously classified the all-zero warmup model as out of range.
+// 66 bits retain delay + 3*rate even at both signed-64 endpoints.
+module science_source_delay_guard (
+    input wire [63:0] delay_q48,rate_q48,
+    output wire invalid
+);
+    localparam [65:0] DELAY_LIMIT={2'b00,64'h0fff000000000000};
+    localparam [63:0] RATE_LIMIT=64'h0000000400000000;
+    wire [65:0] delay_ext={{2{delay_q48[63]}},delay_q48};
+    wire [65:0] rate_ext={{2{rate_q48[63]}},rate_q48};
+    wire [65:0] last_delay=delay_ext+(rate_ext<<1)+rate_ext;
+    // A linear sequence reaches both extrema at its endpoints. Each sum
+    // fits in 66 bits even for arbitrary signed-64 inputs. In unsigned
+    // two's complement the forbidden interval is (limit, 2**width-limit).
+    function automatic outside_delay(input [65:0] value);
+        outside_delay = value > DELAY_LIMIT && value < (66'd0-DELAY_LIMIT);
+    endfunction
+    assign invalid=(rate_q48 > RATE_LIMIT && rate_q48 < (64'd0-RATE_LIMIT)) ||
+                   outside_delay(delay_ext) || outside_delay(last_delay);
+endmodule
+
+// Round to nearest, ties away from zero. The high slice is floor(value/65536),
+// including for negative inputs. Add one above half, or at a positive tie.
+// Only the integer field needs a carry chain.
+module science_round_q16(input wire signed [35:0] value, output wire signed [19:0] rounded);
+    wire increment=value[15] && ((|value[14:0]) || !value[35]);
+    assign rounded=value[35:16]+{19'd0,increment};
+endmodule
+
 // Synchronous endpoint-aware quarter-wave ROM -> difference product -> rounded
 // interpolation. Q16 coefficients, 1024 intervals, 16 fractional phase bits.
 module science_tone_lookup #(parameter FILE="rtl/science_source_tone_quarter.mem")(
@@ -236,8 +269,8 @@ module science_tone_lookup #(parameter FILE="rtl/science_source_tone_quarter.mem
     // it inside the multiply otherwise infers a 36-bit subtractor/two DSPs.
     wire signed [18:0] difference=$signed({vb[17],vb})-$signed({va[17],va});
     logic signed [35:0] product;
-    wire signed [36:0] mag=product<0 ? -$signed({product[35],product}) : $signed({product[35],product});
-    wire signed [19:0] rounded=product<0 ? -$signed((mag+37'd32768)>>>16) : $signed((mag+37'd32768)>>>16);
+    wire signed [19:0] rounded;
+    science_round_q16 round_interpolant(.value(product),.rounded(rounded));
     wire signed [19:0] result=$signed(base)+rounded;
     always_ff @(posedge clk) begin
         qa<=table_q[a[9:0]];qb<=table_q[b[9:0]];peak_a<=a[10];peak_b<=b[10];
@@ -255,11 +288,16 @@ module science_source_memory_probe (
     input wire [127:0] aa_input,input wire [63:0] aa_time,input wire [31:0] aa_user,
     output wire aa_input_ready,aa_output_valid,aa_output_last,
     output wire [127:0] aa_output,output wire [63:0] aa_output_time,
-    output wire [31:0] aa_output_user,aa_outputs,aa_drops
+    output wire [31:0] aa_output_user,aa_outputs,aa_drops,
+    input wire [63:0] guard_delay,guard_rate,output wire guard_invalid
 );
+    // Keep only the OOC witness boundary stable for its mapped simulation.
+    // Production DELAY_GUARD instances retain normal whole-design optimization.
+    (* keep_hierarchy="yes" *) science_source_delay_guard guard(.delay_q48(guard_delay),.rate_q48(guard_rate),.invalid(guard_invalid));
     science_tone_lookup lookup(.clk(clk),.phase(phase),.voltage(voltage));
     science_decim2_halfband_aa #(.NINPUT(1)) aa (
         .clk(clk),.rst_n(aa_rst_n),.clear(aa_clear),.enable(aa_enable),
+        .align_pair_phase(1'b0),.pair_phase(1'b0),
         .s_axis_tdata(aa_input),.s_axis_tuser(aa_user),.s_axis_sample0(aa_time),
         .s_axis_tlast(1'b0),.s_axis_tvalid(aa_valid),.s_axis_tready(aa_input_ready),
         .m_axis_tdata(aa_output),.m_axis_tuser(aa_output_user),.m_axis_sample0(aa_output_time),

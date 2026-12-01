@@ -17,6 +17,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,12 @@ MODES = ((160, "time_only"), (160, "spec_only"), (160, "time_spec"),
          (320, "time_only"), (320, "spec_only"))
 SCHEDULED_PPS_LEAD = 30
 BOARD_PYTHON = "/usr/local/share/pynq-venv/bin/python3"
+
+
+def required_board_free_bytes(package: Path) -> int:
+    return 512 * 1024**2 + 2 * sum(
+        item.stat().st_size for item in package.rglob("*") if item.is_file()
+    )
 
 
 def sha256(path: Path) -> str:
@@ -54,6 +61,7 @@ class QualificationQueue:
         self.reuse_discovery = getattr(args, "reuse_discovery", None)
         self.reuse_fixed = getattr(args, "reuse_fixed", None)
         self.reuse_matrix_dir = getattr(args, "reuse_matrix_dir", None)
+        self.reconcile_stopped_from = getattr(args, "reconcile_stopped_from", None)
         self.args.reference = getattr(args, "reference", "onboard_tcxo")
         self.args.agent_base = getattr(args, "agent_base", "http://192.168.100.117:8010")
         self.clock_ref = "tcxo_10mhz" if self.args.reference == "onboard_tcxo" else "external_10mhz"
@@ -103,6 +111,41 @@ class QualificationQueue:
         return dict(value.get("result", value))
 
     def stopped_board_preflight(self) -> dict:
+        if self.reconcile_stopped_from is not None:
+            previous = json.loads((Path(self.reconcile_stopped_from) / "queue-state.json").read_text())
+            if (previous.get("status") != "FAIL" or previous.get("hardware_owned") is not True or
+                    previous.get("phase") not in ("mts_discovery_40", "mts_fixed_40") or
+                    previous.get("reference") != self.args.reference or
+                    previous.get("core_version") != self.state.get("core_version") or
+                    previous.get("bitstream_sha256") != self.state.get("bitstream_sha256") or
+                    "catalog_install" in previous.get("completed", [])):
+                raise RuntimeError("offline recovery requires a matching failed, delegated MTS campaign")
+            # Explicit delegated recovery, never an HTTP-unavailable fallback.
+            # The repaired package is staged before this read-only snapshot.
+            code = (
+                "import fcntl,hashlib,json,subprocess,sys;from pathlib import Path;"
+                "assert all(subprocess.check_output(['systemctl','show',u,'--property=ActiveState','--value'],text=True).strip()=='inactive' "
+                "and subprocess.check_output(['systemctl','show',u,'--property=MainPID','--value'],text=True).strip()=='0' "
+                "for u in ('t510-agent.service','t510-ref-watchdog.service'));"
+                "lock=open('/run/t510-configure.lock','rb');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);"
+                "p=Path(sys.argv[1]);assert hashlib.sha256(p.read_bytes()).hexdigest()==sys.argv[3];"
+                "from python.t510_control import FEngineController;"
+                "c=FEngineController(p,expected_core_version=int(sys.argv[2],0));c.connect(download=False);"
+                "x=c.require_core();s=x.read_status();d=x.read_dac_channels();"
+                "assert not s['streaming'] and d['enable_mask']==0;"
+                "print(json.dumps({'core_version':format(s['core_version'],'#010x'),'streaming':False,'dac':{'enable_mask':0},"
+                "'agent_offline':True,'live_hardware_readback':True}))"
+            )
+            self.remote("offline_recovery_readback", ["env", "XILINX_XRT=/usr", "PYTHONDONTWRITEBYTECODE=1",
+                        f"PYTHONPATH={self.remote_package}", BOARD_PYTHON, "-c", code,
+                        self.remote_package + "/overlay/t510_fengine.bit", self.state["core_version"],
+                        self.state["bitstream_sha256"]], sudo=True, timeout=45)
+            actual = json.loads((self.evidence / "offline_recovery_readback.log").read_text().splitlines()[-1])
+            if (actual.get("core_version") != self.state["core_version"] or actual.get("streaming") is not False or
+                    actual.get("dac", {}).get("enable_mask") != 0 or actual.get("live_hardware_readback") is not True):
+                raise RuntimeError("offline recovery did not confirm exact core, stopped stream and muted DAC")
+            self.save(reconciles_stopped_from=str(self.reconcile_stopped_from), recovery_readback=actual)
+            return actual
         try:
             return self.http("/api/v2/status")
         except urllib.error.HTTPError as exc:
@@ -113,6 +156,53 @@ class QualificationQueue:
             # Agent error as evidence before the campaign downloads this bit.
             return {"streaming": False, "dac": {"enable_mask": 0},
                     "pl_unconfigured": True, "agent_error": payload}
+
+    def prepare_relative_receiver(self, label: str, board_id: int) -> dict | None:
+        """Core3a static transport tests still need an explicit time binding.
+
+        No celestial/source model is loaded. Cancel/reset releases the temporary
+        configuration owner while the separate immutable time binding remains.
+        Thus the standard START/STOP gates retain their unowned static contract.
+        """
+        if self.state.get("core_version") != "0x0001003a":
+            return None
+        session = time.time_ns()
+        sample = self.http("/api/v2/time/pps")
+        anchor = sample["adc_sample0"]
+        base = {"owner_id": "qualification:" + self.args.queue_id,
+                "owner_generation": "1", "observation_id": self.args.queue_id,
+                "expected_board_id": board_id, "session_id": str(session)}
+        body = dict(base, operation_id=str(uuid.uuid4()), input_kind="external",
+                    time_kind="relative", source_session_id=None,
+                    time_mapping={"mapping_id": str(session + 1), "anchor_sample0": anchor,
+                                  "anchor_tai_seconds": "0", "anchor_tai_fraction_ns": "0"})
+        receipts = {"request": body}
+        # Intent is durable before any write; failed/unknown writes are not retried.
+        path = self.evidence / (label + "_receiver_binding.json")
+        atomic_json(path, receipts)
+        receipts["configure"] = self.http("/api/v2/receiver/configuration", body)
+        atomic_json(path, receipts)
+        configured = receipts["configure"].get("receiver_configuration", {})
+        context = configured.get("time_context", {})
+        if (not configured.get("applied") or not context.get("valid") or
+                context.get("receive_session_id") != str(session) or
+                context.get("time_mapping_id") != str(session + 1)):
+            raise RuntimeError("relative receiver binding was not applied")
+        for action in ("cancel", "reset"):
+            request = dict(base, operation_id=str(uuid.uuid4()))
+            receipts[action + "_request"] = request
+            atomic_json(path, receipts)
+            receipts[action] = self.http("/api/v2/receiver/models/" + action, request)
+            atomic_json(path, receipts)
+        actual = self.http("/api/v2/receiver/configuration")
+        hw = self.http("/api/v2/receiver/models/status")
+        receipts.update(actual=actual, model_queue=hw)
+        atomic_json(path, receipts)
+        if (not actual.get("applied") or not actual.get("time_context", {}).get("valid") or
+                actual["time_context"].get("receive_session_id") != str(session) or
+                hw.get("active") or hw.get("armed") or hw.get("staged") or hw.get("errors")):
+            raise RuntimeError("static relative binding or empty receiver queue not confirmed")
+        return receipts
 
     def validate_package(self) -> dict:
         required = [
@@ -171,7 +261,7 @@ class QualificationQueue:
         try:
             self.remote("failure_mute", ["env", "XILINX_XRT=/usr",
                 f"PYTHONPATH={self.remote_package}", BOARD_PYTHON, "-c",
-                "from python.t510_control import FEngineController; c=FEngineController('/opt/t510-agent/current/overlay/t510_fengine.bit'); c.connect(download=False); x=c.require_core(); x.stop(); x.set_dac_enable_mask(0); s=x.read_status(); d=x.read_dac_channels(); assert not s['streaming'] and d['enable_mask'] == 0"],
+                "from python.t510_control import FEngineController; c=FEngineController(" + repr(self.remote_package + '/overlay/t510_fengine.bit') + ",expected_core_version=" + repr(int(self.state['core_version'], 0)) + "); c.connect(download=False); x=c.require_core(); x.stop(); x.set_dac_enable_mask(0); s=x.read_status(); d=x.read_dac_channels(); assert not s['streaming'] and d['enable_mask'] == 0"],
                 sudo=True, timeout=60)
         except Exception as exc:
             if stop_error is not None:
@@ -260,15 +350,26 @@ class QualificationQueue:
             self.save(status="running", phase="preflight")
             try:
                 self.validate_package()
+                # Check space before staging, stopping services or running MTS.
+                required_bytes = required_board_free_bytes(self.package)
+                self.remote("board_storage_preflight", [BOARD_PYTHON, "-c",
+                    "import shutil,sys; free=shutil.disk_usage('/opt').free; "
+                    "need=int(sys.argv[1]); print(f'board free={free} required={need} bytes'); "
+                    "sys.exit(0 if free>need else 'Insufficient board disk space before qualification; hardware untouched')",
+                    str(required_bytes)], timeout=30)
                 reused = self.validated_reuse_discovery()
                 reused_fixed = self.validated_reuse_fixed(reused)
                 reused_matrix = self.validated_reuse_matrix()
+                if self.reconcile_stopped_from is not None:
+                    self.command("stage_board", ["rsync", "-a", "--delete", f"{self.package}/",
+                                                 f"{self.board_host}:{self.remote_package}/"], timeout=300)
                 before = self.stopped_board_preflight()
                 atomic_json(self.evidence / "board-before.json", before)
                 if before.get("streaming") or int(before.get("dac", {}).get("enable_mask", -1)) != 0:
                     raise RuntimeError("board must be stopped with DAC muted")
-                self.command("stage_board", ["rsync", "-a", "--delete", f"{self.package}/",
-                                             f"{self.board_host}:{self.remote_package}/"], timeout=300)
+                if self.reconcile_stopped_from is None:
+                    self.command("stage_board", ["rsync", "-a", "--delete", f"{self.package}/",
+                                                 f"{self.board_host}:{self.remote_package}/"], timeout=300)
                 self.remote("board_evidence_directory", ["mkdir", "-p", self.remote_evidence],
                             timeout=30)
                 self.remote("receiver_directory", ["mkdir", "-p", self.receiver_root],
@@ -380,6 +481,7 @@ class QualificationQueue:
                                                    (endpoint["stream"] == "SPEC" and mode in ("spec_only", "time_spec")))
                         atomic_json(self.evidence / f"{rate}_{mode}_configured.json",
                                     self.http("/api/v2/configure", body))
+                        self.prepare_relative_receiver(f"{rate}_{mode}", int(body["board_id"]))
                         self.command(label, [sys.executable, str(self.package / "scripts/t510_board_host_gate.py"),
                             "--sample-rate-msps", str(rate), "--mode", mode, "--seconds", "60",
                             "--reference", self.args.reference,
@@ -437,6 +539,8 @@ def parse_args() -> argparse.Namespace:
                         help="resume after validating matching discovery and fixed 40/40 results")
     parser.add_argument("--reuse-matrix-dir", type=Path,
                         help="resume after validating all five 60-second mode gate results")
+    parser.add_argument("--reconcile-stopped-from", type=Path,
+                        help="recover a failed delegated MTS campaign using inactive daemons and fresh stopped/muted MMIO readback")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     args.queue_id = args.queue_id() if callable(args.queue_id) else args.queue_id

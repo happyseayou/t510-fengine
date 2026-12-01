@@ -161,6 +161,7 @@ class FakeFEngineFEngine(T510FEngine):
     def __init__(self) -> None:
         self.ctrl = DummyCtrl()
         self.regs = RegisterMap()
+        self.ctrl.values[self.regs.CORE_VERSION] = EXPECTED_CORE_VERSION
         self.live_kwargs = None
         self.time_routes_cleared = False
         self.spec_routes_cleared = False
@@ -673,6 +674,18 @@ class FEngineConfigTests(unittest.TestCase):
                 self.assertEqual(core.live_kwargs["src_ip"], DEFAULT_SOURCE_IP)
                 self.assertEqual(core.live_kwargs["src_mac"], DEFAULT_SOURCE_MAC)
                 self.assertEqual(result["host_flow_count"], 8 if mode == "time_only" else (16 if mode == "spec_only" else 24))
+
+    def test_low_level_packet_contract_uses_actual_core_and_rejects_unknown_before_write(self):
+        for version, wire, size in ((0x10038,4,160),(0x10039,5,192),(0x1003a,6,256)):
+            core=FakeFEngineFEngine();core.ctrl.values[core.regs.CORE_VERSION]=version
+            result=core.configure_science(output_mode='spec_only',start=False)
+            self.assertEqual(result['payload_contract']['spec_header_version'],wire)
+            self.assertEqual(result['payload_contract']['spec_header_bytes'],size)
+        core=FakeFEngineFEngine();core.ctrl.values[core.regs.CORE_VERSION]=0x1003b
+        with self.assertRaisesRegex(ValueError,'unsupported core'):
+            core.configure_science(output_mode='spec_only',start=False)
+        self.assertEqual(core.ctrl.writes,[])
+        self.assertIsNone(core.live_kwargs)
 
     def test_low_level_t510_control_accepts_global_source_identity(self) -> None:
         core = FakeFEngineFEngine()

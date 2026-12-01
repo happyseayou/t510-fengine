@@ -10,6 +10,8 @@ fn default_configure_timeout() -> u64 {
     180
 }
 
+fn worker_enabled() -> bool { true }
+
 fn default_operation_timeout() -> u64 {
     10
 }
@@ -23,6 +25,8 @@ pub struct AgentConfig {
     pub helper_path: PathBuf,
     pub helper_pythonpath: PathBuf,
     pub default_bitstream_id: String,
+    #[serde(default = "worker_enabled")]
+    pub science_worker: bool,
     #[serde(default = "default_configure_timeout")]
     pub configure_timeout_seconds: u64,
     #[serde(default = "default_operation_timeout")]

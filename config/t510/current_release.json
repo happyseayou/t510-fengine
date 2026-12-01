@@ -1,13 +1,16 @@
 {
   "schema_version": 1,
   "bitstream_id": "fengine-current",
-  "core_version": "0x00010038",
-  "bitstream_sha256": "b36dbc727eef506103d60cb6436f8ae905536aaa8dcbe2133426a247b968f8dd",
+  "core_version": "0x0001003a",
+  "bitstream_sha256": "7ef66a016641d4f9f3e02147f3956287dcb2870d5b3f79ac1032eff30c4c2bee",
   "scaling_profile": "qmc16383of8192-pfb16-fft0556-gainq12",
   "pfb_output_shift": 16,
   "coefficient_fraction_bits": 17,
   "fft_shift": "0x0556",
   "required_qmc_gain": 1.9998779296875,
   "correction_format": "T510_FIXED_CORRECTION_V1",
-  "spec_header_version": 4
+  "spec_header_version": 6,
+  "spec_header_bytes": 256,
+  "tracking_format": "T510_MODEL_V2",
+  "source_format": "T510_TONE_SOURCE_V1"
 }

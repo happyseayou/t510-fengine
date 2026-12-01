@@ -16,12 +16,14 @@ import sys
 import time
 import traceback
 import zipfile
+import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.t510_xfft_gain_verify import GENERICS, verify
 
 PROOF_CHECKS = {'tb_fengine_correction', 'tb_fengine_rotate_vectors',
+                'top-time-context','top-coarse-context',
                 'tb_fengine_correction_registers', 'tb_spec_udp_cmac512', 'tb_time_udp_cmac512',
                 'tb_feng_ctrl_axi', 'tb_axi4_to_axil_bridge', 'tb_pfb_channelizer',
                 'pfb-live-correction', 'tb_t510_fengine_top_smoke', 'tb_fengine_correction_startup',
@@ -38,13 +40,84 @@ LIBRARIES = ('xil_defaultlib', 'xbip_utils_v3_0_10', 'axi_utils_v2_0_6',
              'xfft_v9_1_8', 'unisims_ver', 'unimacro_ver', 'secureip', 'xpm')
 BUILD_SCRIPTS = ('setup_project.tcl', 't510_correction_real_ip_check.py',
                  't510_correction_verified_build.tcl', 't510_xfft_gain_verify.py',
-                 't510_timing_closure.tcl', 't510_pre_bitstream_gate.tcl', 't510_post_route_gate.tcl', 't510_placed_resource_gate.tcl',
+                 't510_timing_closure.tcl', 't510_synth_netlist_gate.tcl', 't510_pre_bitstream_gate.tcl', 't510_post_route_gate.tcl', 't510_placed_resource_gate.tcl', 't510_receive_partition_gate.tcl',
                  't510_timing_gate_common.tcl', 'vivado_msg_policy.tcl', 't510_correction_rtl_check.py',
                  't510_correction_sim_benchmark.py', 't510_science_gate.py', 't510_science_source_check.py')
 PROFILES = {
     'iteration': (('mixed-gain-phase-switch', 2, 1),),
     'qualification': (('unity', 1, 0), ('mixed-gain-phase-switch', 2, 1)),
 }
+
+# These files only orchestrate physical builds and test that orchestration.
+# RTL, stimuli, coefficients, clocks/XDC, scientific models and protocol files
+# must remain byte-identical before any simulation evidence may be reused.
+REUSE_BUILD_ONLY = frozenset({
+    'scripts/t510_timing_closure.tcl','scripts/t510_correction_verified_build.tcl',
+    'scripts/t510_synth_netlist_gate.tcl',
+    'scripts/t510_start_persistent_vivado.py',
+    'scripts/t510_correction_real_ip_check.py','tests/test_t510_correction_build_queue.py',
+    'scripts/t510_receive_partition_gate.tcl','tests/test_t510_timing_gate.py',
+})
+
+
+def check_reuse_sources(previous,current):
+    changed=[]
+    for name in sorted(set(previous)|set(current)):
+        if previous.get(name)==current.get(name):continue
+        path=Path(name)
+        relative=str(path.relative_to(ROOT)) if path.is_absolute() and path.is_relative_to(ROOT) else name
+        if relative not in REUSE_BUILD_ONLY:
+            raise ValueError('numeric evidence source changed: '+name)
+        changed.append(name)
+    return changed
+
+
+def check_validation_reuse(directory,profile,reset_clock):
+    """Re-audit complete numeric evidence; never reuse physical run results."""
+    directory=Path(directory).resolve()
+    if read_status(directory,profile)!='PASS':raise ValueError('numeric evidence is not complete PASS')
+    old=json.loads((directory/'sources.json').read_text())
+    changed=check_reuse_sources(old,fingerprint())
+    state=json.loads((directory/'queue-state.json').read_text())
+    if state.get('reset_clock')!=reset_clock:raise ValueError('numeric evidence reset clock differs')
+    digital=check_proof(directory/'digital',required_top_load='bus' if profile=='qualification' else None)
+    from scripts.t510_independent_rtl_check import queue_plan,COMPLETION_MARKERS,validate_simulation_log
+    independent=json.loads((directory/'independent/result.json').read_text())
+    expected=[step['id'] for step in queue_plan('all')]
+    steps=independent.get('steps',[])
+    if (independent.get('status')!='PASS' or independent.get('suite')!='all' or
+            [s.get('name') for s in steps]!=expected or any(s.get('returncode')!=0 for s in steps)):
+        raise ValueError('independent RTL evidence incomplete')
+    for top in COMPLETION_MARKERS:
+        validate_simulation_log(top,(directory/'independent'/(top+'-simulate.log')).read_text())
+    for relative in ('science/results.json','science/source/results.json'):
+        record=json.loads((directory/relative).read_text())
+        steps=record.get('steps',[])
+        if (record.get('status')!='PASS' or not steps or
+                any(s.get('state') not in ('PASS','passed') or s.get('returncode',0)!=0 for s in steps)):
+            raise ValueError('science evidence incomplete: '+relative)
+        for step in steps:
+            log=directory/Path(relative).parent/(step['name']+'.log')
+            if step.get('command') and not log.is_file():
+                raise ValueError('science evidence log missing: '+str(log))
+            if log.is_file() and re.search(r'CHECK FAILED|^\s*(?:ERROR|Error|Fatal|FATAL):',log.read_text(),re.M):
+                raise ValueError('science evidence contains error: '+str(log))
+    result=json.loads((directory/'results.json').read_text())
+    for case,_,_ in case_plan(profile):
+        report=result['cases'][case]
+        for name,digest in report.get('sha256',{}).items():
+            if sha(Path(name))!=digest:raise ValueError('numeric artifact changed: '+name)
+        for suffix in ('-input.txt','-output.txt'):
+            name=str(directory/(case+suffix))
+            if name not in report.get('sha256',{}):raise ValueError('numeric artifact hash missing: '+name)
+        text=(directory/(case+'.log')).read_text()
+        if ('PASS: tb_pfb_channelizer' not in text or
+                re.search(r'CHECK FAILED|^\s*(?:ERROR|Error|Fatal|FATAL):',text,re.M)):
+            raise ValueError('real-IP simulation evidence invalid: '+case)
+        verify_clock_audit(text,reset_clock=='paused')
+    return dict(directory=str(directory),profile=profile,changed_build_files=changed,
+                digital_checks=len(digital),independent_checks=len(COMPLETION_MARKERS),
+                results_sha256=sha(directory/'results.json'),sources_sha256=sha(directory/'sources.json'))
 
 
 def case_plan(profile):
@@ -105,10 +178,13 @@ def fingerprint():
     return result
 
 
-def check_proof(proof):
+def check_proof(proof,required_top_load=None):
     proof = proof.resolve()
     result = json.loads((proof/'results.json').read_text())
     state = json.loads((proof/'queue-state.json').read_text())
+    loader=state.get('top_load','bus')
+    if loader not in ('bus','stream') or (required_top_load is not None and loader!=required_top_load):
+        raise ValueError('digital proof coefficient loader does not meet requested scope')
     if set(result) != PROOF_CHECKS or any(v != 'PASS' for v in result.values()) or state['status'] != 'PASS':
         raise ValueError('all required digital gates must have passed')
     for name, expected in json.loads((proof/'sources.json').read_text()).items():
@@ -122,11 +198,30 @@ def check_proof(proof):
     return result
 
 
-def preflight(vivado, proof, profile='iteration', reset_clock='paused'):
+def check_core_version_contract(target_core):
+    """Reject stale current-core expectations before starting long HDL gates."""
+    expected=int(target_core,16)
+    text=(ROOT/'rtl/feng_ctrl_axi.sv').read_text()
+    match=re.search(r"CORE_VERSION\s*=\s*32'h([0-9a-fA-F_]+)",text)
+    if not match or int(match.group(1).replace('_',''),16)!=expected:
+        raise ValueError('candidate core version does not match production RTL')
+    assertions={
+        'tb_feng_ctrl_axi.sv':('CORE_VERSION current',),
+        'tb_axi4_to_axil_bridge.sv':('version via AXI4 bridge current','burst beat 0 version current'),
+    }
+    for name,labels in assertions.items():
+        text=(ROOT/'sim'/name).read_text()
+        for label in labels:
+            values=re.findall(r"`TB_CHECK_EQ\([^,\n]+,\s*32'h([0-9a-fA-F_]+),\s*\""+re.escape(label)+r'"\)',text)
+            if len(values)!=1 or int(values[0].replace('_',''),16)!=expected:
+                raise ValueError('stale current core assertion: '+name+': '+label)
+
+
+def preflight(vivado, proof, profile='iteration', reset_clock='paused',reuse_verified=None):
     cases=case_plan(profile)
     if reset_clock not in ('paused','continuous'):
         raise ValueError('unknown IP reset clock mode')
-    results = check_proof(proof) if proof is not None else {}
+    results = check_proof(proof,required_top_load='bus' if profile=='qualification' else None) if proof is not None else {}
     for name in ('xvlog', 'xvhdl', 'xelab', 'xsim'):
         if not (vivado/'bin'/name).is_file():
             raise ValueError('missing simulation executable: '+name)
@@ -145,18 +240,20 @@ def preflight(vivado, proof, profile='iteration', reset_clock='paused'):
     candidate_path=ROOT/'config/t510/current_build.json'
     candidate=json.loads(candidate_path.read_text()) if candidate_path.exists() else None
     if candidate is not None:
-        if candidate.get('target_core_version')!='0x00010039' or candidate.get('spec_header_version')!=5 or candidate.get('spec_header_bytes')!=192:
+        if (candidate.get('target_core_version'),candidate.get('spec_header_version'),candidate.get('spec_header_bytes')) not in {('0x00010039',5,192),('0x0001003a',6,256)}:
             raise ValueError('wrong current science candidate identity')
         target_core=candidate['target_core_version']
     else:
         if metadata['core_version'] != '0x00010038' or metadata.get('spec_header_version') != 4:
             raise ValueError('wrong current correction identity')
         target_core=metadata['core_version']
+    check_core_version_contract(target_core)
+    reused=check_validation_reuse(reuse_verified,profile,reset_clock) if reuse_verified is not None else None
     return dict(status='READY', profile=profile, cases=[c[0] for c in cases],
                 reset_clock=reset_clock, release_qualified=False,
                 digital_checks=len(results), digital_gate_pending=proof is None, proof=str(proof),
                 core_version=target_core, published_core_version=metadata['core_version'], ip_sha256=sha(IP),
-                ip_configuration_sha256=sha(IP_CONFIG), model_archive_sha256=sha(archive))
+                ip_configuration_sha256=sha(IP_CONFIG), model_archive_sha256=sha(archive),reused_validation=reused)
 
 
 def atomic(path, value):
@@ -210,8 +307,9 @@ def clock_check(vivado, output):
         state.update(status='FAIL',error=str(error),finished_unix_s=time.time());save();raise
 
 
-def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clock='paused', baseline=None):
-    ready=preflight(vivado,None if run_digital else proof,profile,reset_clock)
+def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clock='paused', baseline=None,reuse_verified=None):
+    if run_digital and reuse_verified is not None:raise ValueError('fresh digital and reused validation are mutually exclusive')
+    ready=preflight(vivado,None if run_digital else proof,profile,reset_clock,reuse_verified)
     output.mkdir(parents=True,exist_ok=False)
     atomic(output/'preflight.json',ready)
     frozen=fingerprint()
@@ -240,19 +338,33 @@ def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clo
         return text
     save()
     try:
+        if reuse_verified is not None:
+            save(phase='revalidate-passed-evidence')
+            audit=check_validation_reuse(reuse_verified,profile,reset_clock)
+            original=Path(audit['directory'])
+            atomic(output/'validation-reuse.json',audit)
+            for case,_,correction in case_plan(profile):
+                for suffix in ('-input.txt','-output.txt'):
+                    shutil.copyfile(original/(case+suffix),output/(case+suffix))
+                # Fresh official-model comparison on immutable simulation
+                # fixtures, writing only into the new evidence directory.
+                verified=verify(output/case,original/'vendor-cmodel',IP,correction)
+                text=(original/(case+'.log')).read_text()
+                verified.update(clock_audit=verify_clock_audit(text,reset_clock=='paused'),
+                                simulation_reused_from=str(original/(case+'.log')))
+                if verified['status']!='PASS' or verified['mismatches']!=0:raise RuntimeError('reused fixture model comparison failed')
+                state['results'][case]=verified
+            unchanged()
+            qualified=profile=='qualification'
+            atomic(output/'results.json',dict(status='PASS',profile=profile,release_qualified=qualified,
+                cases=state['results'],reused_validation=audit))
+            save(status='PASS',phase='complete',release_qualified=qualified,reused_validation=audit,
+                 digital_proof=str(original/'digital'),finished_unix_s=time.time())
+            return
         env=os.environ.copy()
         env['LD_LIBRARY_PATH']=':'.join(str(vivado/p) for p in ('lib/lnx64.o/SuSE','lib/lnx64.o'))
         env['LOCPATH']=str(output)
         subprocess.run(['localedef','-i','en_US','-f','UTF-8',str(output/'en_US.UTF-8')],check=True)
-        if (ROOT/'config/t510/current_build.json').exists():
-            save(phase='science-offline')
-            unchanged()
-            with (output/'science-driver.log').open('w') as log:
-                checked=subprocess.run([sys.executable,str(ROOT/'scripts/t510_science_gate.py'),
-                    '--output',str(output/'science')],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
-            if checked.returncode:
-                raise RuntimeError('science gate failed; see science/queue-state.json')
-            unchanged()
         files=[ROOT/'rtl/adc_gain.sv',ROOT/'rtl/axis512_register_slice.sv',ROOT/'rtl/fengine_correction.sv',ROOT/'rtl/science_cordic.sv',ROOT/'rtl/science_spectral_coefficients.sv',ROOT/'rtl/pfb_channelizer.sv',
                ROOT/'sim/tb_pfb_channelizer.sv',vivado/'data/verilog/src/glbl.v']
         # The real-IP macro branch differs from the digital FFT model branch.
@@ -265,13 +377,30 @@ def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clo
             proof=output/'digital'
             with (output/'digital-driver.log').open('w') as f:
                 completed=subprocess.run([sys.executable,str(ROOT/'scripts/t510_correction_rtl_check.py'),
-                    '--output',str(proof)],cwd=ROOT,stdout=f,stderr=subprocess.STDOUT)
+                    '--output',str(proof),'--top-load','stream' if profile=='iteration' else 'bus'],cwd=ROOT,stdout=f,stderr=subprocess.STDOUT)
             if completed.returncode:
                 raise RuntimeError('digital RTL gate failed; see digital/queue-state.json and digital-driver.log')
             unchanged()
             check_proof(proof)
             atomic(output/'preflight.json',preflight(vivado,proof,profile,reset_clock))
             save(digital_proof=str(proof))
+        if (ROOT/'config/t510/current_build.json').exists():
+            save(phase='science-offline')
+            unchanged()
+            with (output/'science-driver.log').open('w') as log:
+                science_options=['--rtl-only'] if profile=='iteration' else []
+                checked=subprocess.run([sys.executable,str(ROOT/'scripts/t510_science_gate.py'),
+                    '--output',str(output/'science'),*science_options],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
+            if checked.returncode:
+                raise RuntimeError('science gate failed; see science/queue-state.json')
+            unchanged()
+        if ready.get('core_version')=='0x0001003a':
+            save(phase='independent-v6-rtl')
+            with (output/'independent-driver.log').open('w') as log:
+                checked=subprocess.run([sys.executable,str(ROOT/'scripts/t510_independent_rtl_check.py'),
+                    '--suite','all','--output',str(output/'independent')],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
+            if checked.returncode:raise RuntimeError('independent v6 gate failed; see independent/result.json')
+            unchanged()
         vendor=output/'vendor-cmodel';vendor.mkdir()
         archive=vivado/'data/ip/xilinx/xfft_v9_1/cmodel/xfft_v9_1_bitacc_cmodel_lin64.zip'
         with zipfile.ZipFile(archive) as z:
@@ -327,6 +456,7 @@ def main():
     p.add_argument('--reset-clock',choices=('paused','continuous'),default='paused',
                    help='pause only the vendor FFT clock during reset-held coefficient loading')
     p.add_argument('--compare-fixtures',type=Path,help='add exact input/output comparison against previous numeric fixtures')
+    p.add_argument('--reuse-verified',type=Path,help='re-audit complete unchanged numeric evidence for physical-only build changes')
     group=p.add_mutually_exclusive_group()
     group.add_argument('--preflight',action='store_true')
     group.add_argument('--fingerprint',action='store_true')
@@ -338,13 +468,13 @@ def main():
     elif a.status:
         print(read_status(a.status,a.profile))
     elif a.preflight:
-        print(json.dumps(preflight(a.vivado.resolve(),None if a.run_digital else a.proof.resolve(),a.profile,a.reset_clock),sort_keys=True))
+        print(json.dumps(preflight(a.vivado.resolve(),None if a.run_digital else a.proof.resolve(),a.profile,a.reset_clock,a.reuse_verified),sort_keys=True))
     elif a.clock_check:
         if a.output is None:p.error('--output is required')
         clock_check(a.vivado.resolve(),a.output.resolve())
     else:
         if a.output is None:p.error('--output is required to start the real-IP queue')
         run(a.vivado.resolve(),a.proof.resolve(),a.output.resolve(),a.run_digital,a.profile,a.reset_clock,
-            a.compare_fixtures.resolve() if a.compare_fixtures else None)
+            a.compare_fixtures.resolve() if a.compare_fixtures else None,a.reuse_verified)
 
 if __name__=='__main__':main()

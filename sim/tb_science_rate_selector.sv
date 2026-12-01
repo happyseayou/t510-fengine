@@ -86,6 +86,7 @@ module tb_science_rate_selector;
         .rst_n(rst_n),
         .clear(1'b0),
         .sample_rate_mode(sample_rate_mode),
+        .align_pair_phase(1'b0),.pair_phase(1'b0),
         .s_axis_tdata(s_axis_tdata),
         .s_axis_tuser(s_axis_tuser),
         .s_axis_sample0(s_axis_sample0),

@@ -6,7 +6,53 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
 HEADER='WNS(ns) TNS(ns) TNS Failing Endpoints TNS Total Endpoints WHS(ns) THS(ns) THS Failing Endpoints THS Total Endpoints WPWS(ns) TPWS(ns) TPWS Failing Endpoints TPWS Total Endpoints'
+CASCADE_CLEAR=r'''
+proc get_drc_checks args {return CASC-31}
+proc get_drc_violations args {return {}}
+proc report_drc args {set f [open [lindex $args end] w];puts $f {DRC completed};close $f}
+if {[llength [info commands get_property]]} {rename get_property timing_test_property}
+proc get_property {key object} {
+    if {$object eq "CASC-31"} {
+        if {$key eq "IS_ENABLED"} {return 1}
+        if {$key eq "SEVERITY"} {return Error}
+        error "unexpected DRC property $key"
+    }
+    return [timing_test_property $key $object]
+}
+'''
 class TimingGateTests(unittest.TestCase):
+    def test_absolute_model_partition_uses_real_state_and_rejects_bad_clocks(self):
+        cases=[(64,32,'adc',12.5),(0,32,'adc',12.5),(63,32,'adc',12.5),
+               (64,31,'adc',12.5),(64,32,'other',12.5),(64,32,'other',3.103),
+               (64,32,'',12.5)]
+        for count,urams,clock,period in cases:
+            with self.subTest(count=count,urams=urams,clock=clock,period=period),tempfile.TemporaryDirectory() as temp:
+                script=f'set count {count};set urams {urams};set model_clock {{{clock}}};set period {period}\n'+r'''
+proc get_cells args {
+ if {[string first URAM288 $args]>=0} {return [lrepeat $::urams uram]}
+ if {[string first origin_sample0_reg $args]>=0} {return {}}
+ if {[string first u_science_model $args]>=0} {return [lrepeat $::count model_state]}
+ if {[string first RAMB36E2 $args]>=0} {return [lrepeat 128 ram]}
+ return {}
+}
+proc get_pins args {return [lindex $args [expr {[lsearch -exact $args -of_objects]+1}]]}
+proc get_clocks args {
+ if {[lindex $args end] eq "model_state"} {return $::model_clock}
+ return adc
+}
+proc get_property {key object} {if {$object eq "adc"} {return 12.5};return $::period}
+proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;close $f}
+'''
+                script+='if {[catch {source {'+str(ROOT/'scripts/t510_receive_partition_gate.tcl')+'}} detail]} {puts $detail;exit 1}\n'
+                result=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
+                failed=count<64 or urams!=32 or clock!='adc' or period!=12.5
+                self.assertEqual(result.returncode!=0,failed,result.stdout+result.stderr)
+                self.assertEqual((Path(temp)/'current_placed_resource_error.dcp').exists(),failed)
+                if not failed:
+                    report=(Path(temp)/'current_receive_partition.rpt').read_text()
+                    self.assertIn('model_state_registers 64',report)
+                    self.assertIn('coarse_clocks adc model_clocks adc',report)
+
     def test_placed_budget_preserves_failed_placement_without_relaxing_limit(self):
         for used in (44966,45186,45187,45920):
             with self.subTest(used=used), tempfile.TemporaryDirectory() as temp:
@@ -18,7 +64,7 @@ proc get_pins args {return pins}
 proc get_clocks args {return receive_clock}
 proc get_cells args {
     if {[string first u_correction_delay $args]>=0} {return [lrepeat 32 uram]}
-    if {[string first origin_sample0 $args]>=0} {return origin}
+    if {[string first u_science_model $args]>=0} {return [lrepeat 64 model_state]}
     if {[string first u_spec_feng_input_cdc $args]>=0} {
         if {[string first RAMB36E2 $args]>=0} {return [lrepeat 128 ram]}
         return {}
@@ -27,7 +73,7 @@ proc get_cells args {
         if {[string first RAMB36E2 $args]>=0} {return [lrepeat 132 ram]}
         return {}
     }
-    if {[string first RAMB36E2 $args]>=0} {return [lrepeat 16 ram]}
+    if {[string first RAMB36E2 $args]>=0} {return [lrepeat 4 ram]}
     return {}
 }
 proc get_property {key cell} {if {$key eq "PERIOD"} {return 12.5}; return [expr {$key eq "DOB_REG"}]}
@@ -35,6 +81,7 @@ proc write_checkpoint args {
     set f [open [lindex $args end] w];puts $f {placed evidence};close $f
 }
 '''.replace('USED',str(used))
+                script+=CASCADE_CLEAR
                 script+='if {[catch {source {'+str(ROOT/'scripts/t510_placed_resource_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
                 r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
                 failed=used>45186
@@ -44,7 +91,7 @@ proc write_checkpoint args {
                 if failed:self.assertIn('85% placement budget',r.stdout)
 
     def test_placed_model_ram_requires_registered_banks(self):
-        for count,registered in ((16,1),(15,1),(16,0)):
+        for count,registered in ((4,1),(3,1),(4,0)):
             with self.subTest(count=count,registered=registered), tempfile.TemporaryDirectory() as temp:
                 script=f'set banks {count};set registered {registered}\n'+'''
 proc report_utilization args {return {| CLB | 43000 | 0 | 0 | 53160 | 0 |}}
@@ -54,7 +101,7 @@ proc get_pins args {return pins}
 proc get_clocks args {return receive_clock}
 proc get_cells args {
     if {[string first u_correction_delay $args]>=0} {return [lrepeat 32 uram]}
-    if {[string first origin_sample0 $args]>=0} {return origin}
+    if {[string first u_science_model $args]>=0} {return [lrepeat 64 model_state]}
     if {[string first u_spec_feng_input_cdc $args]>=0} {
         if {[string first RAMB36E2 $args]>=0} {return [lrepeat 128 ram]}
         return {}
@@ -69,13 +116,14 @@ proc get_cells args {
 proc get_property {key cell} {if {$key eq "PERIOD"} {return 12.5}; return [expr {$key eq "DOB_REG" && $::registered}]}
 proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;close $f}
 '''
+                script+=CASCADE_CLEAR
                 script+='if {[catch {source {'+str(ROOT/'scripts/t510_placed_resource_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
                 r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
-                failed=count!=16 or not registered
+                failed=count!=4 or not registered
                 self.assertEqual(r.returncode!=0,failed,r.stdout+r.stderr)
                 self.assertEqual((Path(temp)/'current_placed_resource_error.dcp').exists(),failed)
-                self.assertEqual(len((Path(temp)/'current_model_memory_mapping.rpt').read_text().splitlines()),count)
-                if failed:self.assertIn('16 registered BRAM banks',r.stdout)
+                self.assertEqual(len((Path(temp)/'current_model_memory_mapping.rpt').read_text().splitlines()),count*(1 if failed else 2))
+                if failed:self.assertIn('4 registered BRAM banks',r.stdout)
 
     def test_output_descriptor_mapping_requires_real_memory_reduction(self):
         for tiles in (0,132,144,145,192):
@@ -88,18 +136,19 @@ proc get_pins args {return pins}
 proc get_clocks args {return receive_clock}
 proc get_cells args {
     if {[string first u_correction_delay $args]>=0} {return [lrepeat 32 uram]}
-    if {[string first origin_sample0 $args]>=0} {return origin}
+    if {[string first u_science_model $args]>=0} {return [lrepeat 64 model_state]}
     if {[string first u_spec_feng_input_cdc $args]>=0} {
         if {[string first RAMB36E2 $args]>=0} {return [lrepeat 128 ram]}
         return {}
     }
     if {[string first RAMB36E2 $args]<0} {return {}}
     if {[string first u_spec_feng_output_cdc $args]>=0} {return [lrepeat $::output_tiles ram]}
-    return [lrepeat 16 ram]
+    return [lrepeat 4 ram]
 }
 proc get_property {key cell} {if {$key eq "PERIOD"} {return 12.5}; return [expr {$key eq "DOB_REG"}]}
 proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;close $f}
 '''
+                script+=CASCADE_CLEAR
                 script+='if {[catch {source {'+str(ROOT/'scripts/t510_placed_resource_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
                 r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
                 failed=tiles==0 or tiles>144
@@ -113,7 +162,7 @@ proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;c
                 script=f"set period {period};set tiles {tiles}\n"+'''
 proc get_cells args {
  if {[string first URAM288 $args]>=0} {return [lrepeat 32 uram]}
- if {[string first origin_sample0 $args]>=0} {return origin}
+ if {[string first u_science_model $args]>=0} {return [lrepeat 64 model_state]}
  if {[string first RAMB36E2 $args]>=0} {return [lrepeat $::tiles ram]}
  return {}
 }
@@ -132,6 +181,7 @@ proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;c
         with tempfile.TemporaryDirectory() as temp:
             text='incomplete report' if count is None else '# of nets with routing errors.......... : '+str(count)+' :'
             script='proc report_route_status args {set f [open [lindex $args end] w]; puts $f {'+text+'}; close $f}\n'
+            script+=CASCADE_CLEAR
             script+='if {[catch {source {'+str(ROOT/'scripts/t510_post_route_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
             r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
             return r,(Path(temp)/'current_route_gate.txt').read_text()
@@ -144,13 +194,16 @@ proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;c
     def test_post_route_gate_rejects_missing_report_count(self):
         r,status=self.post_route_hook(None)
         self.assertNotEqual(r.returncode,0);self.assertIn('missing',status)
-    def hook(self, exact_bad=False, route_errors=0):
+    def hook(self, exact_bad=False, route_errors=0, skew_violation=False):
         with tempfile.TemporaryDirectory() as temp:
             script='set report {'+HEADER+'\n0.010 0.000 0 100 0.010 0.000 0 100 0.010 0.000 0 100\n}\n'
             script+='proc report_timing_summary args {set f [open [lindex $args end] w]; puts $f $::report; close $f}\n'
             script+='proc report_route_status args {set f [open [lindex $args end] w]; puts $f {# of nets with routing errors.......... : '+str(route_errors)+' :}; close $f}\n'
+            skew='retired_gray_reg retired_meta_reg\nSlack ('+('VIOLATED' if skew_violation else 'MET')+') : '+('-0.000' if skew_violation else '0.500')+'ns'
+            script+='proc report_bus_skew args {set f [open [lindex $args end] w];puts $f {'+skew+'};close $f}\n'
             script+='proc get_timing_paths args {return {'+('bad_path' if exact_bad else '')+'}}\n'
             script+='proc get_property args {return -0.000001}\n'
+            script+=CASCADE_CLEAR
             script+='if {[catch {source {'+str(ROOT/'scripts/t510_pre_bitstream_gate.tcl')+'}} detail]} {puts $detail; exit 1}\n'
             r=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
             return r,(Path(temp)/'current_pre_bitstream_gate.txt').read_text()
@@ -160,6 +213,17 @@ proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;c
         r,status=self.hook(exact_bad=True);self.assertNotEqual(r.returncode,0);self.assertIn('negative exact',status)
     def test_full_hook_route_error(self):
         r,status=self.hook(route_errors=1);self.assertNotEqual(r.returncode,0);self.assertIn('routing errors',status)
+    def test_full_hook_rejects_bus_skew_violation(self):
+        r,status=self.hook(skew_violation=True)
+        self.assertNotEqual(r.returncode,0);self.assertIn('bus skew violation',status)
+    def test_bus_skew_evidence_cannot_be_omitted(self):
+        for report in ('', 'Slack (MET) : 0.500ns',
+                       'retired_gray_reg retired_meta_reg Slack (VIOLATED) : -0.000ns'):
+            with self.subTest(report=report):
+                script='source {'+str(ROOT/'scripts/t510_timing_gate_common.tcl')+'}\n'
+                script+='if {[catch {::t510_timing_gate::parse_bus_skew {'+report+'}} detail]} {puts $detail;exit 1}\n'
+                result=subprocess.run(['tclsh'],input=script,text=True,capture_output=True)
+                self.assertNotEqual(result.returncode,0)
     def parse(self,row):
         script='source {'+str(ROOT/'scripts/t510_timing_gate_common.tcl')+'}\n'
         script+='if {[catch {::t510_timing_gate::parse_summary {'+HEADER+'\n------- -------\n'+row+'\n}} detail]} {puts "FAIL $detail"; exit 1}\nputs "PASS $detail"\n'
@@ -178,11 +242,16 @@ proc write_checkpoint args {set f [open [lindex $args end] w];puts $f evidence;c
         for row in ('','NA 0 0 100 0 0 0 100 0 0 0 100','0 0 0'):
             with self.subTest(row=row):self.assertNotEqual(self.parse(row).returncode,0)
 class ScienceResourceGateTests(unittest.TestCase):
-    def resource_hook(self,dsp,pread=52,add=56,external_registers=4):
+    def resource_hook(self,dsp,pread=52,add=56,external_registers=4,guard_count=1,guard_failure=False):
         with tempfile.TemporaryDirectory() as temp:
-            script='set ::dsp_count '+str(dsp)+'\nset ::pread_count '+str(pread)+'\nset ::add_count '+str(add)+'\nset ::external_count '+str(external_registers)+'\n'+r'''
+            vendor=Path(temp)/'vivado'
+            (vendor/'data/verilog/src/unisims').mkdir(parents=True)
+            script='set ::test_vivado {'+str(vendor/'bin/vivado')+'}\n'
+            script+='set ::guard_count '+str(guard_count)+'\nset ::guard_failure '+str(int(guard_failure))+'\nset ::guard_checked 0\n'
+            script+='set ::dsp_count '+str(dsp)+'\nset ::pread_count '+str(pread)+'\nset ::add_count '+str(add)+'\nset ::external_count '+str(external_registers)+'\n'+r'''
 proc get_cells {args} {
     set filter [lindex $args end]
+    if {[string first science_source_delay_guard $filter]>=0} {return [lrepeat $::guard_count guard]}
     foreach {name count} {URAM288 0 RAMB36E2 0 RAMB18E2 1} {
         if {[string first $name $filter]>=0} {return [lrepeat $count $name]}
     }
@@ -196,8 +265,25 @@ proc get_property {key cell} {
     return 1
 }
 proc report_utilization {args} {}
+proc write_verilog {args} {
+    set f [open [lindex $args end] w];puts $f {// mapped witness fixture};close $f
+}
+rename info test_info
+proc info {command args} {
+    if {$command eq "nameofexecutable"} {return $::test_vivado}
+    tailcall test_info $command {*}$args
+}
+proc exec {args} {
+    set checker [lsearch -glob $args */t510_source_guard_check.py]
+    if {$checker<0 || [lsearch -exact $args --netlist]<0 || [lsearch -exact $args --vivado]<0} {
+        error "unexpected mapped guard invocation: $args"
+    }
+    set ::guard_checked 1
+    if {$::guard_failure} {error "mapped guard vector mismatch"}
+}
 '''
             script+='if {[catch {source {'+str(ROOT/'scripts/t510_science_memory_check.tcl')+'}} detail]} {puts $detail; exit 1}\n'
+            script+='if {!$::guard_checked} {puts {mapped guard check skipped};exit 1}\n'
             result=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=temp)
             proof=Path(temp)/'science_source_ring.pass'
             return result,proof.read_text() if proof.exists() else None
@@ -205,6 +291,21 @@ proc report_utilization {args} {}
         result,proof=self.resource_hook(109)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('DSP 109 preadd 52 add 56',proof)
+        self.assertIn('T510_SOURCE_DELAY_GUARD_MAPPED_PASS',result.stdout)
+
+    def test_missing_or_ambiguous_guard_cannot_publish_memory_proof(self):
+        for count in (0,2):
+            with self.subTest(count=count):
+                result,proof=self.resource_hook(109,guard_count=count)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('source delay guard mapping witness missing',result.stdout)
+                self.assertIsNone(proof)
+
+    def test_mapped_guard_failure_cannot_publish_memory_proof(self):
+        result,proof=self.resource_hook(109,guard_failure=True)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('mapped guard vector mismatch',result.stdout)
+        self.assertIsNone(proof)
 
     def test_adder_classification_does_not_depend_on_register_packing(self):
         for external in (0,4,56):

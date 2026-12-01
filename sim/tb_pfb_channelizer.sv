@@ -103,6 +103,23 @@ module tb_pfb_channelizer;
     integer      xfft_frame_gap_count = 0;
     integer signed production_coeff [0:32767];
     integer model_ready_delay = 0;
+    // At 322.265625MHz, 4096 samples at 320MS/s allow exactly 4125
+    // clocks/frame. Reserve two clocks after the final accepted FFT input
+    // for registered window commit and the next start_feed.
+    integer service_clock=0,service_start=-1;
+    always @(posedge clk)begin
+        if(!rst_n || !enable || clear)begin service_clock=0;service_start=-1;end
+        else begin
+            service_clock=service_clock+1;
+            if(dut.u_feng_channelizer_4096.start_feed)service_start=service_clock;
+            if(dut.u_feng_channelizer_4096.feed_done && service_start>=0)begin
+                $display("PFB_SERVICE_CYCLES %0d budget=4123 injected_ready_delay=%0d",service_clock-service_start,model_ready_delay);
+                if(model_ready_delay==0 && service_clock-service_start>4123)
+                    $fatal(1,"PFB service cannot sustain 320MS/s including window commit");
+                service_start=-1;
+            end
+        end
+    end
     integer overwrite_stall_cycles = 0;
     integer rejection_tap;
     integer rejection_phase;

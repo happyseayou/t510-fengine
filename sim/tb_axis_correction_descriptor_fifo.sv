@@ -1,12 +1,13 @@
 `timescale 1ns/1ps
-module tb_axis_correction_descriptor_fifo;
+module tb_axis_correction_descriptor_fifo #(parameter integer SIDE_W=1408);
     reg s_clk=0,m_clk=0,rst_n=0,s_clear=0,m_clear=0,send=0,drain=0;
+    reg source_run=1;
     real source_half=6.25;
-    always #(source_half) s_clk=~s_clk;
+    always #(source_half) if(source_run)s_clk=~s_clk;
     always #1.5515 m_clk=~m_clk;
     reg [1023:0] input_data;
-    reg [1407:0] input_side;
-    wire [1023:0] output_data;wire [1407:0] output_side;
+    reg [SIDE_W-1:0] input_side;
+    wire [1023:0] output_data;wire [SIDE_W-1:0] output_side;
     wire ready,valid,full,empty;
     wire [31:0] wr_count,rd_count;
     integer sent=0,received=0,epoch=0,limit=0,cycles=0,group_size=1024;
@@ -17,16 +18,16 @@ module tb_axis_correction_descriptor_fifo;
     function automatic [1023:0] data_pattern(input integer n,e);
         for(integer w=0;w<32;w=w+1) data_pattern[w*32+:32]=32'h71ad38b9^(n*32+w)^(e<<24);
     endfunction
-    function automatic [1407:0] side_pattern(input integer n,e,g);
-        reg [1407:0] v;
+    function automatic [SIDE_W-1:0] side_pattern(input integer n,e,g);
+        reg [SIDE_W-1:0] v;
         begin
-            for(integer w=0;w<44;w=w+1) v[w*32+:32]=32'h97bc3512^((n/g)*32+w)^(e<<24);
+            for(integer w=0;w<SIDE_W/32;w=w+1) v[w*32+:32]=32'h97bc3512^((n/g)*32+w)^(e<<24);
             v[63:0]=64'h1234fffff000+n*4;
             v[319:288]=32'h91a583c7^(n*19);
             side_pattern=v;
         end
     endfunction
-    axis_correction_descriptor_fifo dut(
+    axis_correction_descriptor_fifo #(.SIDE_W(SIDE_W)) dut(
         .s_clk(s_clk),.s_rst_n(rst_n),.s_clear(s_clear),.s_axis_tdata(input_data),
         .s_axis_tside(input_side),.s_axis_tvalid(push),.s_axis_tready(ready),
         .m_clk(m_clk),.m_rst_n(rst_n),.m_clear(m_clear),.m_axis_tdata(output_data),
@@ -79,7 +80,20 @@ module tb_axis_correction_descriptor_fifo;
         limit=sent+100;send=1;drain=0;repeat(150)@(negedge s_clk);
         restart(1);group_size=1024;limit=2048;finish_segment();
         if(ready_gaps!=0)$fatal(1,"unnecessary input throughput bubbles %0d",ready_gaps);
+        // A sub-write-clock clear must flush the primitive itself, even
+        // while the write clock is stopped. No old payload may escape on resume.
+        limit=sent+100;send=1;drain=0;repeat(150)@(negedge s_clk);
+        @(negedge s_clk);send=0;source_run=0;
+        #0.3;m_clear=1;#0.4;m_clear=0;
+        sent=0;received=0;descriptor_writes=0;ready_gaps=0;epoch=epoch+1;
+        drain=1;repeat(60)@(negedge m_clk);
+        if(valid)$fatal(1,"old data valid while reset write clock stopped");
+        source_run=1;repeat(80)@(negedge s_clk);
+        if(valid)$fatal(1,"old data survived short clear");
+        limit=2048;finish_segment();
         $display("PASS correction descriptor FIFO: %0d exact 1024+1408-bit comparisons, full-depth capacity, live flags, unexpected changes, async pairing and both-domain clear",checked);
+        if(SIDE_W==1408)$display("PASS: tb_axis_correction_descriptor_fifo");
+        else $display("PASS: tb_axis_correction_descriptor_fifo_v6");
         $finish;
     end
     initial begin #1000000;$fatal(1,"descriptor FIFO timeout sent %0d received %0d",sent,received);end

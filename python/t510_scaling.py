@@ -6,7 +6,7 @@ schedule. They describe units, not an improvement in ADC information.
 from __future__ import annotations
 import json
 
-CURRENT_CORE_VERSION = 0x00010039
+from .t510_core_contract import CURRENT_CORE_VERSION, GAIN_CORE_VERSIONS
 FIXED_CORE_VERSION = 0x00010036
 CURRENT_QMC_GAIN = 16383 / 8192
 FIXED_SCALING_PROFILE = "qmc16383of8192-pfb16-fft0556"
@@ -22,9 +22,9 @@ def qmc_settings() -> dict:
 def scaling_identity(core_version: int, fft_shift: int, blocks: list[dict], gain: dict | None = None) -> dict:
     """Validate all physical ADC readbacks; never infer gain from a label alone."""
     errors = []
-    v37 = core_version in (0x00010037, 0x00010038, CURRENT_CORE_VERSION)
-    v36 = core_version in (FIXED_CORE_VERSION, 0x00010037, 0x00010038, CURRENT_CORE_VERSION)
-    if core_version not in (0x00010034, FIXED_CORE_VERSION, 0x00010037, 0x00010038, CURRENT_CORE_VERSION):
+    v37 = core_version in (0x00010037, *GAIN_CORE_VERSIONS)
+    v36 = core_version in (FIXED_CORE_VERSION, 0x00010037, *GAIN_CORE_VERSIONS)
+    if core_version not in (0x00010034, FIXED_CORE_VERSION, 0x00010037, *GAIN_CORE_VERSIONS):
         errors.append("unsupported core version for amplitude interpretation")
     expected_pairs = [(t, b) for t in range(4) for b in range(2)]
     if [(r.get("tile"), r.get("block")) for r in blocks] != expected_pairs:

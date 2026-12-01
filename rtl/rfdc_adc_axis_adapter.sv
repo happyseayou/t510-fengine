@@ -1,4 +1,4 @@
-module rfdc_adc_axis_adapter (
+module rfdc_adc_axis_adapter #(parameter integer CONTINUOUS_TIME=0) (
     input  wire         clk,
     input  wire         rst_n,
     input  wire [63:0]  m00_axis_tdata,
@@ -115,7 +115,12 @@ module rfdc_adc_axis_adapter (
     wire output_fire = sample_valid && m_axis_tready;
 
     assign m_axis_tuser  = sample_count[31:0];
-    assign m_axis_sample0 = sample_count << 2;
+    // The physical timebase must continue through ADC-valid and receiver
+    // gaps. sample_count remains the existing valid-word telemetry counter.
+    logic [63:0] raw_sample0;
+    always_ff @(posedge clk or negedge rst_n)
+        if(!rst_n)raw_sample0<=0;else raw_sample0<=raw_sample0+64'd4;
+    assign m_axis_sample0 = CONTINUOUS_TIME ? raw_sample0 : sample_count << 2;
     assign m_axis_tvalid = output_fire;
     assign m_axis_tlast  = output_fire && (sample_count[7:0] == 8'hff);
 

@@ -2,6 +2,7 @@
 
 module spec_udp_cmac512 #(
     parameter integer DATA_W             = 1024,
+    parameter integer HEADER_VERSION     = 5,
     parameter integer N_ENDPOINTS        = 72,
     parameter integer N_SPEC_ROUTES      = 64,
     parameter integer DATA_FIFO_DEPTH    = 256,
@@ -10,6 +11,7 @@ module spec_udp_cmac512 #(
     parameter integer TOKEN_COUNT_W      = 5
 ) (
     input wire [511:0] correction_extra,
+    input wire [511:0] independent_extra,
     input  wire                         s_clk,
     input  wire                         s_rst_n,
     input  wire                         s_clear,
@@ -86,7 +88,7 @@ module spec_udp_cmac512 #(
 
     localparam integer PAYLOAD_BEATS       = 64;
     localparam integer PAYLOAD_BYTES       = 8192;
-    localparam integer T510_HEADER_BYTES   = 192;
+    localparam integer T510_HEADER_BYTES   = HEADER_VERSION==6 ? 256 : 192;
     localparam integer UDP_PAYLOAD_BYTES   = T510_HEADER_BYTES + PAYLOAD_BYTES;
     localparam integer UDP_HEADER_BYTES    = 8;
     localparam integer IPV4_HEADER_BYTES   = 20;
@@ -98,6 +100,8 @@ module spec_udp_cmac512 #(
     localparam integer FRAME_BYTES         = ETH_HEADER_BYTES + IPV4_TOTAL_BYTES;
     localparam integer FRAME_BEATS         = (FRAME_BYTES + 63) / 64;
     localparam integer FRAME_TAIL_BYTES    = FRAME_BYTES - ((FRAME_BEATS - 1) * 64);
+    localparam integer FIRST_PAYLOAD_BEAT  = SAMPLE_PAYLOAD_OFF / 64;
+    localparam integer BEAT_SELECT_W       = FIRST_PAYLOAD_BEAT + 3;
     localparam integer PREFIX_BITS = (SAMPLE_PAYLOAD_OFF % 64) * 8;
     localparam integer PAYLOAD_A_BITS = 512 - PREFIX_BITS;
     localparam [15:0] PAYLOAD_BEATS16      = PAYLOAD_BEATS;
@@ -113,7 +117,7 @@ module spec_udp_cmac512 #(
     localparam [15:0] STREAM_SPEC          = 16'd0;
     localparam [15:0] PRODUCT_FENGINE_IQ16 = 16'hf101;
     localparam [15:0] LOCAL_NINPUT         = 16'd8;
-    localparam integer TOKEN_W             = 1600;
+    localparam integer TOKEN_W             = HEADER_VERSION==6 ? 2112 : 1600;
 
     localparam integer TOK_SAMPLE0_LSB     = 0;
     localparam integer TOK_UNIX_LSB        = 64;
@@ -197,7 +201,8 @@ module spec_udp_cmac512 #(
     wire         route_error_comb = route_found_comb && !route_endpoint_enabled_comb;
     wire         route_stage_ready;
 
-    wire         fifo_rst = !s_rst_n || !m_rst_n || s_clear || m_clear;
+    wire         fifo_rst;
+    wire wr_permission,rd_permission;
     (* ASYNC_REG = "TRUE" *) logic [2:0] m_rst_sync;
     logic [1:0]  m_clear_sync;
     (* max_fanout = 64 *) logic m_reset;
@@ -216,14 +221,15 @@ module spec_udp_cmac512 #(
     wire [TOKEN_COUNT_W-1:0] token_wr_data_count;
     wire [TOKEN_COUNT_W-1:0] token_rd_data_count;
     wire [TOKEN_W-1:0] token_fifo_dout;
-    logic [TOKEN_W-1:0] token_din;
+    logic [2111:0] token_din;
+    logic [511:0] packet_independent;
     logic        token_wr_en;
     logic        token_rd_en;
     wire         token_fifo_full;
     wire         token_fifo_empty;
 
     logic [2:0]  m_state;
-    logic [TOKEN_W-1:0] token_reg;
+    wire [TOKEN_W-1:0] token_reg,token_stage;
     logic [DATA_W-1:0] data_prefetch;
     logic              data_prefetch_valid;
     logic              data_prefetch_pop;
@@ -239,6 +245,7 @@ module spec_udp_cmac512 #(
     assign payload_a1=payload_seg_a(payload1);assign payload_b1=payload_seg_b(payload1);assign payload_c1=payload_seg_c(payload1);
     logic [7:0]  payload_base_idx;
     logic [7:0]  m_out_beat;
+    logic [BEAT_SELECT_W-1:0] beat_select;
     logic [511:0] out_tdata;
     logic [63:0]  out_tkeep;
     logic         out_tvalid;
@@ -249,6 +256,7 @@ module spec_udp_cmac512 #(
     logic [511:0] hdr_beat1_reg;
     logic [511:0] hdr_beat2_reg;
     logic [511:0] hdr_beat3_prefix_reg;
+    logic [511:0] hdr_beat4_prefix_reg;
     logic [511:0] next_out_tdata;
     wire          out_axis_tready;
     wire          m_fire = out_tvalid && out_axis_tready;
@@ -262,7 +270,7 @@ module spec_udp_cmac512 #(
         !data_rd_en &&
         (!data_prefetch_valid || data_prefetch_pop) &&
         !data_fifo_empty &&
-        !data_rd_rst_busy;
+        rd_permission;
 
     always_ff @(posedge m_clk or negedge m_rst_n) begin
         if (!m_rst_n) begin
@@ -272,15 +280,19 @@ module spec_udp_cmac512 #(
         end else begin
             m_rst_sync <= {m_rst_sync[1:0], 1'b0};
             m_clear_sync <= {m_clear_sync[0], m_clear};
-            m_reset <= m_rst_sync[2] || m_clear_sync[1] || m_clear_sync[0];
+            m_reset <= m_rst_sync[2] || m_clear_sync[1] || m_clear_sync[0] || !rd_permission;
         end
     end
 
+    axis_fifo_reset_permission #(.BANKS(2)) u_reset_permission(
+        .wr_clk(s_clk),.rd_clk(m_clk),.request(!s_rst_n || !m_rst_n || s_clear || m_clear),
+        .wr_rst_busy({data_wr_rst_busy,token_wr_rst_busy}),
+        .rd_rst_busy({data_rd_rst_busy,token_rd_rst_busy}),
+        .fifo_rst(fifo_rst),.wr_enabled(wr_permission),.rd_enabled(rd_permission));
     assign fifo_full = data_fifo_full || token_fifo_full;
     assign fifo_empty = (!data_prefetch_valid && data_fifo_empty) || token_fifo_empty;
     assign fifo_level_words = {{(32-DATA_COUNT_W){1'b0}}, data_rd_data_count} + {31'd0, data_prefetch_valid};
-    assign route_stage_ready = !data_wr_rst_busy &&
-                               !token_wr_rst_busy &&
+    assign route_stage_ready = wr_permission &&
                                !data_fifo_full &&
                                !token_fifo_full;
 
@@ -369,6 +381,7 @@ module spec_udp_cmac512 #(
     always_comb begin
         token_din = {TOKEN_W{1'b0}};
         token_din[1088+:512] = packet_correction;
+        token_din[1600+:512] = packet_independent;
         token_din[1312+:32] = packet_correction[255:224] | correction_extra[255:224];
         token_din[TOK_SAMPLE0_LSB +: 64] = packet_sample0;
         token_din[TOK_UNIX_LSB +: 64] = unix_seconds;
@@ -418,8 +431,7 @@ module spec_udp_cmac512 #(
             end
             S_CAPTURE: begin
                 s_axis_tready = enable &&
-                                !data_wr_rst_busy &&
-                                !token_wr_rst_busy &&
+                                wr_permission &&
                                 !data_fifo_full &&
                                 (!final_capture_beat || !token_fifo_full);
             end
@@ -429,6 +441,7 @@ module spec_udp_cmac512 #(
             default: begin
             end
         endcase
+        if(!wr_permission)s_axis_tready=1'b0;
     end
 
     always_comb begin
@@ -446,6 +459,7 @@ module spec_udp_cmac512 #(
             frame_id <= 64'd0;
             packet_sample0 <= 64'd0;
             packet_correction <= 256'd0;
+            packet_independent <= 512'd0;
             packet_chan0 <= 32'd0;
             packet_chan_count <= 16'd0;
             packet_time_count <= 16'd0;
@@ -474,7 +488,7 @@ module spec_udp_cmac512 #(
             selected_dst_port_reg <= 16'd0;
             spec_hit_counts <= {N_SPEC_ROUTES*32{1'b0}};
             backpressure_cycles <= 32'd0;
-        end else if (s_clear) begin
+        end else if (s_clear || fifo_rst) begin
             s_state <= S_IDLE;
             capture_idx <= 16'd0;
             drop_remaining <= 16'd0;
@@ -482,6 +496,7 @@ module spec_udp_cmac512 #(
             frame_id <= 64'd0;
             packet_sample0 <= 64'd0;
             packet_correction <= 256'd0;
+            packet_independent <= 512'd0;
             packet_chan0 <= 32'd0;
             packet_chan_count <= 16'd0;
             packet_time_count <= 16'd0;
@@ -530,6 +545,7 @@ module spec_udp_cmac512 #(
                         packet_time_count <= spec_time_count;
                         packet_sample0 <= s_axis_sample0;
                         packet_correction <= correction_extra;
+                        packet_independent <= HEADER_VERSION==6 ? independent_extra : 512'd0;
                         sample0_debug <= s_axis_sample0;
                         chan0_debug <= spec_chan0;
                         if (route_ok_comb) begin
@@ -546,7 +562,8 @@ module spec_udp_cmac512 #(
                         end
                     end
                     S_CAPTURE: begin
-                        packet_correction[255:224] <= packet_correction[255:224] | correction_extra[255:224];
+                        packet_correction[255:224] <= packet_correction[255:224] | correction_extra[255:224] |
+                            ((HEADER_VERSION==6 && packet_independent!=independent_extra) ? 32'd64 : 32'd0);
                         if (final_capture_beat) begin
                             udp_byte_count <= udp_byte_count + UDP_PAYLOAD_BYTES32;
                             frame_built_count <= frame_built_count + 32'd1;
@@ -697,19 +714,19 @@ module spec_udp_cmac512 #(
         input [31:0] src_ip_value,
         input [31:0] dst_ip_value
     );
-        reg [31:0] sum;
+        reg [16:0] length_pair,src_pair,dst_pair;
+        reg [17:0] left_sum,right_sum;
+        reg [18:0] sum;
         begin
-            sum = 32'd0;
-            sum = sum + 16'h4500;
-            sum = sum + total_len;
-            sum = sum + ident;
-            sum = sum + 16'h4000;
-            sum = sum + 16'h4011;
-            sum = sum + src_ip_value[31:16];
-            sum = sum + src_ip_value[15:0];
-            sum = sum + dst_ip_value[31:16];
-            sum = sum + dst_ip_value[15:0];
-            ipv4_checksum_sum = sum;
+            // Six variable 16-bit words plus the three fixed IPv4 words.
+            // A balanced, explicitly widened tree avoids serial 32-bit sums.
+            length_pair={1'b0,total_len}+{1'b0,ident};
+            src_pair={1'b0,src_ip_value[31:16]}+{1'b0,src_ip_value[15:0]};
+            dst_pair={1'b0,dst_ip_value[31:16]}+{1'b0,dst_ip_value[15:0]};
+            left_sum={1'b0,length_pair}+{1'b0,src_pair};
+            right_sum={1'b0,dst_pair}+18'h0c511;
+            sum={1'b0,left_sum}+{1'b0,right_sum};
+            ipv4_checksum_sum={13'd0,sum};
         end
     endfunction
 
@@ -777,10 +794,12 @@ module spec_udp_cmac512 #(
         input [TOKEN_W-1:0] token,
         input integer idx
     );
+        reg [2111:0] padded;
         begin
+            padded='0;padded[TOKEN_W-1:0]=token;
             case (idx)
                 0:  t510_word_from_token = {T510_MAGIC,
-                    16'd5,
+                    16'(HEADER_VERSION),
                     T510_HEADER_BYTES16};
                 1:  t510_word_from_token = {token_board(token), STREAM_SPEC, token_epoch(token), token_flags(token)};
                 2:  t510_word_from_token = token_unix(token);
@@ -805,6 +824,14 @@ module spec_udp_cmac512 #(
                 21: t510_word_from_token = token[1408+:64];
                 22: t510_word_from_token = token[1472+:64];
                 23: t510_word_from_token = token[1536+:64];
+                24: t510_word_from_token = padded[1600+:64];
+                25: t510_word_from_token = padded[1664+:64];
+                26: t510_word_from_token = padded[1728+:64];
+                27: t510_word_from_token = padded[1792+:64];
+                28: t510_word_from_token = padded[1856+:64];
+                29: t510_word_from_token = padded[1920+:64];
+                30: t510_word_from_token = padded[1984+:64];
+                31: t510_word_from_token = padded[2048+:64];
                 default: t510_word_from_token = 64'd0;
             endcase
         end
@@ -944,40 +971,61 @@ module spec_udp_cmac512 #(
 
     function automatic should_shift_after(input [7:0] beat_idx);
         begin
-            should_shift_after = (beat_idx >= 8'd5) && beat_idx[0] && (beat_idx < (FRAME_BEATS - 1));
+            should_shift_after = (beat_idx >= FIRST_PAYLOAD_BEAT + 2) &&
+                (beat_idx[0] == (FIRST_PAYLOAD_BEAT % 2)) &&
+                (beat_idx < (FRAME_BEATS - 1));
         end
     endfunction
 
+    // Decode ownership ahead of the data mux. This state advances with the
+    // very same accepted beat as m_out_beat, and freezes under backpressure.
+    always_ff @(posedge m_clk)
+        if(m_reset || m_state==M_IDLE)beat_select<=BEAT_SELECT_W'(1);
+        else if(m_load_beat && !m_send_last)
+            beat_select<={beat_select[BEAT_SELECT_W-2],
+                         beat_select[BEAT_SELECT_W-3]|beat_select[BEAT_SELECT_W-1],
+                         beat_select[BEAT_SELECT_W-4:0],1'b0};
+    wire [511:0] payload_prefix = HEADER_VERSION==6 ?
+        hdr_beat4_prefix_reg : hdr_beat3_prefix_reg;
+    wire [511:0] first_payload=payload_sel ?
+        insert_payload_first(payload_prefix,payload_a1) :
+        insert_payload_first(payload_prefix,payload_a0);
+    wire [511:0] even_payload=payload_sel ? payload_b1 : payload_b0;
+    wire [511:0] odd_payload=payload_sel ?
+        payload_cross_window(payload_c1,payload_a0) : payload_cross_window(payload_c0,payload_a1);
     always_comb begin
-        case (m_out_beat)
-            8'd0: next_out_tdata = hdr_beat0_reg;
-            8'd1: next_out_tdata = hdr_beat1_reg;
-            8'd2: next_out_tdata = hdr_beat2_reg;
-            8'd3: begin
-                next_out_tdata = payload_sel ?
-                    insert_payload_first(hdr_beat3_prefix_reg, payload_a1) :
-                    insert_payload_first(hdr_beat3_prefix_reg, payload_a0);
-            end
-            default: begin
-                if (!m_out_beat[0]) begin
-                    next_out_tdata = payload_sel ? payload_b1 : payload_b0;
-                end else begin
-                    next_out_tdata = payload_sel ?
-                        payload_cross_window(payload_c1, payload_a0) :
-                        payload_cross_window(payload_c0, payload_a1);
-                end
-            end
-        endcase
+        next_out_tdata=({512{beat_select[0]}}&hdr_beat0_reg) |
+                       ({512{beat_select[1]}}&hdr_beat1_reg) |
+                       ({512{beat_select[2]}}&hdr_beat2_reg) |
+                       ({512{HEADER_VERSION==6 && beat_select[3]}}&hdr_beat3_prefix_reg) |
+                       ({512{beat_select[FIRST_PAYLOAD_BEAT]}}&first_payload) |
+                       ({512{beat_select[FIRST_PAYLOAD_BEAT+1]}}&even_payload) |
+                       ({512{beat_select[FIRST_PAYLOAD_BEAT+2]}}&odd_payload);
+    end
+`ifndef SYNTHESIS
+    always @(posedge m_clk)if(!m_reset && m_send_active)begin
+        if(beat_select !== (m_out_beat<=FIRST_PAYLOAD_BEAT ? (BEAT_SELECT_W'(1)<<m_out_beat) :
+            (BEAT_SELECT_W'(1) << ((m_out_beat[0] == (FIRST_PAYLOAD_BEAT % 2)) ?
+                FIRST_PAYLOAD_BEAT+2 : FIRST_PAYLOAD_BEAT+1))))
+            $fatal(1,"SPEC beat decoder lost counter alignment");
+    end
+`endif
+
+    // Header bytes are a wiring-only view of the held token/checksum. Sample
+    // every clock: LOAD1 still gives the checksum a complete register stage
+    // before SEND, without distributing a reset/state decode to every CE pin.
+    // Unqualified values during reset/preparation are never transmitted.
+    always_ff @(posedge m_clk) begin
+        hdr_beat0_reg <= build_header_beat(token_reg, token_ip_checksum, 0);
+        hdr_beat1_reg <= build_header_beat(token_reg, token_ip_checksum, 1);
+        hdr_beat2_reg <= build_header_beat(token_reg, token_ip_checksum, 2);
+        hdr_beat3_prefix_reg <= build_header_beat(token_reg, token_ip_checksum, 3);
+        hdr_beat4_prefix_reg <= build_header_beat(token_reg, token_ip_checksum, 4);
     end
 
-    always_ff @(posedge m_clk) begin
-        if (!m_reset && (m_state == M_LOAD1) && data_prefetch_valid) begin
-            hdr_beat0_reg <= build_header_beat(token_reg, token_ip_checksum, 0);
-            hdr_beat1_reg <= build_header_beat(token_reg, token_ip_checksum, 1);
-            hdr_beat2_reg <= build_header_beat(token_reg, token_ip_checksum, 2);
-            hdr_beat3_prefix_reg <= build_header_beat(token_reg, token_ip_checksum, 3);
-        end
-    end
+    packet_token_register #(.WIDTH(TOKEN_W)) token_storage(
+        .clk(m_clk),.capture(token_rd_en),.input_data(token_fifo_dout),
+        .stage_data(token_stage),.held_data(token_reg));
 
     always_ff @(posedge m_clk) begin
         if (m_reset) begin
@@ -999,7 +1047,7 @@ module spec_udp_cmac512 #(
     end
 
     wire payload_shift=m_load_beat && !m_send_last && should_shift_after(m_out_beat);
-    wire payload_load0=!m_reset && ((m_state==M_IDLE && !token_fifo_empty && data_prefetch_valid && !token_rd_rst_busy) ||
+    wire payload_load0=!m_reset && ((m_state==M_IDLE && !token_fifo_empty && data_prefetch_valid && rd_permission) ||
         (payload_shift && !payload_sel));
     wire payload_load1=!m_reset && ((m_state==M_LOAD1 && data_prefetch_valid) ||
         (payload_shift && payload_sel));
@@ -1018,7 +1066,7 @@ module spec_udp_cmac512 #(
             case (m_state)
                 M_IDLE: begin
                     payload_base_idx <= 8'd0;
-                    if (!token_fifo_empty && data_prefetch_valid && !token_rd_rst_busy) begin
+                    if (!token_fifo_empty && data_prefetch_valid && rd_permission) begin
                         payload_sel <= 1'b0;
                     end
                 end
@@ -1062,17 +1110,16 @@ module spec_udp_cmac512 #(
             case (m_state)
                 M_IDLE: begin
                     m_out_beat <= 8'd0;
-                    if (!token_fifo_empty && data_prefetch_valid && !token_rd_rst_busy) begin
-                        token_reg <= token_fifo_dout;
+                    if (!token_fifo_empty && data_prefetch_valid && rd_permission) begin
                         m_state <= M_SUM;
                     end
                 end
                 M_SUM: begin
                     token_ip_sum <= ipv4_checksum_sum(
                         IPV4_TOTAL16,
-                        token_reg[TOK_SEQ_LSB +: 16],
-                        token_reg[TOK_SRC_IP_LSB +: 32],
-                        token_reg[TOK_DST_IP_LSB +: 32]
+                        token_stage[TOK_SEQ_LSB +: 16],
+                        token_stage[TOK_SRC_IP_LSB +: 32],
+                        token_stage[TOK_DST_IP_LSB +: 32]
                     );
                     m_state <= M_FOLD;
                 end
@@ -1114,7 +1161,7 @@ module spec_udp_cmac512 #(
         token_rd_en = 1'b0;
         data_prefetch_pop = 1'b0;
         if (!m_reset) begin
-            if (m_state == M_IDLE && !token_fifo_empty && data_prefetch_valid && !token_rd_rst_busy) begin
+            if (m_state == M_IDLE && !token_fifo_empty && data_prefetch_valid && rd_permission) begin
                 token_rd_en = 1'b1;
                 data_prefetch_pop = 1'b1;
             end else if (m_state == M_LOAD1 && data_prefetch_valid) begin
@@ -1146,7 +1193,7 @@ module spec_udp_cmac512 #(
     );
 
     xpm_fifo_async #(
-        .CASCADE_HEIGHT(0),
+        .CASCADE_HEIGHT(1),
         .CDC_SYNC_STAGES(2),
         .DOUT_RESET_VALUE("0"),
         .ECC_MODE("no_ecc"),
@@ -1195,7 +1242,7 @@ module spec_udp_cmac512 #(
     );
 
     xpm_fifo_async #(
-        .CASCADE_HEIGHT(0),
+        .CASCADE_HEIGHT(1),
         .CDC_SYNC_STAGES(2),
         .DOUT_RESET_VALUE("0"),
         .ECC_MODE("no_ecc"),
@@ -1232,7 +1279,7 @@ module spec_udp_cmac512 #(
         .wr_ack(),
         .wr_data_count(token_wr_data_count),
         .wr_rst_busy(token_wr_rst_busy),
-        .din(token_din),
+        .din(token_din[TOKEN_W-1:0]),
         .injectdbiterr(1'b0),
         .injectsbiterr(1'b0),
         .rd_clk(m_clk),
@@ -1243,6 +1290,28 @@ module spec_udp_cmac512 #(
         .wr_en(token_wr_en)
     );
 
+endmodule
+
+// Capture token ownership with local registered enables; SUM uses stage_data
+// while the held token commits on that same edge. No extra packet clock.
+module packet_token_register #(parameter integer WIDTH=1600,BANK_W=64)(
+    input wire clk,capture,
+    input wire [WIDTH-1:0] input_data,
+    output wire [WIDTH-1:0] stage_data,held_data
+);
+    genvar bank;
+    generate for(bank=0;bank<(WIDTH+BANK_W-1)/BANK_W;bank=bank+1)begin: token_bank
+        localparam integer W=(WIDTH-bank*BANK_W<BANK_W)?WIDTH-bank*BANK_W:BANK_W;
+        (* DONT_TOUCH="true" *) logic pending=0;
+        logic [W-1:0] stage,held;
+        always_ff @(posedge clk)begin
+            pending<=capture;
+            stage<=input_data[bank*BANK_W+:W];
+            if(pending)held<=stage;
+        end
+        assign stage_data[bank*BANK_W+:W]=stage;
+        assign held_data[bank*BANK_W+:W]=held;
+    end endgenerate
 endmodule
 
 // Bank-local write decisions remove the downstream FIFO occupancy decode

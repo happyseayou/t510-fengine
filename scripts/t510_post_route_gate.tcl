@@ -24,6 +24,11 @@ if {[catch {
         close $diagnostics
         error "$errors nets have routing errors; post-route optimization not started"
     }
+    source [file join [file dirname [info script]] t510_cascade_drc_check.tcl]
+    if {[catch {t510_cascade_drc_check [file normalize current_route_cascade_drc.rpt]} cascade_error]} {
+        write_checkpoint -force current_route_cascade_error.dcp
+        error "dedicated cascade DRC failed before post-route optimization: $cascade_error"
+    }
 } detail]} {
     set f [open $state_file w];puts $f "FAIL $detail";close $f
     error "T510_POST_ROUTE_GATE_FAIL: $detail"

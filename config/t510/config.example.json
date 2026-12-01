@@ -11,8 +11,8 @@
     {
       "id": "fengine-current",
       "path": "/opt/t510-agent/current/overlay/t510_fengine.bit",
-      "sha256": "b36dbc727eef506103d60cb6436f8ae905536aaa8dcbe2133426a247b968f8dd",
-      "core_version": "0x00010038",
+      "sha256": "7ef66a016641d4f9f3e02147f3956287dcb2870d5b3f79ac1032eff30c4c2bee",
+      "core_version": "0x0001003a",
       "mts_qualifications": {
         "onboard_tcxo": {
           "status": "qualified",
@@ -31,7 +31,7 @@
               "lmk_reload": 10,
               "passed": 40
             },
-            "observed_adc_max": 432,
+            "observed_adc_max": 456,
             "observed_dac_max": 768,
             "adc_margin": 20,
             "dac_margin": 16,
@@ -65,7 +65,7 @@
               "adc": 492,
               "dac": -1
             },
-            "evidence_sha256": "ef71f08d441d4b56d82cac3fd0dc917c41ad4315e586f6a2a6727ee58af5573e"
+            "evidence_sha256": "2bf37ec745e7fe6bac44ef02b5312cb88e0384758ca19ec85a0cb30b1766a4d0"
           }
         },
         "external_10mhz": {

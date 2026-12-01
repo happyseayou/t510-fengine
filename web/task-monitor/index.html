@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>T510 · 任务进度</title><link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead"><div class="brand"><span class="mark">T</span><div><strong>T510 任务进度</strong><small>构建与验证 · 只读监看</small></div></div><div id="connection" class="connection">正在连接…</div></header>
+  <main>
+    <div id="disconnected" class="offline hidden" role="alert">连接已断开，以下是最后一次收到的状态，不代表任务仍在运行。正在自动重连…</div>
+    <section class="heading"><div><p class="eyebrow">TASK OBSERVATORY</p><h1>任务跑到哪里了？</h1><p id="overview" class="muted">读取任务记录中…</p></div><button id="refresh" type="button">立即刷新 <span>↻</span></button></section>
+    <section class="layout">
+      <aside class="task-list"><div class="list-title"><h2>已提交任务</h2><span id="task-count" class="count">0</span></div><nav id="tasks" aria-label="选择任务"></nav><p class="aside-note">任务按提交时间排列。页面只读取记录，不会启动、停止或重试任务。</p></aside>
+      <div class="detail">
+        <section class="card summary" aria-live="polite"><div class="summary-top"><span id="kind" class="eyebrow">任务详情</span><span id="status" class="badge neutral">等待状态</span></div><h2 id="title">尚未选择任务</h2><p id="current" class="current">—</p><div class="progress-row"><strong id="progress-label">—</strong><span id="percent">—</span></div><progress id="progress" value="0" max="100">0%</progress><p class="progress-note">按步骤计数；各步骤耗时不同，进度比例不等于剩余时间。</p><div class="metrics"><div><small>验证项目</small><strong id="tests">—</strong></div><div><small>任务用时</small><strong id="duration">—</strong></div><div><small>提交时间</small><strong id="started">—</strong></div><div><small>任务记录更新</small><strong id="updated">—</strong></div></div><div id="failure" class="failure hidden" role="alert"></div><div class="scope"><span>本任务验证范围</span><p id="scope">—</p></div><div class="summary-footer"><span id="review" class="muted">—</span><a id="result" href="#" target="_blank" rel="noopener" class="hidden">查看原始结果 ↗</a></div></section>
+        <section class="card steps-card"><div class="section-title"><div><h2>逐步执行状态</h2><p class="muted">点击任一步骤，查看对应日志。</p></div><label class="check"><input id="only-open" type="checkbox">只看未完成</label></div><div id="steps" class="steps"></div></section>
+        <section class="card logs-card"><div class="section-title"><div><h2>任务日志</h2><p id="log-caption" class="muted">队列最近输出</p></div><button id="queue-log" type="button">队列日志</button></div><div class="log-meta"><span id="log-state">尚未加载</span><label class="check"><input id="follow-log" type="checkbox" checked>跟随最新输出</label></div><pre id="log" tabindex="0">选择任务后显示日志。</pre><small class="muted">显示最近 64 KiB；完整文件保留在任务证据目录。</small></section>
+      </div>
+    </section>
+    <footer>此页监看开发任务；实际观测数据仍在 <a href="http://192.168.99.119/" target="_blank" rel="noopener">Center-HUB ↗</a> 与 <a href="http://192.168.100.162:8080/" target="_blank" rel="noopener">X-engine ↗</a> 查看。仿真通过不代表布线时序或实机资格通过。</footer>
+  </main>
+</body>
+</html>

@@ -34,6 +34,15 @@ class ScienceBridgeTests(unittest.TestCase):
     def test_dynamic_http_and_body_owner_must_match(self):
         r={'request':{**self.context,'operation_id':'different'},'science_context':self.context}
         with self.assertRaises(hw.HelperError):hw._science_dispatch('tracking-load',r)
+    def test_damaged_completed_evidence_never_reexecutes_hardware(self):
+        from python import t510_science_control as science
+        result=hw._science_dispatch('set-dac',self.request())
+        path=self.path.parent/'science.json';state=science.load(path)
+        record=state['legacy_operations'][self.context['operation_id']]
+        self.assertEqual(science.operation_result(path,record),result)
+        science._record_path(path,record['record_ref']['sha256']).unlink()
+        with self.assertRaises(FileNotFoundError):hw._science_dispatch('set-dac',self.request())
+        self.assertEqual(len(self.calls),1)
 
 class ScienceBatchStatusTests(unittest.TestCase):
     def test_core38_bundle_reuses_one_controller_and_is_read_only(self):

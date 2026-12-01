@@ -22,6 +22,13 @@ set rtl_files [list \
     [file join $repo_root rtl adc_gain.sv] \
     [file join $repo_root rtl fengine_correction.sv] \
     [file join $repo_root rtl science_model_queue.sv] \
+    [file join $repo_root rtl independent_model_queue.sv] \
+    [file join $repo_root rtl independent_control_plane.sv] \
+    [file join $repo_root rtl independent_time_context.sv] \
+    [file join $repo_root rtl independent_status_cdc.sv] \
+    [file join $repo_root rtl independent_source_calendar.sv] \
+    [file join $repo_root rtl independent_metadata.sv] \
+    [file join $repo_root rtl pps_sample_capture.sv] \
     [file join $repo_root rtl science_model_reader.sv] \
     [file join $repo_root rtl science_cordic.sv] \
     [file join $repo_root rtl science_spectral_coefficients.sv] \
@@ -59,6 +66,7 @@ set sim_files [list \
     [file join $repo_root sim tb_common.svh] \
     [file join $repo_root sim tb_feng_ctrl_axi.sv] \
     [file join $repo_root sim tb_axi4_to_axil_bridge.sv] \
+    [file join $repo_root sim tb_feng_static_context.sv] \
     [file join $repo_root sim tb_sync_fsm.sv] \
     [file join $repo_root sim tb_station_sync_scheduler.sv] \
     [file join $repo_root sim tb_t510_dac_loopback_source.sv] \

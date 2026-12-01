@@ -10,12 +10,15 @@ end endgenerate
 feng_window_check_pipeline pipeline(.clk(clk),.rst_n(rst_n),.clear(clear),.capture(capture),.keys(keys),.flags(checked_flags),.ready(ready));
 feng_window_metadata dut(.frames(frames),.extra(extra),.invalid_flags(flags));
 task valid_window;begin frames=0;for(integer i=0;i<8;i=i+1)begin frames[i*1344+224+:32]=1;frames[i*1344+384+:64]=9;frames[i*1344+64+:64]=77;frames[i*1344+192+:32]=42;end end endtask
-task check(input[31:0]expected);begin
+task check(input[31:0]expected);reg[10751:0]saved;begin
+ saved=frames;
  #1;if(extra[255:224]!==expected)$fatal(1,"PFB metadata expected%0d got%0d",expected,extra[255:224]);
- @(negedge clk);capture=1;@(negedge clk);capture=0;
+ @(negedge clk);capture=1;@(negedge clk);capture=0;frames=~saved;
  if(ready)$fatal(1,"window result became ready too early");
+ @(negedge clk);if(ready)$fatal(1,"window comparison bypassed capture stage");
  @(negedge clk);
  if(!ready || checked_flags!==expected)$fatal(1,"pipelined compact window mismatch expected %h got %h",expected,checked_flags);
+ frames=saved;
 end endtask
 initial begin
  repeat(3)@(negedge clk);rst_n=1;

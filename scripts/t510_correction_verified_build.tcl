@@ -19,6 +19,20 @@ proc ::t510_correction_build::state {new_phase detail} {
     file rename -force [file join $out state.tmp] [file join $out state.txt]
     puts "T510_CORRECTION_BUILD $phase $detail"
     flush stdout
+    set f [open [file join $out queue.log] a];puts $f "[clock format [clock seconds]] $phase $detail";close $f
+    publish $detail
+}
+proc ::t510_correction_build::publish {{detail {}}} {
+    variable root;variable out;variable phase
+    # Tcl unit peers are not a live GUI. The monitor consumes only these JSON
+    # files; it never invokes a tool or becomes another build controller.
+    if {![llength [info commands version]]} {return}
+    set synth_status [get_property STATUS [get_runs synth_1]]
+    set impl_status [get_property STATUS [get_runs impl_1]]
+    if {$detail eq {}} {set detail "$phase; synth=$synth_status; impl=$impl_status"}
+    exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH /usr/bin/python3 \
+        [file join $root scripts t510_gui_task_status.py] --directory $out --phase $phase \
+        --detail $detail --pid [pid] --impl-status $impl_status --synth-status $synth_status
 }
 proc ::t510_correction_build::python {args} {
     variable root
@@ -31,6 +45,20 @@ proc ::t510_correction_build::unchanged {} {
 }
 proc ::t510_correction_build::failed_status {status} {
     return [regexp -nocase {error|fail|cancel} $status]
+}
+proc ::t510_correction_build::impl_failure_detail {status} {
+    set message "impl_1 failed: $status"
+    set path [file join [get_property DIRECTORY [get_runs impl_1]] runme.log]
+    if {![catch {open $path r} f]} {
+        catch {
+            seek $f [expr {max(0,[file size $path]-65536)}] start
+            while {[gets $f line]>=0} {
+                if {[regexp {^T510_[A-Z0-9_]+_FAIL:} $line]} {append message "\n$line"; break}
+            }
+        }
+        close $f
+    }
+    return $message
 }
 proc ::t510_correction_build::check_synth_resources {} {
     variable out
@@ -62,6 +90,33 @@ proc ::t510_correction_build::check_synth_resources {} {
     puts $f [list report $report resources $rows failures $failures]
     close $f
     if {[llength $failures]} {error "synthesis resource gate failed: [join $failures {; }]"}
+}
+proc ::t510_correction_build::check_source_prewarm {} {
+    variable out; variable queue_started
+    # The GUI-owned synthesis run executes the real gates in its POST hook.
+    # Opening this large netlist in the GUI itself crashed in IOConstrMgr.
+    # Require fresh, complete receipts; never skip a gate to avoid that crash.
+    set origin [file join [get_property DIRECTORY [get_runs synth_1]] current-synth-gates]
+    set receipt [file join $origin complete.txt]
+    if {![file exists $receipt] || [file mtime $receipt]<$queue_started} {
+        error "fresh post-synthesis netlist gate receipt missing"
+    }
+    set f [open $receipt r]; set result [string trim [read $f]]; close $f
+    if {$result ne {PASS correction_memory fifo_memory source_prewarm source_phase}} {
+        error "incomplete post-synthesis netlist gate receipt: $result"
+    }
+    foreach artifact {correction-memory-mapping.rpt fifo-memory-mapping.rpt \
+            source-prewarm-netlist/result.json source-phase-netlist/result.json} {
+        set path [file join $origin $artifact]
+        if {![file isfile $path] || [file mtime $path]<$queue_started} {
+            error "fresh post-synthesis artifact missing: $artifact"
+        }
+    }
+    foreach artifact {correction-memory-mapping.rpt fifo-memory-mapping.rpt \
+            source-prewarm-netlist source-phase-netlist} {
+        file copy [file join $origin $artifact] [file join $out $artifact]
+    }
+    file copy $receipt [file join $out synth-netlist-gates.pass]
 }
 proc ::t510_correction_build::prepare_project {} {
     variable root; variable out; variable jobs; variable memory_run
@@ -159,6 +214,7 @@ proc ::t510_correction_build::poll {} {
     if {!$armed} {return}
     if {[catch {
         unchanged
+        publish
         switch -- $phase {
             memory_synth {
                 set status [get_property STATUS [get_runs $memory_run]]
@@ -185,6 +241,9 @@ proc ::t510_correction_build::poll {} {
                 if {[string match "synth_design Complete*" $status]} {
                     unchanged
                     check_synth_resources
+                    # Behavioral RTL is insufficient for the source guard:
+                    # prove the production mapped fault cone before routing.
+                    check_source_prewarm
                     reset_run impl_1
                     launch_runs impl_1 -to_step write_bitstream -jobs $jobs
                     state impl {synthesis PASS; opt/place/phys_opt/route/write_bitstream running automatically}
@@ -192,7 +251,7 @@ proc ::t510_correction_build::poll {} {
             }
             impl {
                 set status [get_property STATUS [get_runs impl_1]]
-                if {[failed_status $status]} {error "impl_1 failed: $status"}
+                if {[failed_status $status]} {error [impl_failure_detail $status]}
                 if {[string match "write_bitstream Complete*" $status]} {
                     set armed 0
                     state BUILT_PENDING_REVIEW "new write_bitstream complete; verification=$verification_profile; final review and qualification proof required before release"
@@ -225,7 +284,7 @@ proc ::t510_correction_build::prepare_and_launch {} {
         prepare_project
         unchanged
         if {$memory_run ne ""} {
-            state memory_synth "production tone lookup and anti-alias inference running; complete continuation armed; $plan"
+            state memory_synth "tone/anti-alias inference and mapped source-range gate running; complete continuation armed; $plan"
         } else {
             start_validation_worker
         }
@@ -236,7 +295,7 @@ proc ::t510_correction_build::prepare_and_launch {} {
         state FAILED "$detail\n[dict get $options -errorinfo]"
     }
 }
-proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {run_digital 0} {profile iteration} {reset_clock paused}} {
+proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {run_digital 0} {profile iteration} {reset_clock paused} {reuse_verified {}}} {
     variable root; variable out; variable armed; variable jobs; variable worker_pids
     variable fingerprint; variable plan; variable helper_options; variable memory_run
     variable verification_profile
@@ -253,6 +312,7 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
     if {![string is boolean -strict $run_digital]} {error "run_digital must be boolean"}
     if {$profile ni {iteration qualification}} {error "profile must be iteration or qualification"}
     if {$reset_clock ni {paused continuous}} {error "reset_clock must be paused or continuous"}
+    if {$reuse_verified ne {} && $run_digital} {error "fresh digital and reused validation are mutually exclusive"}
     set out [file normalize $output]
     if {[file exists $out]} {error "output exists; preserve the original queue evidence"}
     set proof_dir [file normalize $proof_dir]
@@ -260,6 +320,7 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
     set verification_profile $profile
     set helper_options [list --vivado $vivado_dir --profile $profile --reset-clock $reset_clock]
     if {$run_digital} {lappend helper_options --run-digital} else {lappend helper_options --proof $proof_dir}
+    if {$reuse_verified ne {}} {lappend helper_options --reuse-verified [file normalize $reuse_verified]}
     set ready [python --preflight {*}$helper_options]
     set fingerprint [python --fingerprint]
     file mkdir $out
@@ -272,10 +333,20 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
     set memory_run {}
     set worker_pids {}
     set armed 1
-    set plan {real-XFFT-mixed-gain/zero-to-phase-switch -> official-model -> synth_1 -> impl_1(opt/place/phys_opt/route) -> write_bitstream}
+    set plan {real-XFFT-mixed-gain/zero-to-phase-switch -> official-model -> synth_1+coefficient/FIFO-RAM+mapped-source-prewarm+phase -> impl_1(opt/place/phys_opt/route,unwaived-CASC-31-gates) -> write_bitstream}
     if {$profile eq "qualification"} {set plan "real-XFFT-unity -> official-model -> $plan"}
-    if {$run_digital} {set plan "complete-digital-RTL-gates -> $plan"}
-    if {[file exists [file join $root config t510 current_build.json]]} {set plan "source-memory-inference -> three-component-science-and-complete-source-gates -> $plan"}
+    if {[file exists [file join $root config t510 current_build.json]]} {
+        if {$profile eq "iteration"} {set science_plan FPGA-science-numerical-and-complete-source-gates} else {set science_plan three-component-science-and-complete-source-gates}
+        set plan "$science_plan -> independent-v6-RTL -> $plan"
+    }
+    if {$run_digital} {
+        if {$profile eq "iteration"} {set loader stream-PFB-table} else {set loader per-word-AXI-PFB-table}
+        set plan "complete-digital-RTL-gates($loader) -> $plan"
+    }
+    if {$reuse_verified ne {}} {
+        set plan {re-audit-unchanged-complete-numeric-evidence+fresh-official-model -> synth_1+coefficient/FIFO-RAM+mapped-source-prewarm+phase -> impl_1(area-opt/place/phys_opt/route,unwaived-resource/timing/CASC-31-gates) -> write_bitstream}
+    }
+    if {[file exists [file join $root config t510 current_build.json]]} {set plan "source-memory-inference -> $plan"}
     state prepare "GUI source preparation queued; complete continuation armed; $plan"
     after 1000 [namespace code prepare_and_launch]
 }

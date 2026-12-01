@@ -6,6 +6,8 @@ module tb_t510_fengine_top_smoke;
     localparam [63:0] START_SAMPLE0 = 64'h0000_0001_0000_0100;
     localparam [63:0] EXPECTED_PACKET_SAMPLE0 = START_SAMPLE0;
     localparam [63:0] EXPECTED_SPEC_PACKET_SAMPLE0 = START_SAMPLE0 + 64'd4;
+    localparam [511:0] V6_WIRING_PROBE={64'h0000010200000001,64'h8000000000000222,
+        64'h8000000000000111,64'd123,64'd1790000000,START_SAMPLE0,64'd7,64'd18};
 
     logic clk = 1'b0;
     logic rst_n = 1'b0;
@@ -48,6 +50,9 @@ module tb_t510_fengine_top_smoke;
     integer       adc_beat_idx = 0;
     integer       data_pipeline_reset_count = 0;
     integer       cmac_pipeline_reset_count = 0;
+    logic bulk_pfb_write=0;
+    logic [14:0] bulk_pfb_index=0;
+    logic check_production_context=0;
 
     always #6.25 clk = ~clk;
     logic cmac_clk=0;
@@ -181,6 +186,7 @@ module tb_t510_fengine_top_smoke;
         .dac_tone_mode_vec(),
         .dac_phase_epoch(),
         .source_calibrating(1'b0), .source_model_clk(clk), .source_model_rd_addr(13'd0),
+        .source_applied_identity(256'd0),
         .source_consumed_gray(6'd0), .source_active(1'b0),
         .source_expired(1'b0), .source_time_invalid(1'b0), .source_saturated(1'b0),
         .source_invalid_start_adc(64'd0), .source_invalid_until_adc(64'd0), .source_current_epoch(64'd0),
@@ -212,6 +218,23 @@ module tb_t510_fengine_top_smoke;
         if(!rst_n)cmac_pipeline_reset_count<=0;
         else if(dut.packet_stream_reset_pulse_cmac)cmac_pipeline_reset_count<=cmac_pipeline_reset_count+1;
 
+    always @(negedge clk)if(rst_n && check_production_context)begin
+        if(dut.delayed_spec_valid)
+            `TB_CHECK_EQ(dut.delayed_spec_extra[1344+:64],64'd18,"top coarse output receiver session")
+        if(dut.spec_feng_cdc_tvalid)
+            `TB_CHECK_EQ(dut.spec_feng_cdc_extra[1344+:64],64'd18,"top input CDC receiver session")
+        if(dut.pfb_spec_tvalid)
+            `TB_CHECK_EQ(dut.pfb_spec_sideband[704+:64],64'd18,"top output CDC receiver session")
+    end
+    always @(negedge cmac_clk)if(rst_n && check_production_context)begin
+        if(dut.spec_feng_cmac_tvalid)
+            `TB_CHECK_EQ(dut.spec_feng_cmac_extra[1344+:64],64'd18,"top PFB input receiver session")
+        if(dut.pfb_spec_cmac_tvalid)begin
+            `TB_CHECK_EQ(dut.corrected_spec_extra[1344+:64],64'd18,"top PFB output receiver session")
+            `TB_CHECK_EQ(dut.pfb_spec_cmac_sideband[704+:64],64'd18,"top packet sideband receiver session")
+        end
+    end
+
     task automatic reset_dut;
         begin
             rst_n = 1'b0;
@@ -222,11 +245,43 @@ module tb_t510_fengine_top_smoke;
             s_axi_arvalid = 1'b0;
             s_axi_rready = 1'b0;
             s_axis_adc_tvalid = 1'b0;
+            check_production_context=0;
             s_axis_adc_tuser = START_TUSER;
             s_axis_adc_sample0 = START_SAMPLE0;
             repeat (8) @(posedge clk);
             rst_n = 1'b1;
             repeat (2) @(posedge clk);
+            // Core3a requires an explicit immutable receiver/time binding,
+            // including for zero-correction external reception.
+            for(integer word=0;word<14;word=word+1)begin
+                case(word)
+                    0:axi_write(16'heb10+word*4,32'd18);
+                    2:axi_write(16'heb10+word*4,32'd7);
+                    4:axi_write(16'heb10+word*4,START_SAMPLE0[31:0]);
+                    5:axi_write(16'heb10+word*4,START_SAMPLE0[63:32]);
+                    10:axi_write(16'heb10+word*4,32'd4);
+                    default:axi_write(16'heb10+word*4,32'd0);
+                endcase
+            end
+            axi_write(16'heb04,32'd1);repeat(20)@(posedge clk);
+            check_time_binding();
+        end
+    endtask
+
+    task automatic check_time_binding;
+        reg [31:0] rd;
+        begin
+            axi_read(16'heb00,rd);
+            `TB_CHECK_EQ(rd,32'd2,"top immutable time binding applied before PFB load")
+            axi_read(16'heb08,rd);
+            `TB_CHECK_EQ(rd,32'd0,"top time binding has no rejected writes")
+            axi_read(16'heb80,rd);
+            `TB_CHECK_EQ(rd,32'd18,"top time binding receiver session readback")
+            axi_read(16'heb88,rd);
+            `TB_CHECK_EQ(rd,32'd7,"top time binding sky mapping readback")
+            `TB_CHECK_EQ(dut.receiver_context[63:0],64'd18,"top ADC domain receiver session")
+            `TB_CHECK_EQ(dut.static_extra[1344+:64],64'd18,"top fixed correction receiver session")
+            `TB_CHECK_EQ(dut.static_extra[1408+:64],64'd7,"top fixed correction sky mapping")
         end
     endtask
 
@@ -281,10 +336,29 @@ module tb_t510_fengine_top_smoke;
             axi_write(16'h0968, 32'd0);
             axi_write(16'h0974, 32'h34a8_0001);
             axi_write(16'h0960, 32'h0000_0089);
-            for (tap = 0; tap < 8; tap = tap + 1) begin
-                for (phase = 0; phase < 4096; phase = phase + 1) begin
-                    coeff = 18'sd16384;
-                    axi_write(16'h096c, {{14{coeff[17]}}, coeff});
+            if($test$plusargs("PFB_STREAM_LOAD"))begin
+                // Iteration transport test: use the actual PFB write port,
+                // CRC, count and AXI commit/readback, without repeated host
+                // transactions. Qualification retains the full bus loader.
+                repeat(8)@(negedge cmac_clk);
+                force dut.pfb_coeff_write_pulse_cmac=bulk_pfb_write;
+                force dut.pfb_coeff_index_cmac=bulk_pfb_index;
+                force dut.pfb_coeff_data_cmac=18'sd16384;
+                bulk_pfb_write=1;
+                for(integer n=0;n<32768;n=n+1)begin
+                    bulk_pfb_index=n;@(negedge cmac_clk);
+                end
+                bulk_pfb_write=0;repeat(3)@(negedge cmac_clk);
+                release dut.pfb_coeff_write_pulse_cmac;
+                release dut.pfb_coeff_index_cmac;
+                release dut.pfb_coeff_data_cmac;
+                $display("PFB_STREAM_LOAD: real 32768-word PFB port, CRC and AXI commit/readback; per-word AXI loading is qualification-only");
+            end else begin
+                for (tap = 0; tap < 8; tap = tap + 1) begin
+                    for (phase = 0; phase < 4096; phase = phase + 1) begin
+                        coeff = 18'sd16384;
+                        axi_write(16'h096c, {{14{coeff[17]}}, coeff});
+                    end
                 end
             end
 
@@ -541,6 +615,7 @@ module tb_t510_fengine_top_smoke;
         reg [511:0] beat1;
         reg [511:0] beat2;
         reg [511:0] beat3;
+        reg [511:0] beat4;
         reg [31:0] rd_science;
         reg [31:0] rd_pfb_status;
         reg [31:0] rd_pfb_frames;
@@ -558,12 +633,13 @@ module tb_t510_fengine_top_smoke;
             beat1 = 512'd0;
             beat2 = 512'd0;
             beat3 = 512'd0;
+            beat4 = 512'd0;
             spec_udp_seen = 0;
             mux_seen = 0;
             slice_seen = 0;
             seen = 0;
             timeout = 0;
-            while ((seen < 4) && (timeout < 560000)) begin
+            while ((seen < 5) && (timeout < 560000)) begin
                 @(posedge cmac_clk);
                 if (dut.wide_spec_live_cmac_tvalid && dut.wide_spec_live_cmac_tready) begin
                     spec_udp_seen = spec_udp_seen + 1;
@@ -581,15 +657,17 @@ module tb_t510_fengine_top_smoke;
                         beat1 = cmac_tx_axis_tdata;
                     end else if (seen == 2) begin
                         beat2 = cmac_tx_axis_tdata;
-                    end else begin
+                    end else if(seen==3)begin
                         beat3 = cmac_tx_axis_tdata;
+                    end else begin
+                        beat4 = cmac_tx_axis_tdata;
                     end
                     seen = seen + 1;
                 end
                 timeout = timeout + 1;
             end
 
-            if (seen != 4) begin
+            if (seen != 5) begin
                 axi_read(16'hd004, rd_science);
                 axi_read(16'h0904, rd_pfb_status);
                 axi_read(16'h0920, rd_pfb_frames);
@@ -603,7 +681,7 @@ module tb_t510_fengine_top_smoke;
                          dut.cmac_mux_axis_tvalid, dut.cmac_mux_axis_tready,
                          cmac_tx_axis_tvalid, dut.cmac_tx_axis_tready);
             end
-            `TB_CHECK_EQ(seen, 4, "top production SPEC CMAC header beats observed")
+            `TB_CHECK_EQ(seen, 5, "top production SPEC v6 CMAC header beats observed")
             `TB_CHECK_EQ(beat0[0*8 +: 8], 8'h08, "top production SPEC dst mac byte0")
             `TB_CHECK_EQ(beat0[5*8 +: 8], 8'hb2, "top production SPEC dst mac byte5")
             `TB_CHECK_EQ(beat0[12*8 +: 8], 8'h08, "top production SPEC ethertype high")
@@ -612,8 +690,9 @@ module tb_t510_fengine_top_smoke;
             `TB_CHECK_EQ(beat0[35*8 +: 8], 8'ha8, "top production SPEC udp src port low")
             `TB_CHECK_EQ(beat0[36*8 +: 8], 8'h10, "top production SPEC udp dst port high")
             `TB_CHECK_EQ(beat0[37*8 +: 8], 8'hd4, "top production SPEC udp dst port low")
-            `TB_CHECK_EQ(beat0[42*8 +: 8], 8'hc0, "top production SPEC T510 header bytes low")
-            `TB_CHECK_EQ(beat0[44*8 +: 8], 8'h05, "top production SPEC T510 version low")
+            `TB_CHECK_EQ(beat0[42*8 +: 8], 8'h00, "top production SPEC T510 header bytes low")
+            `TB_CHECK_EQ(beat0[43*8 +: 8], 8'h01, "top production SPEC T510 header bytes high")
+            `TB_CHECK_EQ(beat0[44*8 +: 8], 8'h06, "top production SPEC T510 version low")
             `TB_CHECK_EQ(beat0[46*8 +: 8], 8'h30, "top production SPEC T510 magic byte0")
             `TB_CHECK_EQ(beat0[49*8 +: 8], 8'h54, "top production SPEC T510 magic byte3")
             `TB_CHECK_EQ(beat1[(98-64)*8 +: 8], 8'h00, "top production SPEC quant low")
@@ -643,6 +722,10 @@ module tb_t510_fengine_top_smoke;
             `TB_CHECK_EQ(beat3[(210-192)*8+:64],64'hffffffffffffffff,"top fixed model has no dynamic expiry")
             `TB_CHECK_EQ(beat3[(218-192)*8+:64],64'd0,"top source epoch")
             `TB_CHECK_EQ(beat3[(226-192)*8+:64],64'd0,"top fixed source segment")
+            `TB_CHECK_EQ(beat3[(234-192)*8+:64],64'd18,"top v6 receiver session")
+            `TB_CHECK_EQ(beat3[(242-192)*8+:64],64'd7,"top v6 sky mapping")
+            `TB_CHECK_EQ({beat4[15:0],beat3[511:464]},START_SAMPLE0,"top v6 time anchor across Ethernet beat boundary")
+            `TB_CHECK_EQ(beat4[(290-256)*8+:64],64'h0000000400000000,"top v6 relative external quality")
         end
     endtask
 
@@ -663,6 +746,7 @@ module tb_t510_fengine_top_smoke;
             axi_write(16'h000c, 32'h0000_0001);
             wait_for_state(4'd6);
             s_axis_adc_tvalid = 1'b1;
+            check_production_context=1;
             collect_science_spec_cmac_frame();
             s_axis_adc_tvalid = 1'b0;
             `TB_CHECK(!dut.correction_receive_fault,"80MHz continuous ADC accepted without loss")
@@ -705,11 +789,46 @@ module tb_t510_fengine_top_smoke;
     endtask
 
     initial begin
+        if($test$plusargs("TIME_CONTEXT_ONLY"))begin
+            reset_dut();
+            check_stop_and_abort_flush_both_domains();
+            force dut.corrected_spec_extra={V6_WIRING_PROBE,1344'd0};
+            #1;
+            $display("CONTEXT_WIDTHS extra=%0d packet_side=%0d",$bits(dut.corrected_spec_extra),$bits(dut.pfb_spec_cmac_sideband));
+            `TB_CHECK_EQ(dut.corrected_spec_extra[1344+:64],64'd18,"top v6 egress probe source")
+            `TB_CHECK_EQ(dut.pfb_spec_cmac_sideband[704+:512],V6_WIRING_PROBE,"top full v6 egress wiring before PFB load")
+            release dut.corrected_spec_extra;
+            `TB_PASS("tb_t510_fengine_top_time_context")
+        end
+        if($test$plusargs("COARSE_CONTEXT_ONLY"))begin
+            reset_dut();
+            axi_write(16'h0020,32'd2);axi_write(16'h0008,32'd0);
+            axi_write(16'hb000,32'h16);axi_write(16'hd008,32'd1);
+            axi_write(16'hd00c,32'd2);axi_write(16'hd010,32'd100000000);
+            axi_write(16'hd014,32'd2);axi_write(16'hd018,32'd31457);
+            axi_write(16'h000c,32'd1);wait_for_state(4'd6);
+            check_production_context=1;s_axis_adc_tvalid=1;
+            wait(dut.spec_feng_cmac_tvalid);@(negedge cmac_clk);
+            `TB_CHECK_EQ(dut.spec_feng_cmac_extra[1344+:64],64'd18,"top coarse and input CDC context")
+            `TB_PASS("tb_t510_fengine_top_coarse_context")
+        end
         check_tracking_fine();
         check_stop_and_abort_flush_both_domains();
         check_default_waits_without_pps();
         run_production_spec_cmac();
         `TB_PASS("tb_t510_fengine_top_smoke")
+    end
+
+    initial begin
+        if($test$plusargs("TIME_CONTEXT_ONLY"))begin
+            #10000;$fatal(1,"top time-context check timeout");
+        end else if($test$plusargs("COARSE_CONTEXT_ONLY"))begin
+            #60000;$fatal(1,"top coarse/context check timeout");
+        end else if($test$plusargs("PFB_STREAM_LOAD"))begin
+            #600000;$fatal(1,"top stream-loaded integration timeout");
+        end else begin
+            #4000000;$fatal(1,"top full-bus integration timeout");
+        end
     end
 
 endmodule

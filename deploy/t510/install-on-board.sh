@@ -43,7 +43,11 @@ EXPECTED_SHA="$(/usr/local/share/pynq-venv/bin/python3 -c \
   --metadata "${METADATA}" --catalog "${CATALOG}" \
   --bitstream "${SOURCE}/overlay/t510_fengine.bit" --require-reference onboard_tcxo >/dev/null
 /usr/local/share/pynq-venv/bin/python3 -c 'import pynq, sys; assert sys.version_info[:2] == (3, 10)'
-test "$(df -Pk /opt | awk 'NR==2 {print $4}')" -gt 524288
+free_kib="$(df -Pk /opt | awk 'NR==2 {print $4}')"
+if [[ "${free_kib}" -le 524288 ]]; then
+  echo "Insufficient board disk space: /opt has ${free_kib} KiB free; installation requires more than 524288 KiB. No current files replaced." >&2
+  exit 1
+fi
 
 fail_install() {
   local status=$?

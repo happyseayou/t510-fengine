@@ -42,7 +42,7 @@ class ScienceSourceNumerics(unittest.TestCase):
         self.assertGreater(1/max(sidelobes),2)
         with self.assertRaises(ValueError):src.prbs15(1,0)
 
-def compare_rtl(path,wide=False,iq_mode=0,rate=False,endpoints=False,frequency=0,marker=False):
+def compare_rtl(path,wide=False,iq_mode=0,rate=False,endpoints=False,frequency=0,marker=False,zero=False):
     if wide:raise AssertionError('wideband not supported')
     rows=[(int(t),int(e),int(h,16)) for t,e,h in (line.split() for line in Path(path).read_text().splitlines())]
     if not rows:raise AssertionError('no valid tone emitted')
@@ -51,6 +51,7 @@ def compare_rtl(path,wide=False,iq_mode=0,rate=False,endpoints=False,frequency=0
         d0=(ch-4)*0x0001400000000000;dr=(ch-3)*0x100000000
         if endpoints:d0=int((-4095,-4094.75,-4.25,-.25,.25,3.75,4094.75,4095)[ch]*2**48);dr=0
         p0=ch*0x1000000000000000;pr=(ch-2)*0x10000000000
+        if zero:d0=dr=p0=pr=0
         d,p=src.model_at(n,0,d0,dr,p0,pr)
         phase=src.source_phase(n,d,p,src.FREQUENCIES[frequency])
         if marker and bits[n//8]:phase+=1<<63

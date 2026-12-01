@@ -13,6 +13,7 @@ import urllib.request
 from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from python.t510_scaling import manifest_metadata
+from python.t510_core_contract import GAIN_CORE_VERSIONS
 
 
 START_WARMUP_SECONDS = 3.0
@@ -644,7 +645,7 @@ def main() -> int:
                 "START_WARMUP_BOUNDARY_EVENTS_EXCLUDED="
                 + ", ".join(startup_boundary["receiver_boundary_events"])
             )
-        if expected_core in ('0x00010038', '0x00010039'):
+        if int(expected_core, 16) in GAIN_CORE_VERSIONS:
             for snapshot in (board_before, board_after):
                 gain = snapshot.get('gain') or {}
                 if gain.get('valid') is not True:

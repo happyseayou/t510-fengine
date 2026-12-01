@@ -24,8 +24,10 @@
   <section>
     <h2>职责边界</h2>
     <p>Agent 只做配置和控制，并在请求时读取一次累计寄存器快照。它不抓取波形/频谱，不做 FFT、WebSocket 或 packet capture，也不计算 packet rate/drop rate（does not calculate packet rates）。独立的 current reference watchdog 只轮询 LMK PLL1/PLL2 锁定状态并在物理参考失锁时执行安全 STOP；它不计算数据率或保存波形。Center Hub 应保存相邻 <code>GET /api/v2/status</code> 快照并计算速率。</p>
-    <p>每个硬件请求同步启动一次固定 Python helper。Agent 同一时刻只接受一个自身发起的硬件请求；冲突返回 <code>409 HARDWARE_BUSY</code>。Agent 不管理 Jupyter，也不能阻止 notebook 同时写硬件。</p>
+    <p>读操作、独立模型和接收启停复用受监督的常驻 Python helper；重配置使用独占一次性 helper。已接受的操作不因 HTTP 断开而取消。Agent 同一时刻只接受一个自身发起的硬件请求；冲突返回 <code>409 HARDWARE_BUSY</code>。Agent 不管理 Jupyter，也不能阻止 notebook 同时写硬件。</p>
   </section>
+
+  <section><h2>原操作回执</h2><p><code>GET /api/v2/operations/{operation}</code> 在硬件锁内查询原操作编号。DONE 返回校验后的原始结果与请求 SHA256；NOT_FOUND 才允许用完全相同的编号和参数重发。UNKNOWN 表示执行中断，必须对账，不能重做硬件写入。</p></section>
 
   <section>
     <h2>发现与文档</h2>
@@ -175,6 +177,7 @@ DSA 改变后重新测量噪声，不按衰减倍数直接推算接收链底噪�
 <p>current core39 的模型时间与身份为十进制字符串。状态回读与源/模型生效分别核对。</p>
 <table><thead><tr><th>方法</th><th>路径</th><th>用途</th></tr></thead><tbody>
 <tr><td>GET</td><td><code>/api/v2/science/status</code></td><td>单次独占helper回读硬件、固定补偿、连续模型与单音源状态；core38明确报告连续能力不支持。</td></tr>
+<tr><td>GET</td><td><code>/api/v2/tracking/worker</code></td><td>查看受监督worker的进程与请求计数；不触发硬件操作，不自动重放未知请求。</td></tr>
 <tr><td>GET</td><td><code>/api/v2/tracking/status</code></td><td>读取模型队列、硬件使用的段身份和时间有效性。</td></tr>
 <tr><td>POST</td><td><code>/api/v2/tracking/load</code></td><td>校验并装载共同源和八路补偿的连续模型段；装载不会自动提交。</td></tr>
 <tr><td>POST</td><td><code>/api/v2/tracking/commit</code></td><td>预约下一共同有效帧边界，并返回实际时间原点。</td></tr>
@@ -186,4 +189,22 @@ DSA 改变后重新测量噪声，不按衰减倍数直接推算接收链底噪�
 <tr><td>POST</td><td><code>/api/v2/diagnostics/timing/reuse</code></td><td>核对硬件链、启动身份和计数器连续性后，显式复用合格时间映射。</td></tr>
 </tbody></table>
 <p>受管写请求携带四个 X-Science-Owner、X-Science-Generation、X-Science-Observation、X-Science-Operation 头；旧 v2 JSON body 保持兼容。拥有者不匹配的写被拒绝。未知结果不能盲重试；停止先撤销跟踪有效性，再释放拥有者。当前源仅180/220/240 MHz单音（中心200 MHz、幅度25%）。通过diagnostics/timing/marker开启／关闭PRBS15校时标记；两次独立CH0捕获资格时间映射。正式窗口纯单音，时间映射不能当成RF仪器相位校准。</p>
-</section></body></html>
+</section><section><h2>独立虚拟源与接收控制（候选）</h2>
+<p>以下接口为core3a候选能力；已发布core39报告不支持。虚拟源和接收分别拥有模型队列、会话编号、提交和取消事务；停止接收不取消源。接收输入可选外部信号或明确绑定DAC环回，运行中不能更换输入类型。所有64位时间和身份使用十进制字符串。</p>
+<table><thead><tr><th>方法</th><th>路径</th><th>用途</th></tr></thead><tbody><tr><td>GET</td><td><code>/api/v2/interferometer/capabilities</code></td><td>Independent source/receiver queue capabilities</td></tr>
+<tr><td>GET</td><td><code>/api/v2/receiver/models/status</code></td><td>Independent receiver models status</td></tr>
+<tr><td>POST</td><td><code>/api/v2/receiver/models/load</code></td><td>Independent receiver models load</td></tr>
+<tr><td>POST</td><td><code>/api/v2/receiver/models/commit</code></td><td>Independent receiver models commit</td></tr>
+<tr><td>POST</td><td><code>/api/v2/receiver/models/cancel</code></td><td>Independent receiver models cancel</td></tr>
+<tr><td>POST</td><td><code>/api/v2/receiver/models/reset</code></td><td>Independent receiver models reset</td></tr>
+<tr><td>GET</td><td><code>/api/v2/source/models/status</code></td><td>Independent source models status</td></tr>
+<tr><td>POST</td><td><code>/api/v2/source/models/load</code></td><td>Independent source models load</td></tr>
+<tr><td>POST</td><td><code>/api/v2/source/models/commit</code></td><td>Independent source models commit</td></tr>
+<tr><td>POST</td><td><code>/api/v2/source/models/cancel</code></td><td>Independent source models cancel</td></tr>
+<tr><td>POST</td><td><code>/api/v2/source/models/reset</code></td><td>Independent source models reset</td></tr>
+<tr><td>GET / POST</td><td><code>/api/v2/source/configuration</code></td><td>Independent continuous tone; new source epoch; receiver lifetime unchanged</td></tr>
+<tr><td>POST</td><td><code>/api/v2/source/prepare</code></td><td>Future source schedule with separate physical and sky time mapping identities</td></tr>
+<tr><td>GET / POST</td><td><code>/api/v2/receiver/configuration</code></td><td>Receiver input binding and hardware application status</td></tr>
+<tr><td>GET</td><td><code>/api/v2/time/pps</code></td><td>Atomic PL PPS sample timestamp</td></tr></tbody></table>
+<p>PPS接口返回PL捕获的采样时间和脉冲序号，以及本机发起快照的时间范围。快照范围不等于PPS边沿范围；读到PPS不表示UTC秒编号、外部参考锁定或科学时间映射已经合格。独立UTC资格和完整数据通路仍需验证。</p></section>
+</body></html>

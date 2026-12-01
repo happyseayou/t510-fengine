@@ -22,10 +22,13 @@ sys.path.insert(0, str(ROOT))
 
 
 def fingerprint():
-    names = ["rtl/science_dac_source.sv", "rtl/science_source_controller.sv", "rtl/science_model_reader.sv",
+    names = ["rtl/t510_dac_loopback_source.sv", "sim/tb_dac_packing.sv", "rtl/science_dac_source.sv", "rtl/science_source_controller.sv", "rtl/science_model_reader.sv",
              "rtl/science_timing_capture.sv", "rtl/t510_fengine_board_top.sv",
              "python/t510_science_source.py", "scripts/t510_science_source_check.py",
              "tests/test_t510_science_source.py", "sim/tb_science_dac_source.sv",
+             "scripts/t510_source_guard_check.py",
+             "scripts/t510_source_prewarm_netlist_check.py", "tests/test_t510_source_guard.py",
+             "scripts/t510_source_phase_netlist_check.py", "scripts/t510_source_phase_netlist_check.tcl",
 
              "sim/tb_science_source_guards.sv", "sim/tb_science_source_controller.sv",
              "rtl/science_source_coefficients.json"]
@@ -77,7 +80,11 @@ def main():
     save()
     print(f"Source RTL queue started: {evidence}", flush=True)
     try:
-        run("python-numerics", [sys.executable, "-m", "unittest", "tests.test_t510_science_source", "-v"])
+        run("python-numerics", [sys.executable, "-m", "unittest", "tests.test_t510_science_source", "tests.test_t510_source_guard", "-v"])
+        guard=[sys.executable,"scripts/t510_source_guard_check.py","--rtl","--output",evidence/"delay-guard",
+               "--iverilog",args.iverilog,"--vvp",args.vvp]
+        if args.iverilog_base:guard += ["--iverilog-base",args.iverilog_base]
+        run("delay-guard",guard)
         from python.t510_science_source import source_error_budget, tone_quantization_gate
         for name, check in [("transfer-budget",source_error_budget),
                             ("tone-quantization",tone_quantization_gate)]:
@@ -91,17 +98,27 @@ def main():
         if args.iverilog_base:
             compiler += ["-B", args.iverilog_base]
         for top, files in [
+            ("tb_dac_packing", ["rtl/t510_dac_loopback_source.sv", "rtl/science_dac_source.sv", "sim/tb_dac_packing.sv"]),
             ("tb_science_dac_source", ["rtl/science_dac_source.sv", "sim/tb_science_dac_source.sv"]),
             ("tb_science_source_guards", ["rtl/science_dac_source.sv", "sim/tb_science_source_guards.sv"]),
             ("tb_science_source_controller", ["rtl/science_dac_source.sv", "rtl/science_model_reader.sv",
                                              "rtl/science_source_controller.sv", "sim/tb_science_source_controller.sv"]),
         ]:
             run("compile-" + top, compiler + ["-g2012", "-s", top, "-o", evidence / (top + ".vvp")] + files)
+        run("dac-packing", [args.vvp, evidence / "tb_dac_packing.vvp"])
         run("guards", [args.vvp, evidence / "tb_science_source_guards.vvp"])
         run("controller", [args.vvp, evidence / "tb_science_source_controller.vvp"])
         run("controller-early-arm", [args.vvp, evidence / "tb_science_source_controller.vvp", "+EARLY_ARM"])
         from tests.test_t510_science_source import compare_rtl
         for frequency in range(3):
+            for marker in (False,True):
+                name=f"warm-zero-f{frequency}-marker{int(marker)}"
+                output=evidence/(name+".txt")
+                run(name,[args.vvp,evidence/"tb_science_dac_source.vvp",f"+OUTPUT={output}",
+                    "+IQMODE=2",f"+FREQUENCY={frequency}",f"+MARKER={int(marker)}",
+                    "+ZERO_MODEL=1","+CYCLES=96"])
+                status['steps'][-1]['comparison']=compare_rtl(output,iq_mode=2,frequency=frequency,marker=marker,zero=True)
+                save()
             for mode in (0,2,3):
                 for marker in (False,True):
                     endpoints=not marker

@@ -26,7 +26,7 @@ class FakeMMIO:
     def __init__(self):
         self.values = {0: tr.CORE_VERSION, 0x10: 7, S: 0x53524331, C: 0x43415031,
                        tr.REGISTER_FORMAT: 0x53434d31, S+0x14: 777, S+0x10: 3}
-        self.live = {S+8: 1, S+12: 0, S+0xd8: (512<<4)|3, S+0xb4: 1,
+        self.live = {S+8: 65, S+12: 0, S+0xd8: (512<<4)|3, S+0xb4: 1,
                      S+0x3c: 20_000_000, S+0x50: 1_000_000, S+0x78: 40, S+0x7c: 0x544f4e31}
         self.snapshot = dict(self.live)
         self.writes = []
@@ -47,6 +47,9 @@ class FakeMMIO:
         self.async_arm_fault = False
         self.prefetch_reads = 0
         self.cancel_stuck = False
+        self.prewarm_fault = 0
+        self.prewarm_history_snapshots = 0
+        self.prewarm_history_active = False
 
     def put64(self, mapping, address, value):
         value &= (1<<64)-1
@@ -64,7 +67,8 @@ class FakeMMIO:
             self.live[S+12] += 1
         elif command == 1:
             flags = self.values.get(S+0x10, 0)
-            self.live[S+8] = flags & 1
+            self.prewarm_history_active = bool(self.prewarm_history_snapshots)
+            self.live[S+8] = (flags & 1)|self.prewarm_fault|(0 if self.prewarm_fault else 128 if self.prewarm_history_snapshots else 64)
             self.live[S+0xd8] = (self.values.get(S+0x14, 0)<<4)|(flags&15)
             self.put64(self.live, S+0xb4, self.get64(self.values, S+0x18))
             self.put64(self.live, S+0xcc, 0)
@@ -84,6 +88,11 @@ class FakeMMIO:
             self.put64(self.live, S+0xcc, self.get64(self.values, S+0x30))
             self.live[S+0xd4] = self.values.get(S+0x38, 0)
             self.live[S+8] |= 32
+        elif command == 4 and self.prewarm_history_active:
+            self.prewarm_history_snapshots -= 1
+            if not self.prewarm_history_snapshots:
+                self.live[S+8]=(self.live[S+8]&~128)|64
+                self.prewarm_history_active=False
         if not self.ack_stuck:
             self.ack ^= 2
         self.events.append(("source-complete", command))
@@ -322,17 +331,20 @@ class ScienceControlTransactions(unittest.TestCase):
 
     def test_second_partial_model_preserves_staged_evidence_without_publish(self):
         self.mmio.partial_model=2
-        with self.assertRaisesRegex(RuntimeError,"count/CRC"):
+        with self.assertRaisesRegex(RuntimeError,"rejected/incomplete"):
             control.execute(self.core,self.journal,"tracking-load",self.load_body(2))
         self.assertEqual(self.mmio.staged,1)
         self.assertEqual(len(self.mmio.words),143)
         self.assertNotIn((tr.COMMAND,3),self.mmio.writes)
         self.assert_unknown()
+        diagnostics=control.load(self.journal)['operations']['op-1']['diagnostics']
+        self.assertEqual(diagnostics['loaded_words'],143)
+        self.assertEqual(diagnostics['expected_words'],144)
 
     def test_crc_error_never_commits_or_publishes_and_unknown_replay_is_readonly(self):
         self.mmio.bad_crc_model=1
         body=self.load_body()
-        with self.assertRaisesRegex(RuntimeError,"count/CRC"):
+        with self.assertRaisesRegex(RuntimeError,"rejected/incomplete"):
             control.execute(self.core,self.journal,"tracking-load",body)
         self.assertNotIn((tr.COMMAND,2),self.mmio.writes)
         self.assertNotIn((tr.COMMAND,3),self.mmio.writes)
@@ -387,6 +399,31 @@ class ScienceControlTransactions(unittest.TestCase):
         self.assertEqual(result["peak_adu"],2048)
         self.assertEqual(result["flags"],9)
         self.assertIn((tr.COMMAND,16),self.mmio.writes)
+        self.assertEqual([v for a,v in self.mmio.writes if a==S+4 and v!=4],[1])
+
+    def test_prewarm_fault_never_reports_source_ready_and_keeps_readback(self):
+        self.mmio.prewarm_fault=16|256
+        with self.assertRaisesRegex(RuntimeError,'prewarm invalid'):
+            control.execute(self.core,self.journal,'source-configure',self.source_body())
+        self.assert_unknown()
+        diagnostic=control.load(self.journal)['operations']['op-1']['diagnostics']
+        self.assertEqual(diagnostic['status'],273)
+        self.assertEqual(diagnostic['source_epoch'],'2')
+        self.assertFalse([v for a,v in self.mmio.writes if a==tr.DATA])
+
+    def test_dead_source_is_rejected_before_first_model_word(self):
+        self.mmio.live[S+8]=273
+        with self.assertRaisesRegex(RuntimeError,'prewarm invalid'):
+            control.execute(self.core,self.journal,'tracking-load',self.load_body())
+        self.assertNotIn((tr.COMMAND,1),self.mmio.writes)
+        self.assertFalse([v for a,v in self.mmio.writes if a==tr.DATA])
+        self.assert_no_source_mutation()
+
+    def test_prewarm_waits_for_valid_output_without_reconfiguring(self):
+        self.mmio.prewarm_history_snapshots=3
+        result=control.execute(self.core,self.journal,'source-configure',self.source_body())
+        self.assertEqual(result['status'],65)
+        self.assertFalse(self.mmio.prewarm_history_active)
         self.assertEqual([v for a,v in self.mmio.writes if a==S+4 and v!=4],[1])
 
     def test_source_reconfiguration_cannot_reset_a_running_science_stream(self):
@@ -503,25 +540,77 @@ class ScienceControlTransactions(unittest.TestCase):
 
     def mapping_state(self):
         mapping=dict(time_mapping_id="123",source_to_adc_ticks="128",uncertainty_ticks=2,
+                     format=control.MAPPING_FORMAT,correlation_basis=control.CORRELATION_BASIS,
                      chain_identity=control.chain_identity(self.core),source_epoch="1",
                      boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                     source_clock_anchor=dict(format=control.SOURCE_CLOCK_ANCHOR,
+                                              raw_sample0="1000",host_start_ns="100000000",
+                                              host_end_ns="100000000"),
                      qualified_source_raw_sample0="1000",qualified_monotonic_ns="100000000")
         state=dict(owner=None,operations={},state="VERIFIED",time_mappings={"123":mapping})
         return state,mapping,dict(envelope(),time_mapping_id="123",expected_source_epoch="1")
 
     def test_time_map_cannot_be_reused_across_boot_chain_or_counter_reset(self):
-        for reason in ("boot","chain","counter"):
+        for reason in ("boot","chain","counter","basis"):
             with self.subTest(reason=reason):
                 self.mmio.writes.clear()
                 state,mapping,body=self.mapping_state()
                 if reason=="boot":mapping["boot_id"]="old-boot"
                 if reason=="chain":mapping["chain_identity"]["dac_phase_epoch"]-=1
+                if reason=="basis":mapping["format"]="T510_TIME_MAPPING_V2"
                 self.mmio.put64(self.mmio.live,S+0x50,500 if reason=="counter" else 320001000)
                 control.save(self.journal,state)
                 with patch.object(control.time,"monotonic_ns",return_value=1100000000):
                     with self.assertRaisesRegex(RuntimeError,"changed|continuity"):
                         control.execute(self.core,self.journal,"timing-reuse",body)
                 self.assert_no_source_mutation()
+
+    def test_qualifying_anchors_the_counter_after_expensive_independent_work(self):
+        body=self.save_captures(self.fixtures())
+        original=control.chain_identity
+        def slow_chain(*args):
+            # Emulate fitting/readback work consuming 2 s of data time.
+            self.mmio.put64(self.mmio.live,S+0x50,641000000)
+            return original(*args)
+        with patch.object(control,'chain_identity',side_effect=slow_chain),patch.object(control.time,'monotonic_ns',side_effect=[3000000000,3001000000]):
+            result=control.execute(self.core,self.journal,'timing-qualify',body)
+        anchor=result['mapping']['source_clock_anchor']
+        self.assertEqual(anchor['raw_sample0'],'641000000')
+        self.assertEqual(anchor['host_start_ns'],'3000000000')
+        self.assertEqual(anchor['host_end_ns'],'3001000000')
+
+    def test_reuse_samples_counter_and_host_time_together_after_slow_readback(self):
+        state,mapping,body=self.mapping_state()
+        control.save(self.journal,state)
+        original=control.chain_identity
+        def slow_chain(*args):
+            self.mmio.put64(self.mmio.live,S+0x50,960001000)
+            return original(*args)
+        with patch.object(control,'chain_identity',side_effect=slow_chain),patch.object(control.time,'monotonic_ns',side_effect=[3100000000,3100000000]):
+            result=control.execute(self.core,self.journal,'timing-reuse',body)
+        self.assertEqual(result['counter_continuity']['counter_elapsed_seconds'],3.)
+        self.assertEqual(result['counter_continuity']['host_elapsed_min_seconds'],3.)
+        self.assertFalse(result['visibility_baseline_transferred'])
+
+    def test_clock_contract_rejects_old_unpaired_anchors_and_unbounded_samples(self):
+        state,mapping,body=self.mapping_state()
+        mapping.pop('source_clock_anchor');control.save(self.journal,state)
+        with self.assertRaisesRegex(RuntimeError,'anchor contract changed'):
+            control.execute(self.core,self.journal,'timing-reuse',body)
+        self.assert_no_source_mutation()
+        with patch.object(control.time,'monotonic_ns',side_effect=[0,100000001]):
+            with self.assertRaisesRegex(control.ScienceVerificationError,'unbounded'):
+                control.source_clock_snapshot(self.core)
+
+    def test_real_counter_rate_or_reset_errors_are_still_rejected(self):
+        _,mapping,_=self.mapping_state()
+        for ticks,start,end in [(500,1100000000,1100000000),
+                                (160001000,1100000000,1100000000),
+                                (320001000,0,0),
+                                (320001000,1100000000,1300000000)]:
+            with self.assertRaises(control.ScienceVerificationError):
+                control.verify_source_clock_continuity(mapping,dict(
+                    raw_sample0=str(ticks),host_start_ns=str(start),host_end_ns=str(end)))
 
 
 if __name__=="__main__":

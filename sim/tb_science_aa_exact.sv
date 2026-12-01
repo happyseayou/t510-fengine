@@ -18,6 +18,7 @@ module tb_science_aa_exact;
         base_time=64'h00012345ffffffe0+id*64'h100000008;
     endfunction
     science_decim2_halfband_aa dut(.clk(clk),.rst_n(rst_n),.clear(clear),.enable(enable),
+        .align_pair_phase(1'b0),.pair_phase(1'b0),
         .s_axis_tdata(input_data),.s_axis_tuser(input_user),.s_axis_sample0(input_time),
         .s_axis_tvalid(valid),.s_axis_tlast(input_last),.s_axis_tready(input_ready),
         .m_axis_tdata(output_data),.m_axis_tuser(output_user),.m_axis_sample0(output_time),

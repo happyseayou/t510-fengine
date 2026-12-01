@@ -11,6 +11,8 @@ module science_decim2_halfband_aa #(
     input  wire                                           rst_n,
     input  wire                                           clear,
     input  wire                                           enable,
+    input  wire                                           align_pair_phase,
+    input  wire                                           pair_phase,
     input  wire [NINPUT*SUBSAMPLES_PER_BEAT*SAMPLE_W-1:0] s_axis_tdata,
     input  wire [USER_W-1:0]                              s_axis_tuser,
     input  wire [SAMPLE0_W-1:0]                           s_axis_sample0,
@@ -309,10 +311,14 @@ module science_decim2_halfband_aa #(
 
                 if (pipe_valid[PIPE_STAGES]) begin
                     if (!half_valid) begin
-                        half_tuser <= pipe_tuser[PIPE_STAGES];
-                        half_sample0 <= pipe_sample0[PIPE_STAGES];
-                        half_tlast <= pipe_tlast[PIPE_STAGES];
-                        half_valid <= 1'b1;
+                        // Each raw beat supplies two filtered samples.
+                        // Begin the first pair on the model's beat parity.
+                        if (!align_pair_phase || pipe_sample0[PIPE_STAGES][2] == pair_phase) begin
+                            half_tuser <= pipe_tuser[PIPE_STAGES];
+                            half_sample0 <= pipe_sample0[PIPE_STAGES];
+                            half_tlast <= pipe_tlast[PIPE_STAGES];
+                            half_valid <= 1'b1;
+                        end
                     end else begin
                         pending_tuser <= half_tuser;
                         pending_sample0 <= half_sample0;

@@ -27,6 +27,7 @@ else
   VERIFY_ARGS+=(--require-reference onboard_tcxo)
 fi
 python3 "${ROOT}/scripts/t510_current_release.py" "${VERIFY_ARGS[@]}" >/dev/null
+python3 "${ROOT}/scripts/t510_runtime_identity.py" --python-root "${ROOT}" --metadata "${METADATA}" >/dev/null
 EXPECTED_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["bitstream_sha256"])' "${METADATA}")"
 
 if ! command -v zig >/dev/null 2>&1; then
@@ -57,7 +58,7 @@ install -m 0644 "${ROOT}/python/t510_fengine.py" "${STAGE}/python/t510_fengine.p
 install -m 0644 "${ROOT}/python/t510_scaling.py" "${STAGE}/python/t510_scaling.py"
 install -m 0644 "${ROOT}/python/t510_gain.py" "${STAGE}/python/t510_gain.py"
 install -m 0644 "${ROOT}/python/t510_correction.py" "${STAGE}/python/t510_correction.py"
-for module in t510_tracking t510_science_wire t510_science_control t510_time_mapping t510_science_source; do
+for module in t510_core_contract t510_tracking t510_science_wire t510_science_control t510_time_mapping t510_science_source t510_science_worker t510_independent_control t510_session t510_time_contract; do
   install -m 0644 "${ROOT}/python/${module}.py" "${STAGE}/python/${module}.py"
 done
 install -m 0644 "${ROOT}/python/t510_mts_target.py" "${STAGE}/python/t510_mts_target.py"
@@ -80,6 +81,7 @@ install -m 0644 "${ROOT}/deploy/t510/t510-agent.service" "${STAGE}/deploy/t510-a
 install -m 0644 "${ROOT}/deploy/t510/t510-ref-watchdog.service" "${STAGE}/deploy/t510-ref-watchdog.service"
 install -m 0644 "${ROOT}/deploy/t510/t510-agent.service.d/center-hub.conf" "${STAGE}/deploy/t510-agent.service.d/center-hub.conf"
 install -m 0755 "${ROOT}/deploy/t510/install-on-board.sh" "${STAGE}/deploy/install-on-board.sh"
+python3 "${ROOT}/scripts/t510_runtime_identity.py" --python-root "${STAGE}" --metadata "${STAGE}/config/current_release.json" > "${STAGE}/config/python-identity.json"
 
 file "${STAGE}/bin/t510-board-agent" | grep -q 'ARM aarch64'
 if readelf -l "${STAGE}/bin/t510-board-agent" | grep -q 'Requesting program interpreter'; then

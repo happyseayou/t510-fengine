@@ -52,14 +52,69 @@ def _net(interface: str) -> dict[str, int]:
 def _ethtool(interface: str) -> dict[str, int]:
     try:
         proc = subprocess.run(["ethtool", "-S", interface], text=True, capture_output=True, check=False)
-    except FileNotFoundError:
-        return {}
+    except FileNotFoundError as exc:
+        raise RuntimeError("ethtool is required for the physical-loss gate") from exc
+    if proc.returncode:
+        raise RuntimeError(f"ethtool statistics unavailable: {proc.stderr.strip()}")
     result: dict[str, int] = {}
     for line in proc.stdout.splitlines():
         match = re.match(r"\s*([^:]+):\s*([0-9]+)\s*$", line)
         if match:
             result[match.group(1).strip()] = int(match.group(2))
     return result
+
+
+NET_ERROR_COUNTERS = ("rx_dropped", "rx_errors", "rx_missed_errors", "rx_crc_errors")
+
+
+def _nic_snapshot(interface: str) -> dict[str, Any]:
+    """Refresh hardware before taking the netdev baseline, with raw audit data.
+
+    mlx5 ndo_get_stats64 reads cached RFC2863 counters; ethtool synchronously
+    refreshes them. Reading netdev first gives two different baseline epochs.
+    No counters are cleared and no nonzero increment is waived.
+    """
+    started = str(time.time_ns())
+    unrefreshed = _net(interface)
+    hardware = _ethtool(interface)
+    netdev = _net(interface)
+    missing = [key for key in NET_ERROR_COUNTERS if key not in netdev]
+    if missing or not hardware:
+        raise RuntimeError(f"NIC loss evidence incomplete: missing={missing}, ethtool_count={len(hardware)}")
+    return {"started_unix_ns": started, "finished_unix_ns": str(time.time_ns()),
+            "net_before_refresh": unrefreshed, "ethtool": hardware, "net": netdev}
+
+
+def _nic_errors(before: dict[str, Any], after: dict[str, Any]) -> tuple[list[str], list[str], dict, dict]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    net_before, net_after = before["net"], after["net"]
+    eth_before, eth_after = before["ethtool"], after["ethtool"]
+    net_delta = {key: int(net_after.get(key, 0)) - int(net_before.get(key, 0))
+                 for key in set(net_before) | set(net_after)}
+    for key in NET_ERROR_COUNTERS:
+        if key not in net_before or key not in net_after:
+            errors.append(f"NIC_{key.upper()}_MISSING")
+        elif net_delta[key] != 0:
+            errors.append(f"NIC_{key.upper()}")
+    eth_delta = {key: int(eth_after.get(key, 0)) - int(eth_before.get(key, 0))
+                 for key in set(eth_before) | set(eth_after)}
+    # Keep the established steering diagnostic separate. Actual ring, physical
+    # and netdev losses remain zero-tolerance; never subtract steering misses.
+    steer_missed = max(0, eth_delta.get("rx_steer_missed_packets", 0))
+    for key in set(eth_before) | set(eth_after):
+        if re.search(r"rx.*(discard|drop|miss|error)|prio.*discard", key, re.IGNORECASE):
+            if key not in eth_before or key not in eth_after:
+                errors.append("NIC_COUNTER_SET_CHANGED")
+            elif eth_delta[key] < 0:
+                errors.append("NIC_COUNTER_RESET")
+            elif key != "rx_steer_missed_packets" and eth_delta[key] > 0:
+                errors.append("NIC_PHYSICAL_DISCARD")
+    if not eth_before or not eth_after:
+        errors.append("NIC_PHYSICAL_COUNTERS_UNAVAILABLE")
+    if steer_missed:
+        warnings.append(f"NIC_RX_STEER_MISSED_OUTSIDE_T510_WHITELIST={steer_missed}")
+    return sorted(set(errors)), warnings, net_delta, eth_delta
 
 
 def _delta(after: dict[str, Any], before: dict[str, Any], key: str) -> int:
@@ -151,15 +206,14 @@ def main() -> int:
     if not args.skip_config:
         _post_config(base, args.sample_rate_msps, args.mode, args.center_mhz)
         time.sleep(0.25)
+    # The NIC interval encloses the complete application measurement interval.
+    nic_before = _nic_snapshot(args.interface)
     state_before = _fetch(base + "/api/state")
     stats_before = state_before.get("stats", {})
-    net_before = _net(args.interface)
-    eth_before = _ethtool(args.interface)
     time.sleep(max(float(args.seconds), 0.1))
     state_after = _fetch(base + "/api/state")
     stats_after = state_after.get("stats", {})
-    net_after = _net(args.interface)
-    eth_after = _ethtool(args.interface)
+    nic_after = _nic_snapshot(args.interface)
     elapsed = max(float(args.seconds), 0.1)
 
     time_packets = _delta(stats_after, stats_before, "time_packets")
@@ -242,28 +296,9 @@ def main() -> int:
                 f"{preview_blocks}/{preview_block_count}"
             )
 
-    net_delta = {key: int(net_after.get(key, 0)) - int(net_before.get(key, 0)) for key in set(net_before) | set(net_after)}
-    for key in ("rx_dropped", "rx_errors", "rx_missed_errors", "rx_crc_errors"):
-        if net_delta.get(key, 0) != 0:
-            errors.append(f"NIC_{key.upper()}")
-    eth_delta = {key: int(eth_after.get(key, 0)) - int(eth_before.get(key, 0)) for key in set(eth_before) | set(eth_after)}
-    # The dedicated T510 NIC installs an exact 4300..4323 ntuple whitelist.
-    # mlx5 rx_steer_missed_packets therefore also counts unrelated background
-    # frames intentionally rejected for not matching that table.  Keep the
-    # value as evidence, but rely on per-flow T510 continuity plus the actual
-    # ring/kernel/app and physical error counters for the science-loss gate.
-    steer_missed = max(0, eth_delta.get("rx_steer_missed_packets", 0))
-    physical_discard = sum(
-        max(0, value) for key, value in eth_delta.items()
-        if key != "rx_steer_missed_packets"
-        and re.search(r"rx.*(discard|drop|miss|error)|prio.*discard", key, re.IGNORECASE)
-    )
-    if physical_discard:
-        errors.append("NIC_PHYSICAL_DISCARD")
-    if steer_missed:
-        warnings.append(
-            f"NIC_RX_STEER_MISSED_OUTSIDE_T510_WHITELIST={steer_missed}"
-        )
+    nic_errors, nic_warnings, net_delta, eth_delta = _nic_errors(nic_before, nic_after)
+    errors.extend(nic_errors)
+    warnings.extend(nic_warnings)
 
     ok = not errors
     result = {
@@ -286,6 +321,8 @@ def main() -> int:
         "rates": rates,
         "stats_before": stats_before,
         "stats_after": stats_after,
+        "nic_before": nic_before,
+        "nic_after": nic_after,
         "spec_preview": state_after.get("spec_preview", {}),
         "net_delta": {key: value for key, value in net_delta.items() if value},
         "ethtool_delta": {key: value for key, value in eth_delta.items() if value},

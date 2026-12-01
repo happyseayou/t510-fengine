@@ -1,5 +1,6 @@
 """Build gates must preserve old runs on numeric failure and arm every stage."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -7,10 +8,99 @@ import unittest
 import zipfile
 from unittest.mock import patch
 from scripts.t510_correction_real_ip_check import (ROOT, PROOF_CHECKS, check_proof, sha, run,
-    case_plan, verify_clock_audit, compare_fixtures, read_status)
+    case_plan, verify_clock_audit, compare_fixtures, read_status, check_core_version_contract,
+    check_reuse_sources,check_validation_reuse)
 
 
 class DigitalProofTests(unittest.TestCase):
+    def test_reuse_rejects_incomplete_or_modified_evidence(self):
+        from scripts.t510_independent_rtl_check import queue_plan,COMPLETION_MARKERS
+        for damage in (None,'science','missing-log','independent','completion','fixture','clock'):
+            with self.subTest(damage=damage),tempfile.TemporaryDirectory() as directory:
+                out=Path(directory);sources={'rtl/example.sv':'unchanged'}
+                def write(name,value):
+                    p=out/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(json.dumps(value))
+                write('sources.json',sources);write('queue-state.json',{'reset_clock':'paused'})
+                for folder in ('science','science/source'):
+                    write(folder+'/results.json',{'status':'PASS','steps':[{'name':'numeric','state':'PASS',
+                        'returncode':0,'command':['numeric-check']}]})
+                    (out/folder/'numeric.log').write_text('PASS\n')
+                write('independent/result.json',{'status':'PASS','suite':'all','steps':[
+                    {'name':s['id'],'returncode':0} for s in queue_plan('all')]})
+                for top,marker in COMPLETION_MARKERS.items():
+                    (out/'independent'/(top+'-simulate.log')).write_text(marker+'\n')
+                hashes={}
+                for suffix in ('-input.txt','-output.txt'):
+                    p=out/('mixed-gain-phase-switch'+suffix);p.write_text('immutable-fixture');hashes[str(p)]=sha(p)
+                write('results.json',{'cases':{'mixed-gain-phase-switch':{'sha256':hashes}}})
+                (out/'mixed-gain-phase-switch.log').write_text('PASS: tb_pfb_channelizer\nFAST_IP_CLOCK paused_cycles=98304 active_cycles=45000 restored=1\n')
+                if damage=='science':write('science/results.json',{'status':'FAIL','steps':[]})
+                if damage=='missing-log':(out/'science/numeric.log').unlink()
+                if damage=='independent':write('independent/result.json',{'status':'PASS','suite':'all','steps':[]})
+                if damage=='completion':(out/'independent'/(next(iter(COMPLETION_MARKERS))+'-simulate.log')).write_text('PASS checksum only\n')
+                if damage=='fixture':(out/'mixed-gain-phase-switch-input.txt').write_text('modified')
+                if damage=='clock':write('queue-state.json',{'reset_clock':'continuous'})
+                with patch('scripts.t510_correction_real_ip_check.fingerprint',return_value=sources), \
+                     patch('scripts.t510_correction_real_ip_check.read_status',return_value='PASS'), \
+                     patch('scripts.t510_correction_real_ip_check.check_proof',return_value={'gate':'PASS'}):
+                    if damage is None:
+                        audit=check_validation_reuse(out,'iteration','paused')
+                        self.assertEqual(audit['independent_checks'],len(COMPLETION_MARKERS))
+                    else:
+                        with self.assertRaises((ValueError,RuntimeError)):
+                            check_validation_reuse(out,'iteration','paused')
+
+    def test_reuse_is_limited_to_physical_build_orchestration(self):
+        for name in ('rtl/fengine_correction.sv','sim/tb_pfb_channelizer.sv',
+                     'python/t510_tracking.py','xdc/base_clocks.xdc','config/t510/current_build.json',
+                     '/home/astrolab/Center-HUB/science/model.py'):
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,'source changed'):
+                check_reuse_sources({name:'old'},{name:'new'})
+        for current in ({},{'rtl/new_module.sv':'new'}):
+            with self.assertRaisesRegex(ValueError,'source changed'):
+                check_reuse_sources({'rtl/current.sv':'old'},current)
+        for name in ('scripts/t510_timing_closure.tcl','scripts/t510_synth_netlist_gate.tcl',
+                     'scripts/t510_start_persistent_vivado.py',str(ROOT/'scripts/t510_correction_verified_build.tcl')):
+            self.assertEqual(check_reuse_sources({name:'old'},{name:'new'}),[name])
+
+    def test_reused_simulation_still_gets_fresh_official_model_comparison(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory);old=base/'old';old.mkdir();out=base/'new'
+            for suffix in ('-input.txt','-output.txt'):(old/('mixed-gain-phase-switch'+suffix)).write_text('fixture')
+            audit={'directory':str(old)}
+            verified=dict(status='PASS',frames=2,lanes=8,complex_cells=65536,mismatches=0)
+            with patch('scripts.t510_correction_real_ip_check.preflight',return_value={'status':'READY'}), \
+                 patch('scripts.t510_correction_real_ip_check.fingerprint',return_value={}), \
+                 patch('scripts.t510_correction_real_ip_check.check_validation_reuse',return_value=audit), \
+                 patch('scripts.t510_correction_real_ip_check.verify',return_value=verified) as model, \
+                 patch('scripts.t510_correction_real_ip_check.verify_clock_audit',return_value={}), \
+                 patch('scripts.t510_correction_real_ip_check.subprocess.run') as execute:
+                (old/'mixed-gain-phase-switch.log').write_text('original simulation')
+                run(base/'vivado',old/'digital',out,reuse_verified=old)
+                execute.assert_not_called();model.assert_called_once()
+                self.assertEqual(model.call_args.args[0],out/'mixed-gain-phase-switch')
+                self.assertEqual(read_status(out,'iteration'),'PASS')
+                self.assertTrue((out/'validation-reuse.json').is_file())
+                self.assertFalse(json.loads((out/'results.json').read_text())['release_qualified'])
+
+    def test_current_core_contract_matches_rtl_and_all_bus_assertions(self):
+        candidate=json.loads((ROOT/'config/t510/current_build.json').read_text())
+        check_core_version_contract(candidate['target_core_version'])
+        with self.assertRaisesRegex(ValueError,'production RTL'):
+            check_core_version_contract('0x00010039')
+
+    def test_stale_burst_version_is_rejected_before_simulation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for name in ('rtl/feng_ctrl_axi.sv','sim/tb_feng_ctrl_axi.sv','sim/tb_axi4_to_axil_bridge.sv'):
+                path=root/name;path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text((ROOT/name).read_text())
+            path=root/'sim/tb_axi4_to_axil_bridge.sv'
+            path.write_text(path.read_text().replace("32'h0001_003a, \"burst beat 0", "32'h0001_0039, \"burst beat 0"))
+            with patch('scripts.t510_correction_real_ip_check.ROOT',root):
+                with self.assertRaisesRegex(ValueError,'burst beat 0 version current'):
+                    check_core_version_contract('0x0001003a')
+
     def test_failed_run_evidence_survives_in_place_report_rewrite(self):
         with tempfile.TemporaryDirectory() as directory:
             base=Path(directory);run=base/'demo-ant.runs/impl_1';run.mkdir(parents=True)
@@ -98,6 +188,11 @@ class DigitalProofTests(unittest.TestCase):
             for name in PROOF_CHECKS:
                 (proof/(name+'.log' if name=='pfb-live-correction' else name+'-simulate.log')).write_text('PASS\n')
             self.assertEqual(check_proof(proof),results)
+            (proof/'queue-state.json').write_text('{"status":"PASS","top_load":"stream"}')
+            self.assertEqual(check_proof(proof),results)
+            with self.assertRaisesRegex(ValueError,'coefficient loader'):
+                check_proof(proof,required_top_load='bus')
+            (proof/'queue-state.json').write_text('{"status":"PASS","top_load":"bus"}')
             (proof/'sources.json').write_text('{"rtl/pfb_channelizer.sv":"stale"}')
             with self.assertRaisesRegex(ValueError,'does not match'):check_proof(proof)
             (proof/'sources.json').write_text('{}')
@@ -139,6 +234,53 @@ class DigitalProofTests(unittest.TestCase):
 
 
 class GuiQueueTests(unittest.TestCase):
+    def test_post_synth_receipts_must_be_fresh_and_complete(self):
+        artifacts=('correction-memory-mapping.rpt','fifo-memory-mapping.rpt',
+                   'source-prewarm-netlist/result.json','source-phase-netlist/result.json')
+        for damage in (None,'missing-receipt','stale-receipt','incomplete-receipt','missing-artifact','stale-artifact'):
+            with self.subTest(damage=damage),tempfile.TemporaryDirectory() as directory:
+                root=Path(directory);run=root/'run';out=root/'out';out.mkdir()
+                gate=run/'current-synth-gates';gate.mkdir(parents=True)
+                receipt=gate/'complete.txt'
+                receipt.write_text('PASS correction_memory fifo_memory source_prewarm source_phase\n')
+                for name in artifacts:
+                    p=gate/name;p.parent.mkdir(exist_ok=True);p.write_text('PASS')
+                if damage=='missing-receipt':receipt.unlink()
+                if damage=='incomplete-receipt':receipt.write_text('PASS source_prewarm')
+                if damage=='stale-receipt':os.utime(receipt,(1,1))
+                if damage=='missing-artifact':(gate/artifacts[-1]).unlink()
+                if damage=='stale-artifact':os.utime(gate/artifacts[-1],(1,1))
+                script='source {'+str(ROOT/'scripts/t510_correction_verified_build.tcl')+'}\n'
+                script+='set ::t510_correction_build::out {'+str(out)+'}\n'
+                script+='set ::t510_correction_build::queue_started 2\n'
+                script+='proc get_runs args {return synth_1}\n'
+                script+='proc get_property args {return {'+str(run)+'}}\n'
+                script+='if {[catch {::t510_correction_build::check_source_prewarm} detail]} {puts $detail;exit 1}\n'
+                result=subprocess.run(['tclsh'],input=script,text=True,capture_output=True)
+                self.assertEqual(result.returncode!=0,damage is not None,result.stdout+result.stderr)
+                self.assertEqual((out/'synth-netlist-gates.pass').exists(),damage is None)
+
+    def test_synthesis_post_hook_does_not_leave_success_after_any_gate_fails(self):
+        gates=('correction_memory','fifo_memory','source_prewarm','source_phase')
+        helpers=('t510_correction_memory_check','t510_fifo_memory_check',
+                 't510_source_prewarm_netlist_check','t510_source_phase_netlist_check')
+        for failed_gate in (None,*gates):
+            with self.subTest(failed_gate=failed_gate),tempfile.TemporaryDirectory() as directory:
+                root=Path(directory);scripts=root/'scripts';scripts.mkdir()
+                hook=scripts/'t510_synth_netlist_gate.tcl'
+                hook.write_text((ROOT/'scripts/t510_synth_netlist_gate.tcl').read_text())
+                for name,helper in zip(gates,helpers):
+                    body='lappend ::called '+name+';'
+                    if name==failed_gate:body+='error {mapped gate failed}'
+                    (scripts/(helper+'.tcl')).write_text('proc '+helper+' args {'+body+'}\n')
+                gate=root/'current-synth-gates';gate.mkdir()
+                receipt=gate/'complete.txt';receipt.write_text('PASS old stale receipt')
+                script='set called {}\nif {[catch {source {'+str(hook)+'}} detail]} {puts $detail;exit 1}\nputs $called\n'
+                result=subprocess.run(['tclsh'],input=script,text=True,capture_output=True,cwd=root)
+                self.assertEqual(result.returncode!=0,failed_gate is not None,result.stdout+result.stderr)
+                self.assertEqual(receipt.exists(),failed_gate is None)
+                if failed_gate is None:self.assertIn(' '.join(gates),result.stdout)
+
     def run_tcl(self, body, run_digital=0,profile='iteration'):
         with tempfile.TemporaryDirectory() as directory:
             temp=Path(directory)
@@ -150,6 +292,8 @@ set mock_fingerprint frozen
 set mock_worker_status RUNNING
 set mock_dead 0
 set mock_resource_error 0
+set mock_prewarm_error 0
+set prewarm_checked 0
 set launches {}
 set resets {}
 set spawned {}
@@ -172,6 +316,10 @@ proc after {args} {return mock-timer}
 proc ::t510_correction_build::prepare_project {} {}
 proc ::t510_correction_build::check_synth_resources {} {
     if {$::mock_resource_error} {error "synthesis resource gate failed"}
+}
+proc ::t510_correction_build::check_source_prewarm {} {
+    set ::prewarm_checked 1
+    if {$::mock_prewarm_error} {error "mapped source prewarm guard failed"}
 }
 proc ::t510_correction_build::python {args} {
     if {[lindex $args 0] eq "--fingerprint"} {return $::mock_fingerprint}
@@ -215,9 +363,12 @@ check [expr {[string first real-XFFT-unity $::t510_correction_build::plan]<0}] "
 check [expr {[llength $launches]==0}] "running numeric gate cannot launch synth"
 # Re-sourcing must preserve an active queue's phase and protection.
 rename ::t510_correction_build::check_synth_resources mock_check_synth_resources
+rename ::t510_correction_build::check_source_prewarm mock_check_source_prewarm
 source [file join $mock_root scripts t510_correction_verified_build.tcl]
 rename ::t510_correction_build::check_synth_resources {}
 rename mock_check_synth_resources ::t510_correction_build::check_synth_resources
+rename ::t510_correction_build::check_source_prewarm {}
+rename mock_check_source_prewarm ::t510_correction_build::check_source_prewarm
 check [expr {$::t510_correction_build::phase eq "real_ip"}] "re-source changed queue phase"
 set mock_worker_status PASS
 ::t510_correction_build::poll
@@ -225,9 +376,22 @@ check [expr {[lindex $launches 0] eq {synth_1 -jobs 8}}] "synth continuation mis
 set run_status(synth_1) {synth_design Complete!}
 ::t510_correction_build::poll
 check [expr {[lindex $launches 1] eq {impl_1 -to_step write_bitstream -jobs 8}}] "implementation/bitstream continuation missing"
+check $prewarm_checked "production mapped source guard must precede implementation"
 set run_status(impl_1) {write_bitstream Complete!}
 ::t510_correction_build::poll
 check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "BUILT_PENDING_REVIEW"}] "build must stop for final report review"
+''')
+
+    def test_mapped_source_fault_stops_before_implementation(self):
+        self.run_tcl(r'''
+set mock_worker_status PASS
+::t510_correction_build::poll
+set run_status(synth_1) {synth_design Complete!}
+set mock_prewarm_error 1
+::t510_correction_build::poll
+check $prewarm_checked "mapped source guard not checked"
+check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "FAILED"}] "mapped source fault must stop queue"
+check [expr {[llength $launches]==1}] "failed mapped guard started implementation"
 ''')
 
     def test_fresh_digital_gate_is_part_of_the_same_armed_queue(self):

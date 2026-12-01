@@ -1,14 +1,13 @@
-# 单音科学模拟与连续跟踪：当前状态
+# 独立虚拟源与干涉仪控制台：收尾准备
 
-2026-11-14：范围为单板八路180／220／240MHz单音、160／320MS/s；宽带资格pending。三仓库候选及历史证据保留，core39／SPEC v5候选由[构建合同](../../config/t510/current_build.json)描述；发布仍以[core38清单](../../config/t510/current_release.json)为准。
+2026-12-01：current为core `0x0001003a`、SPEC v6；固件SHA `7ef66a016641d4f9f3e02147f3956287dcb2870d5b3f79ac1032eff30c4c2bee`。Hub两块式控制台、独立DAC源及F／X生命周期已上线。本轮仅停止后处理、清理数据和整理记录，未改运行代码、固件，未执行Git提交。
 
-软件：Hub、受管X及Board Agent current已部署；数据库／原程序已备份。GPU整数一致与≥1.2×实时负载门禁通过。板上仍运行core38，core39未发布；新增Agent取消确认／owner释放补丁尚待随新固件交付，[针对检查87项PASS](../../build/science-fengine-agent-review-20261111/result.json)。
+已通过：160／320生命周期、500 ms录制及整数复读；220 MHz五状态定量验证，最坏相位误差分别0.3235°／0.3594°，最低相干幅度>0.99997；320人工现象核验完成。控制恢复发布后，实板请求断连、120秒录制中控制代理暂停12秒及短测单文件封存通过。
 
-Hub→F固定补偿→X真实相关[软件交接队列](../../build/science-software-20261111T081918Z/state.json)7/7自动通过：[固定闭环摘要](../../build/science-software-20261111T081918Z/fixed-bridge-summary.json)相位误差≤0.428°、功率变化≤0.099dB、SNR≥51.98dB、相干幅度≥0.999992、稳定有效比例100%。仅证明320／220MHz固定接口与符号；连续跟踪及人工签核pending。
+本次320 MS/s、220 MHz、500 ms交互录制完成28800秒，封存和整数完整性复读PASS；观测窗口缺包、缺谱、解析、GPU和接收丢弃错误增量为0。该结论不等于所有频点／全部科学资格完成。F已停流、DAC关闭、X空闲，Hub及监控服务保留运行。
 
-最新[完整GUI队列](../../build/science-reset-verified-20261114T023641Z/state.txt)于11月14日15:26 FAILED于bitstream前时序门禁；科学/数字/真实XFFT官方模型及独立顶层烟雾均PASS，core39未发布。[物理复核](../../build/science-reset-verified-20261114T023641Z/review.json)：WNS −0.256ns、TNS −255.411ns、2,631 setup失败端点，hold/route错误0；相比上轮−0.829ns/−5347.925ns/18,614改善。复位相关检查通过（TX异步组WNS +0.111ns）；剩余setup失败全在322.266MHz TX域。CLB81.26%、BRAM71.20%，输出CDC仍为132块BRAM；[报告/DCP快照](../../build/science-reset-verified-20261114T023641Z/review-snapshot/manifest.json)已保留。
+按用户指令取消观测后的单文件合并，父子队列终态为CANCELLED，观测PASS原记录保留。已删除179.73 GB未完成合并文件及28800个原分片（358.41 GB）；参数、事件、manifest、复读摘要与清理回执保留。原始全频相关数组已不存在，不能再从它们独立复算。
 
-[接收架构重构](../science_receive_architecture_20261114.md)已接入生产顶层：粗延迟/F模型/源有效性改用80MHz，输入描述CDC接高速PFB；输出身份采用独立快照ACK，接收丢样本锁存故障并请求STOP。PFB帧描述改由输入字握手捕获，饱和事件先寄存再计数。[内部合同](../../docs/science_metadata_transport.md)；[针对样本/CDC检查PASS](../../build/science-domain-integration-20261114/final-short/results.json)、[PFB控制与跨域快照日志](../../build/science-domain-integration-20261114/control/)、46项构建门禁测试PASS。新增32个URAM及模型寄存器80MHz归属、输入FIFO≤136块BRAM物理门禁。修改提交`e4970b1`；[完整GUI队列](../../build/science-domain-verified-20261114T125616Z/state.txt)已[健康启动](../../build/science-domain-verified-20261114T125616Z/healthy-handoff.json)，交还时为源存储综合，已武装全部科学/数字/真实XFFT→整机综合→实现→bitstream，失败即停。真实80MHz/322MHz、ADC不等待ready的[独立顶层烟雾验证](../../build/science-domain-integration-20261114/top-review/queue-state.json)继续运行，完整队列内也保留该门禁。已停止轮询，等待用户确认完成或要求继续后复核；数字全门禁及物理结果pending，未改时序约束、未发布固件。
+剩余：按[三组件收尾清单](/home/astrolab/demo-ant/reports/stages/science_01_closeout.md)整理交付身份、未提交变更及操作文档；直接持续写单个HDF5尚未实现。其他频点、宽带、真实UTC／天线和多板资格不计入本轮完成范围。
 
-
-完成仍需：新固件数字／物理门禁及发布、160／320完整单音自动资格（186阶段／3122秒正式录制）、独立复读和Hub人工复现签核；未达到条件不放宽阈值、不回退。标准入口见[控制合同](../../docs/science_control.md)，源和校时见[寄存器合同](../../docs/science_source_registers.md)。
+证据：[观测与复读汇总](/home/astrolab/demo-ant/build/current-closeout-20261201-01/observation-review.json)、[清理回执](/home/astrolab/demo-ant/build/current-closeout-20261201-01/data-cleanup.json)、[运行状态](/home/astrolab/demo-ant/build/current-closeout-20261201-01/runtime-status.json)、[仓库盘点](/home/astrolab/demo-ant/build/current-closeout-20261201-01/repository-inventory.json)、[控制恢复合同](/home/astrolab/demo-ant/docs/CONTROL_RECOVERY.md)、[任务页](http://192.168.100.192:8090/)。已通过的原证明见收尾清单，失败日志保留原目录。

@@ -1,3 +1,48 @@
+// Reserve one queue slot when a RAM read is issued, not when its arithmetic
+// result arrives. In-flight pipeline cells therefore cannot overrun storage
+// if FFT READY stops. Arithmetic runs every clock and carries explicit bubbles.
+module feng_pipeline_credit_queue #(parameter integer WIDTH=268,DEPTH=32)(
+    input wire clk,rst_n,clear,issue,
+    output logic issue_ready,
+    input wire enqueue,
+    input wire [WIDTH-1:0] input_data,
+    output wire [WIDTH-1:0] output_data,
+    output wire valid,
+    input wire ready
+);
+    localparam integer AW=$clog2(DEPTH),CW=AW+1;
+    logic [AW-1:0] wr_ptr,rd_ptr;
+    logic [CW-1:0] queued,reserved;
+    (* ram_style="distributed" *) logic [WIDTH-1:0] words[0:DEPTH-1];
+    wire pop=valid && ready;
+    wire [CW:0] reserved_next={1'b0,reserved}+issue-pop;
+    assign valid=queued!=0;
+    assign output_data=words[rd_ptr];
+    always_ff @(posedge clk)if(enqueue)words[wr_ptr]<=input_data;
+    always_ff @(posedge clk or negedge rst_n)begin
+        if(!rst_n)begin wr_ptr<=0;rd_ptr<=0;queued<=0;reserved<=0;issue_ready<=1;end
+        else if(clear)begin wr_ptr<=0;rd_ptr<=0;queued<=0;reserved<=0;issue_ready<=1;end
+        else begin
+            if(enqueue)wr_ptr<=wr_ptr+1'b1;
+            if(pop)rd_ptr<=rd_ptr+1'b1;
+            case({enqueue,pop})
+                2'b10:queued<=queued+1'b1;
+                2'b01:queued<=queued-1'b1;
+                default:begin end
+            endcase
+            reserved<=reserved_next[CW-1:0];
+            issue_ready<=reserved_next<DEPTH;
+        end
+    end
+`ifndef SYNTHESIS
+    always @(posedge clk)if(rst_n && !clear)begin
+        if(issue && !issue_ready)$fatal(1,"PFB issued without reserved credit");
+        if(reserved>DEPTH || queued>reserved || (enqueue && queued==DEPTH && !pop))
+            $fatal(1,"PFB credit queue overflow or ownership mismatch");
+    end
+`endif
+endmodule
+
 // Capture may be speculative only while the word is invalid, or on its final
 // consumed cell. Valid/ownership state stays in the serializer controller;
 // the wide payload CE does not need the global enable/config/READY decode.
@@ -15,10 +60,10 @@ endmodule
 // subcell progress. Register the first-word event before it drives wide
 // metadata. Bank-local enables and a one-cycle payload delay keep ownership
 // exact without a subidx->1408-bit CE cone.
-module feng_ingress_frame_metadata #(parameter integer WORDS=1024)(
+module feng_ingress_frame_metadata #(parameter integer WORDS=1024,SIDE_W=1408)(
     input wire clk,rst_n,clear,accept,
-    input wire [1407:0] side,
-    output wire [1407:0] frame_side
+    input wire [SIDE_W-1:0] side,
+    output wire [SIDE_W-1:0] frame_side
 );
     logic [$clog2(WORDS)-1:0] word_index;
     always_ff @(posedge clk or negedge rst_n)
@@ -26,7 +71,7 @@ module feng_ingress_frame_metadata #(parameter integer WORDS=1024)(
         else if(clear) word_index<=0;
         else if(accept) word_index<=word_index+1'b1;
     genvar b;
-    generate for(b=0;b<22;b=b+1)begin: bank
+    generate for(b=0;b<SIDE_W/64;b=b+1)begin: bank
         logic [63:0] delayed_data,held;
         (* DONT_TOUCH="true" *) logic capture;
         always_ff @(posedge clk or negedge rst_n)
@@ -152,16 +197,47 @@ module feng_window_metadata #(parameter integer TAPS=8)(
     end
 endmodule
 
+// Eight frame buffers always rotate in cyclic order. Store one head rather
+// than eight independently enabled pointers. The accepted last FFT input
+// commits through a local register; pending blocks ingress/read launch
+// until the new head is visible, without changing any sample or frame time.
+module feng_ring_window_pointers (
+    input wire clk,rst_n,clear,advance,
+    output wire [23:0] pointers,
+    output logic pending
+);
+    logic [2:0] head;
+    always_ff @(posedge clk or negedge rst_n)
+        if(!rst_n)begin head<=0;pending<=0;end
+        else if(clear)begin head<=0;pending<=0;end
+        else begin
+            pending<=advance;
+            if(pending)head<=head+3'd1;
+        end
+    generate for(genvar t=0;t<8;t=t+1)begin: tap
+        assign pointers[t*3+:3]=head+t[2:0];
+    end endgenerate
+
+endmodule
+
 // A window needs only identity/validity from all eight taps. Numeric lane
 // parameters are read once from the oldest frame's full descriptor. Each tap
 // comparison is registered before the final invalid-union reduction.
-module feng_window_check_pipeline #(parameter integer TAPS=8)(
+module feng_window_check_pipeline #(parameter integer TAPS=8,KEY_W=257)(
     input wire clk,rst_n,clear,capture,
-    input wire [TAPS*257-1:0] keys,
+    input wire [TAPS*KEY_W-1:0] keys,
     output logic [31:0] flags,
     output logic ready
 );
-    logic pending;
+    logic [1:0] pending;
+    logic [TAPS*KEY_W-1:0] captured_keys;
+    wire [TAPS-1:0] context_mismatch;
+    generate for(genvar t=0;t<TAPS;t=t+1)begin: context_check
+        if(KEY_W>257)assign context_mismatch[t]=captured_keys[t*KEY_W+257+:KEY_W-257]!=captured_keys[257+:KEY_W-257];
+        else assign context_mismatch[t]=1'b0;
+    end endgenerate
+    // Payload has no reset or CE; pending qualifies its exact capture edge.
+    always_ff @(posedge clk) captured_keys<=keys;
     logic [31:0] tap_flags[0:TAPS-1];
     logic [31:0] merged;
     always_comb begin
@@ -172,24 +248,24 @@ module feng_window_check_pipeline #(parameter integer TAPS=8)(
         if(!rst_n) begin pending<=0;ready<=0;end
         else if(clear) begin pending<=0;ready<=0;end
         else begin
-            pending<=capture;
-            if(pending) ready<=1;
+            pending<={pending[0],capture};
+            if(pending[1]) ready<=1;
             if(capture) ready<=0;
         end
     end
     always_ff @(posedge clk) begin
-        if(capture) begin
+        if(pending[0]) begin
             for(integer t=0;t<TAPS;t=t+1) begin
-                tap_flags[t]<=keys[t*257+160+:32]&~32'd1;
-                if(keys[t*257+192+:64]!=keys[192+:64] ||
-                   (keys[t*257+:64]!=keys[0+:64] &&
-                    !(keys[t*257+256] && keys[256] &&
-                      keys[t*257+64+:64]==keys[64+:64] &&
-                      keys[t*257+128+:32]==keys[128+:32])))
-                    tap_flags[t]<=(keys[t*257+160+:32]&~32'd1)|32'd2;
+                tap_flags[t]<=captured_keys[t*KEY_W+160+:32]&~32'd1;
+                if(context_mismatch[t] || captured_keys[t*KEY_W+192+:64]!=captured_keys[192+:64] ||
+                   (captured_keys[t*KEY_W+:64]!=captured_keys[0+:64] &&
+                    !(captured_keys[t*KEY_W+256] && captured_keys[256] &&
+                      captured_keys[t*KEY_W+64+:64]==captured_keys[64+:64] &&
+                      captured_keys[t*KEY_W+128+:32]==captured_keys[128+:32])))
+                    tap_flags[t]<=(captured_keys[t*KEY_W+160+:32]&~32'd1)|32'd2;
             end
         end
-        if(pending) flags<=merged==0 ? 32'd1 : merged;
+        if(pending[1]) flags<=merged==0 ? 32'd1 : merged;
     end
 endmodule
 
@@ -621,7 +697,8 @@ endmodule
 module feng_channelizer_4096_streaming #(
     parameter integer DATA_W = 1024,
     parameter integer NINPUT = 8,
-    parameter integer NCHAN  = 4096
+    parameter integer NCHAN  = 4096,
+    parameter integer EXTRA_W = 1344
 ) (
     input  wire                 clk,
     input  wire                 rst_n,
@@ -647,8 +724,8 @@ module feng_channelizer_4096_streaming #(
     output logic [31:0]         coeff_active_id,
     output logic [31:0]         coeff_active_checksum,
     output logic [31:0]         coeff_error_count,
-    input wire [1343:0] s_axis_extra,
-    output wire [1343:0] m_axis_extra,
+    input wire [EXTRA_W-1:0] s_axis_extra,
+    output wire [EXTRA_W-1:0] m_axis_extra,
     input wire correction_cfg_clk, correction_coeff_write, correction_coeff_bank,
     input wire [15:0] correction_coeff_index,
     input wire [17:0] correction_coeff_data,
@@ -687,6 +764,17 @@ module feng_channelizer_4096_streaming #(
     output wire [15:0]          packet_time_count
 );
 
+    localparam integer META_W=EXTRA_W+64;
+    localparam integer KEY_W=EXTRA_W==1856 ? 609 : 257;
+    function automatic [KEY_W-1:0] window_key(input [EXTRA_W-1:0] extra);
+        reg [1855:0] padded;
+        reg [608:0] full_key;
+        begin
+            padded=0;padded[EXTRA_W-1:0]=extra;
+            full_key={padded[1824+:32],padded[1344+:320],extra[1280],extra[447:384],extra[255:192],extra[127:0]};
+            window_key=full_key[KEY_W-1:0];
+        end
+    endfunction
     localparam integer CELL_W = NINPUT * 32;
     localparam integer PFB_TAPS = 8;
     localparam integer PFB_COEFF_COUNT = NCHAN * PFB_TAPS;
@@ -721,14 +809,14 @@ module feng_channelizer_4096_streaming #(
     end
 
     wire [DATA_W-1:0] fill_word;
-    wire [1343:0] fill_frame_extra;
-    wire [1343:0] prefetch_extra;
-    logic [1343:0] feed_extra_payload;
-    wire [1343:0] feed_extra;
+    wire [EXTRA_W-1:0] fill_frame_extra;
+    wire [EXTRA_W-1:0] prefetch_extra;
+    logic [EXTRA_W-1:0] feed_extra_payload;
+    wire [EXTRA_W-1:0] feed_extra;
     wire [31:0] feed_window_flags;
     wire feed_metadata_ready;
-    assign feed_extra={feed_extra_payload[1343:256],feed_window_flags,feed_extra_payload[223:0]};
-    logic [1343:0] output_extra;
+    assign feed_extra={feed_extra_payload[EXTRA_W-1:256],feed_window_flags,feed_extra_payload[223:0]};
+    logic [EXTRA_W-1:0] output_extra;
     wire [63:0]       fill_frame_sample0;
     logic [PACK_IDX_W-1:0] fill_subidx;
     logic              fill_word_valid;
@@ -736,7 +824,7 @@ module feng_channelizer_4096_streaming #(
     wire [63:0]       prefetch_sample0;
     wire prefetch_word_valid;
     logic prefetch_word_valid_next;
-    feng_prefetch_payload #(.WIDTH(DATA_W+1408)) u_prefetch_payload (
+    feng_prefetch_payload #(.WIDTH(DATA_W+META_W)) u_prefetch_payload (
         .clk(clk),.rst_n(rst_n),.next_valid(prefetch_word_valid_next),.valid(prefetch_word_valid),
         .input_data({s_axis_extra,s_axis_sample0,s_axis_tdata}),
         .data({prefetch_extra,prefetch_sample0,prefetch_word})
@@ -745,15 +833,18 @@ module feng_channelizer_4096_streaming #(
     logic [11:0]       fill_bin_idx;
     logic fill_final_cell, fill_final_word, fill_first_cell;
     logic [3:0]        valid_frame_count;
-    logic [2:0]        win_buf [0:PFB_TAPS-1];
+    wire [2:0]        win_buf [0:PFB_TAPS-1];
+    wire [23:0] window_pointers;
+    wire window_commit_pending;
     logic [2:0]        new_frame_buf;
     logic              new_frame_ready;
     logic              shift_pending;
-    wire [1407:0] window_metadata_read;
-    wire [PFB_TAPS*257-1:0] window_keys;
+    wire [META_W-1:0] window_metadata_read;
+    wire [PFB_TAPS*KEY_W-1:0] window_keys;
     wire [PFB_TAPS*3-1:0] window_metadata_address;
     genvar metadata_tap;
     generate for(metadata_tap=0;metadata_tap<PFB_TAPS;metadata_tap=metadata_tap+1) begin: window_address
+        assign win_buf[metadata_tap]=window_pointers[metadata_tap*3+:3];
         assign window_metadata_address[metadata_tap*3+:3]=win_buf[metadata_tap];
     end endgenerate
 
@@ -767,11 +858,6 @@ module feng_channelizer_4096_streaming #(
     logic [11:0]       read_idx;
     logic              read_dout_valid;
     logic [11:0]       read_dout_idx;
-    logic [CELL_W-1:0] xfft_q_head_data;
-    logic [CELL_W-1:0] xfft_q_tail_data;
-    logic [11:0]       xfft_q_head_idx;
-    logic [11:0]       xfft_q_tail_idx;
-    (* max_fanout = 64 *) logic [1:0] xfft_q_count;
     localparam integer PFB_COMPONENTS = NINPUT * 2;
     logic              pfb_r0_valid;
     logic [11:0]       pfb_r0_idx;
@@ -819,8 +905,8 @@ module feng_channelizer_4096_streaming #(
     // until the following clock also avoids same-address read/write collisions.
     logic [12:0] frame_read_count;
     logic [12:0] fill_read_credit;
-    wire fill_cell_allowed = (valid_frame_count < 4'd8) ||
-                             (fill_read_credit != 0);
+    wire fill_cell_allowed = !window_commit_pending && ((valid_frame_count < 4'd8) ||
+                             (fill_read_credit != 0));
     wire fill_cell_fire = fill_word_valid && fill_cell_allowed;
     wire fill_last_cell = (fill_subidx == (CELLS_PER_BEAT - 1));
     wire fill_last_frame_cell = fill_word_valid && fill_final_cell;
@@ -884,14 +970,14 @@ module feng_channelizer_4096_streaming #(
     // active while a second word is prefetched, so the serializer can switch
     // words without the former fifth (load-only) cycle.
     assign s_axis_tready = enable && config_valid && xfft_configured &&
-                           !prefetch_word_valid && input_buffer_available &&
+                           !prefetch_word_valid && !window_commit_pending && input_buffer_available &&
                            (!fill_word_valid || fill_cell_allowed) &&
                            !new_frame_ready && !fill_last_word_of_frame;
 
     wire [255:0] xfft_raw_data;
     wire [15:0] xfft_raw_user;
     wire xfft_raw_valid, xfft_raw_last;
-    wire [1407:0] rotated_side;
+    wire [META_W-1:0] rotated_side;
     wire [11:0] rotated_bin;
     wire [255:0] xfft_m_axis_tdata;
     wire [23:0]  xfft_m_axis_tuser;
@@ -932,20 +1018,38 @@ module feng_channelizer_4096_streaming #(
     assign xfft_m_axis_tready = 1'b1;
     assign xfft_m_axis_status_tready = 1'b1;
     wire xfft_output_fire = xfft_m_axis_tvalid;
-    wire xfft_q_empty = (xfft_q_count == 2'd0);
-    wire xfft_q_full = (xfft_q_count == 2'd2);
-    (* max_fanout = 64 *) wire pfb_pipe_advance = !xfft_q_full;
-    wire xfft_data_valid = !xfft_q_empty;
-    wire [CELL_W-1:0] xfft_data = xfft_q_head_data;
-    wire [11:0] xfft_data_idx = xfft_q_head_idx;
-    wire xfft_q_push = pfb_pipe_advance && pfb_s6_valid;
-    wire read_issue = feed_active && pfb_pipe_advance && (feed_read_addr < 13'd4096);
+    wire xfft_q_empty;
+    wire pfb_pipe_advance=1'b1;
+    wire xfft_data_valid,read_credit;
+    wire [CELL_W-1:0] xfft_data;
+    wire [11:0] xfft_data_idx;
+    wire xfft_q_push=pfb_s6_valid;
+    wire read_issue=feed_active && read_credit && (feed_read_addr<13'd4096);
     wire feed_last_read_issue = read_issue && (feed_read_addr == 13'd4095);
     assign xfft_s_axis_tvalid = enable && config_valid && xfft_configured && xfft_data_valid;
     assign xfft_s_axis_tlast = (xfft_data_idx == 12'd4095);
     wire xfft_input_fire = xfft_s_axis_tvalid && xfft_s_axis_tready;
     wire xfft_q_pop = xfft_input_fire;
+    assign xfft_q_empty=!xfft_data_valid;
+    feng_pipeline_credit_queue #(.WIDTH(CELL_W+12),.DEPTH(32)) u_fft_input_credit(
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable || !config_valid),
+        .issue(read_issue),.issue_ready(read_credit),.enqueue(xfft_q_push),
+        .input_data({pfb_s6_idx,pfb_s6_cell}),.output_data({xfft_data_idx,xfft_data}),
+        .valid(xfft_data_valid),.ready(xfft_s_axis_tvalid && xfft_s_axis_tready));
     wire feed_done = xfft_input_fire && (xfft_data_idx == 12'd4095);
+    wire window_advance=(feed_done && new_frame_ready) ||
+        (fill_cell_fire && fill_last_frame_cell && valid_frame_count==8 && shift_pending);
+    feng_ring_window_pointers u_window_pointers(
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable || !config_valid),
+        .advance(window_advance),.pointers(window_pointers),.pending(window_commit_pending));
+`ifndef SYNTHESIS
+    always @(posedge clk)if(rst_n && !clear && enable && config_valid)begin
+        if(feed_done && new_frame_ready && new_frame_buf!=win_buf[0])
+            $fatal(1,"PFB frame buffers no longer cyclic at queued window advance");
+        if(fill_cell_fire && fill_last_frame_cell && valid_frame_count==8 && shift_pending && fill_buf!=win_buf[0])
+            $fatal(1,"PFB frame buffers no longer cyclic at delayed window advance");
+    end
+`endif
     wire pfb_pipe_busy = read_cmd_valid ||
                          read_valid ||
                          read_dout_valid ||
@@ -960,7 +1064,7 @@ module feng_channelizer_4096_streaming #(
                          pfb_s6_valid;
     wire start_feed = enable && config_valid && xfft_configured &&
                       !feed_active && !pfb_pipe_busy && !xfft_data_valid &&
-                      !new_frame_ready && !shift_pending &&
+                      !new_frame_ready && !shift_pending && !window_commit_pending &&
                       output_capacity_available &&
                       (valid_frame_count == 4'd8);
     wire pack_first_cell = (pack_slot == {PACK_IDX_W{1'b0}});
@@ -976,15 +1080,15 @@ module feng_channelizer_4096_streaming #(
     wire frame_sample0_dequeue = xfft_raw_valid && xfft_raw_last;
     wire frame_sample0_push = frame_sample0_enqueue && (!frame_fifo_full || frame_sample0_dequeue);
     wire frame_sample0_pop = frame_sample0_dequeue && !frame_fifo_empty;
-    wire [1407:0] frame_metadata_read;
-    feng_frame_metadata_store #(.WIDTH(1408),.ADDR_W(FRAME_FIFO_AW)) u_frame_metadata (
+    wire [META_W-1:0] frame_metadata_read;
+    feng_frame_metadata_store #(.WIDTH(META_W),.ADDR_W(FRAME_FIFO_AW)) u_frame_metadata (
         .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
         .wr_en(frame_sample0_push),.wr_addr(frame_fifo_wr_ptr),
         .wr_data({feed_extra,feed_sample0}),.rd_addr(frame_fifo_rd_ptr),.rd_data(frame_metadata_read)
     );
     wire [63:0] current_output_frame_sample0 =
         !frame_fifo_empty ? frame_metadata_read[63:0] : feed_sample0;
-    wire [1343:0] current_output_frame_extra = !frame_fifo_empty ? frame_metadata_read[1407:64] : feed_extra;
+    wire [EXTRA_W-1:0] current_output_frame_extra = !frame_fifo_empty ? frame_metadata_read[META_W-1:64] : feed_extra;
 
     wire feng_busy =
         fill_word_valid ||
@@ -1453,10 +1557,10 @@ module feng_channelizer_4096_streaming #(
     assign xfft_m_axis_tuser = {4'd0,rotated_bin};
     wire [255:0] coefficient_data;
     wire [11:0] coefficient_bin;
-    wire [1407:0] coefficient_side;
+    wire [META_W-1:0] coefficient_side;
     wire coefficient_valid, coefficient_last;
     wire [143:0] dynamic_re, dynamic_im;
-    science_spectral_coefficients u_science_coefficients (
+    science_spectral_coefficients #(.SIDE_W(META_W)) u_science_coefficients (
         .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
         .s_data(xfft_raw_data),.s_bin(xfft_raw_user[11:0]),
         .s_side({current_output_frame_extra,current_output_frame_sample0}),
@@ -1465,7 +1569,7 @@ module feng_channelizer_4096_streaming #(
         .m_valid(coefficient_valid),.m_last(coefficient_last),
         .coefficients_re(dynamic_re),.coefficients_im(dynamic_im)
     );
-    feng_spectral_rotate #(.SIDE_W(1408)) u_correction_rotate (
+    feng_spectral_rotate #(.SIDE_W(META_W)) u_correction_rotate (
         .cfg_clk(correction_cfg_clk), .coeff_write(correction_coeff_write),
         .coeff_bank(correction_coeff_bank), .coeff_index(correction_coeff_index),
         .coeff_data(correction_coeff_data), .clk(clk), .rst_n(rst_n), .clear(clear || !enable),
@@ -1482,7 +1586,7 @@ module feng_channelizer_4096_streaming #(
         {1'b0, output_fifo_level[12:0]} + {1'b0, reserved_output_beats};
 
 
-    feng_ingress_frame_metadata #(.WORDS(OUTPUT_BEATS_PER_FRAME)) u_ingress_frame_metadata (
+    feng_ingress_frame_metadata #(.WORDS(OUTPUT_BEATS_PER_FRAME),.SIDE_W(META_W)) u_ingress_frame_metadata (
         .clk(clk),.rst_n(rst_n),.clear(clear || !enable || !config_valid),
         .accept(input_word_fire),.side({s_axis_extra,s_axis_sample0}),
         .frame_side({fill_frame_extra,fill_frame_sample0}));
@@ -1499,25 +1603,24 @@ module feng_channelizer_4096_streaming #(
     // count and FIFO pointers invalidate it on clear/disable/config changes.
     // Keeping the wide buses outside those control branches removes reset and
     // enable fanout without moving a sample, coefficient or frame identity.
-    feng_frame_metadata_store #(.WIDTH(1408),.ADDR_W(3)) u_window_storage (
+    feng_frame_metadata_store #(.WIDTH(META_W),.ADDR_W(3)) u_window_storage (
         .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
         .wr_en(fill_cell_fire && fill_last_frame_cell),.wr_addr(fill_buf),
         .wr_data({fill_frame_extra,fill_frame_sample0}),
         .rd_addr(win_buf[0]),.rd_data(window_metadata_read)
     );
-    feng_frame_metadata_store #(.WIDTH(257),.ADDR_W(3),.READ_PORTS(PFB_TAPS-1)) u_window_keys (
+    feng_frame_metadata_store #(.WIDTH(KEY_W),.ADDR_W(3),.READ_PORTS(PFB_TAPS-1)) u_window_keys (
         .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
         .wr_en(fill_cell_fire && fill_last_frame_cell),.wr_addr(fill_buf),
-        .wr_data({fill_frame_extra[1280],fill_frame_extra[447:384],fill_frame_extra[255:192],fill_frame_extra[127:0]}),
-        .rd_addr(window_metadata_address[PFB_TAPS*3-1:3]),.rd_data(window_keys[PFB_TAPS*257-1:257])
+        .wr_data(window_key(fill_frame_extra)),
+        .rd_addr(window_metadata_address[PFB_TAPS*3-1:3]),.rd_data(window_keys[PFB_TAPS*KEY_W-1:KEY_W])
     );
     // Tap zero already has a full read port; do not duplicate its key RAM.
-    assign window_keys[256:0]={window_metadata_read[1344],window_metadata_read[511:448],
-                              window_metadata_read[319:256],window_metadata_read[191:64]};
+    assign window_keys[KEY_W-1:0]=window_key(window_metadata_read[META_W-1:64]);
     // start_feed launches RAM reads/PFB arithmetic. The window check finishes
     // one clock later, before the first FFT input consumes its descriptor.
     // It adds no frame gap and never changes the sample0 associated with data.
-    feng_window_check_pipeline #(.TAPS(PFB_TAPS)) u_window_check (
+    feng_window_check_pipeline #(.TAPS(PFB_TAPS),.KEY_W(KEY_W)) u_window_check (
         .clk(clk),.rst_n(rst_n),.clear(clear || !enable || !config_valid),
         .capture(start_feed),.keys(window_keys),.flags(feed_window_flags),.ready(feed_metadata_ready)
     );
@@ -1528,15 +1631,8 @@ module feng_channelizer_4096_streaming #(
     always_ff @(posedge clk) begin
         if(start_feed) begin
             feed_sample0<=window_metadata_read[63:0];
-            feed_extra_payload<=window_metadata_read[1407:64];
+            feed_extra_payload<=window_metadata_read[META_W-1:64];
         end
-        case({xfft_q_push,xfft_q_pop})
-            2'b10: if(xfft_q_empty) xfft_q_head_data<=pfb_s6_cell;
-                   else xfft_q_tail_data<=pfb_s6_cell;
-            2'b01: if(xfft_q_full) xfft_q_head_data<=xfft_q_tail_data;
-            2'b11: xfft_q_head_data<=pfb_s6_cell;
-            default: begin end
-        endcase
         if(pfb_pipe_advance) begin
             // Rotate the 18-bit coefficients, keeping each physical frame
             // RAM connected directly to its 256-bit sample registers.
@@ -1571,7 +1667,7 @@ module feng_channelizer_4096_streaming #(
             if(pack_last_cell) begin
                 output_word<=pack_word_next;
                 output_sample0<=rotated_side[63:0];
-                output_extra<=rotated_side[1407:64];
+                output_extra<=rotated_side[META_W-1:64];
                 output_extra[255:224]<=pack_correction_flags | rotated_side[319:288];
             end
         end
@@ -1607,9 +1703,6 @@ module feng_channelizer_4096_streaming #(
             fill_buf <= 3'd0;
             fill_bin_idx <= 12'd0;
             valid_frame_count <= 4'd0;
-            for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS; pfb_tap_idx = pfb_tap_idx + 1) begin
-                win_buf[pfb_tap_idx] <= pfb_tap_idx[2:0];
-            end
             new_frame_buf <= 3'd0;
             new_frame_ready <= 1'b0;
             shift_pending <= 1'b0;
@@ -1641,9 +1734,7 @@ module feng_channelizer_4096_streaming #(
             pfb_gain_idx <= 0;
             pfb_s5_idx <= 12'd0;
             pfb_s6_idx <= 12'd0;
-            xfft_q_head_idx <= 12'd0;
-            xfft_q_tail_idx <= 12'd0;
-            xfft_q_count <= 2'd0;
+
             xfft_config_tvalid <= 1'b0;
             xfft_configured <= 1'b0;
             pack_correction_flags <= 0;
@@ -1740,6 +1831,8 @@ module feng_channelizer_4096_streaming #(
                 end
             end
             if (!config_valid) begin
+                fill_buf <= 3'd0;
+                new_frame_ready <= 1'b0;new_frame_buf <= 3'd0;shift_pending <= 1'b0;
                 fill_word_valid <= 1'b0;
                 fill_subidx <= {PACK_IDX_W{1'b0}};
                 fill_bin_idx <= 12'd0;
@@ -1760,7 +1853,7 @@ module feng_channelizer_4096_streaming #(
             pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0;
                 pfb_s5_valid <= 1'b0;
                 pfb_s6_valid <= 1'b0;
-                xfft_q_count <= 2'd0;
+
                 xfft_config_tvalid <= 1'b0;
                 xfft_configured <= 1'b0;
                 pack_subidx <= {PACK_IDX_W{1'b0}};
@@ -1792,9 +1885,6 @@ module feng_channelizer_4096_streaming #(
                     fill_bin_idx <= 12'd0;
                     valid_frame_count <= 4'd0;
                     fill_buf <= 3'd0;
-                    for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS; pfb_tap_idx = pfb_tap_idx + 1) begin
-                        win_buf[pfb_tap_idx] <= pfb_tap_idx[2:0];
-                    end
                     new_frame_ready <= 1'b0;
                     shift_pending <= 1'b0;
                     feed_active <= 1'b0;
@@ -1813,7 +1903,7 @@ module feng_channelizer_4096_streaming #(
             pfb_gain_valid <= 0; pfb_gain0_valid <= 0; pfb_gain1_valid <= 0;
                     pfb_s5_valid <= 1'b0;
                     pfb_s6_valid <= 1'b0;
-                    xfft_q_count <= 2'd0;
+
                     pack_subidx <= {PACK_IDX_W{1'b0}};
                     output_valid <= 1'b0;
                     frame_fifo_wr_ptr <= {FRAME_FIFO_AW{1'b0}};
@@ -1855,14 +1945,9 @@ module feng_channelizer_4096_streaming #(
                             fill_subidx <= {PACK_IDX_W{1'b0}};
                             fill_word_valid <= 1'b0;
                             if (valid_frame_count < 4'd8) begin
-                                win_buf[valid_frame_count[2:0]] <= fill_buf;
                                 valid_frame_count <= valid_frame_count + 4'd1;
                                 fill_buf <= fill_buf + 3'd1;
                             end else if (shift_pending) begin
-                                for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS-1; pfb_tap_idx = pfb_tap_idx + 1) begin
-                                    win_buf[pfb_tap_idx] <= win_buf[pfb_tap_idx + 1];
-                                end
-                                win_buf[PFB_TAPS-1] <= fill_buf;
                                 shift_pending <= 1'b0;
                                 new_frame_ready <= 1'b0;
                             end else begin
@@ -1890,26 +1975,6 @@ module feng_channelizer_4096_streaming #(
                         fill_word_valid <= 1'b1;
                         fill_subidx <= {PACK_IDX_W{1'b0}};
                     end
-	                    unique case ({xfft_q_push, xfft_q_pop})
-	                        2'b10: begin
-	                            if (xfft_q_empty) begin
-	                                xfft_q_head_idx <= pfb_s6_idx;
-	                            end else begin
-	                                xfft_q_tail_idx <= pfb_s6_idx;
-	                            end
-	                            xfft_q_count <= xfft_q_count + 2'd1;
-	                        end
-	                        2'b01: begin
-	                            if (xfft_q_full) begin
-	                                xfft_q_head_idx <= xfft_q_tail_idx;
-	                            end
-	                            xfft_q_count <= xfft_q_count - 2'd1;
-	                        end
-	                        2'b11: begin
-	                            xfft_q_head_idx <= pfb_s6_idx;
-	                        end
-	                        default: xfft_q_count <= xfft_q_count;
-	                    endcase
 	                    if (pfb_pipe_advance) begin
 	                        read_cmd_valid <= read_issue;
 	                        if (read_issue) begin
@@ -1945,10 +2010,6 @@ module feng_channelizer_4096_streaming #(
 	                    end
                     if (feed_done) begin
                         if (new_frame_ready) begin
-                            for (pfb_tap_idx = 0; pfb_tap_idx < PFB_TAPS-1; pfb_tap_idx = pfb_tap_idx + 1) begin
-                                win_buf[pfb_tap_idx] <= win_buf[pfb_tap_idx + 1];
-                            end
-                            win_buf[PFB_TAPS-1] <= new_frame_buf;
                             new_frame_ready <= 1'b0;
                             shift_pending <= 1'b0;
                         end else begin
@@ -2047,7 +2108,8 @@ endmodule
 module pfb_channelizer #(
     parameter integer DATA_W = 1024,
     parameter integer NINPUT = 8,
-    parameter integer NCHAN  = 4096
+    parameter integer NCHAN  = 4096,
+    parameter integer EXTRA_W = 1344
 ) (
     input  wire                 clk,
     input  wire                 rst_n,
@@ -2073,8 +2135,8 @@ module pfb_channelizer #(
     output wire [31:0]          coeff_active_id,
     output wire [31:0]          coeff_active_checksum,
     output wire [31:0]          coeff_error_count,
-    input wire [1343:0] s_axis_extra,
-    output wire [1343:0] m_axis_extra,
+    input wire [EXTRA_W-1:0] s_axis_extra,
+    output wire [EXTRA_W-1:0] m_axis_extra,
     input wire correction_cfg_clk, correction_coeff_write, correction_coeff_bank,
     input wire [15:0] correction_coeff_index,
     input wire [17:0] correction_coeff_data,
@@ -2116,7 +2178,7 @@ module pfb_channelizer #(
     feng_channelizer_4096_streaming #(
         .DATA_W(DATA_W),
         .NINPUT(NINPUT),
-        .NCHAN(NCHAN)
+        .NCHAN(NCHAN),.EXTRA_W(EXTRA_W)
     ) u_feng_channelizer_4096 (
         .clk(clk),
         .rst_n(rst_n),

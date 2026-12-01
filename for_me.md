@@ -62,7 +62,9 @@ https://www.cambridge.org/core/journals/publications-of-the-astronomical-society
 
 
 # stage 37b
-单FPGA，单SPARK的F-X-engine联测
+单FPGA，单SPARK的F-X-engine联测，
+做一次3个包的熵减
+hub加个3D全息的监控
 
 
 

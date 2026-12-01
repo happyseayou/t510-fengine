@@ -900,6 +900,10 @@ def _verify_bitstream(value: dict[str, Any], *, hash_file: bool) -> Path:
     return path
 
 
+# Enabled only in the supervised science worker. No model values are cached.
+_CONTROLLER_CACHE_ENABLED = False
+_CACHED_CONTROLLER = None
+
 def _controller(request: dict[str, Any], *, download: bool = False) -> FEngineController:
     bitstream = _bitstream(request)
     path = _verify_bitstream(bitstream, hash_file=download)
@@ -908,11 +912,22 @@ def _controller(request: dict[str, Any], *, download: bool = False) -> FEngineCo
     _load_control()
     assert FEngineController is not None
     expected = int(str(bitstream["core_version"]), 0)
-    controller = FEngineController(path, expected_core_version=expected)
-    controller.connect(download=download)
+    global _CACHED_CONTROLLER
+    hwh = path.with_suffix('.hwh')
+    hwh_identity = (hwh.stat().st_ino, hwh.stat().st_size, hwh.stat().st_mtime_ns) if hwh.exists() else None
+    identity = (str(path.resolve()), bitstream['sha256'], expected, hwh_identity)
+    if _CONTROLLER_CACHE_ENABLED and not download and _CACHED_CONTROLLER is not None and _CACHED_CONTROLLER[0] == identity:
+        controller = _CACHED_CONTROLLER[1]
+    else:
+        _CACHED_CONTROLLER = None
+        controller = FEngineController(path, expected_core_version=expected)
+        controller.connect(download=download)
+        if _CONTROLLER_CACHE_ENABLED and not download:
+            _CACHED_CONTROLLER = (identity, controller)
     status = controller.require_core().read_status()
     actual = int(status.get("core_version", 0))
     if actual != expected:
+        _CACHED_CONTROLLER = None
         raise HelperError(
             "CORE_VERSION_MISMATCH",
             f"expected core 0x{expected:08x}, read 0x{actual:08x}",
@@ -1340,7 +1355,7 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
     status = core.read_status()
     core_version = f"0x{int(status.get('core_version', 0)):08x}"
     digital_scaling = None
-    if int(status.get("core_version", 0)) in (0x00010036, 0x00010038, 0x00010039):
+    if int(status.get("core_version", 0)) in (0x00010036, 0x00010038, 0x00010039, 0x0001003a):
         try:
             digital_scaling = core.read_digital_scaling(require=False)
         except Exception as exc:
@@ -1418,8 +1433,8 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
         "captured_at_unix_ms": time.time_ns() // 1_000_000,
         "core_version": core_version,
         "digital_scaling": digital_scaling,
-        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039) else None,
-        "correction": _correction_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039) else None,
+        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a) else None,
+        "correction": _correction_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a) else None,
         "board_id": int(status.get("board_id", 0)),
         "streaming": streaming,
         "error_flags": int(status.get("error_flags", 0)),
@@ -1996,10 +2011,10 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
     )
     output_load = _mark_output_load_production()
     rfdc_power = _mark_rfdc_power_normal()
-    if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039):
+    if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a):
         applied_core.read_digital_scaling(require=True)
         _write_json_atomic(GAIN_STATE_PATH, dict(state='VALID', settings=applied_core.read_gain_settings()))
-        if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039):
+        if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a):
             correction = applied_core.read_correction()
             _write_json_atomic(CORRECTION_STATE_PATH, dict(state='VALID',
                 correction_id=correction['correction_id'], model_tag=correction['model_tag'],
@@ -2067,9 +2082,9 @@ def _gain_validated(controller) -> dict[str, Any]:
 
 
 def _require_gain_start(controller) -> None:
-    if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039):
+    if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a):
         _gain_validated(controller)
-        if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039):
+        if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a):
             if not _correction_snapshot(controller)['valid']:
                 raise HelperError('CORRECTION_RECONFIGURE_REQUIRED', 'correction journal or registers are inconsistent', exit_code=EXIT_STATE_CONFLICT)
 
@@ -3934,6 +3949,8 @@ def _science_operation(request, action):
     from python import t510_science_control as science
     controller = _controller(request)
     core = controller.require_core()
+    if int(core.ctrl.read(0))==0x0001003a and action.startswith('timing-'):
+        return science.execute(core,_independent_path('source'),action,_body(request)) if action!='timing-status' else science.timing_status(core,_independent_path('source'))
     if action == 'science-status':
         status=_status_snapshot(controller)
         return dict(source=status,correction=status.get('correction'),tracking=science.tracking_status(core,_science_path()),source_identity=science.source_status(core))
@@ -3943,11 +3960,47 @@ def _science_operation(request, action):
     return science.execute(core, _science_path(), action, _body(request))
 
 
-_SCIENCE_READS = {'status', 'correction-status', 'gain-status', 'calibration-status',
+def _independent_path(kind):
+    return CORRECTION_STATE_PATH.parent / (kind+'-models.json')
+
+def _independent_operation(request,action):
+    from python import t510_independent_control as independent
+    core=_controller(request).require_core()
+    if action=='independent-capabilities':return independent.capability(core)
+    if action=='independent-receiver-configuration':return independent.receiver_configuration(core)
+    if action=='independent-pps-status':return independent.pps_status(core)
+    kind,operation=action.removeprefix('independent-').split('-',1)
+    if operation=='status':
+        result=independent.status(core,kind)
+        operation_id=_body(request).get('operation_id')
+        if operation_id is not None:
+            result['operation']=independent.receipt(_independent_path(kind),operation_id)
+        return result
+    return independent.execute(core,_independent_path(kind),kind,operation,_body(request))
+
+_INDEPENDENT_READS={'independent-capabilities','independent-receiver-status','independent-source-status','independent-receiver-configuration','independent-pps-status'}
+_INDEPENDENT_WRITES={f'independent-{kind}-{action}' for kind in ('receiver','source') for action in ('load','commit','cancel','reset')}|{'independent-receiver-configure','independent-source-configure','independent-source-prepare'}
+
+def _science_operation_status(request):
+    """Read an exact legacy receipt under the hardware lock; never infer success."""
+    import uuid
+    from python import t510_science_control as science
+    operation = str(uuid.UUID(_body(request)['operation_id']))
+    record = science.load(_science_path()).get('legacy_operations', {}).get(operation)
+    if record is None:
+        return dict(operation_id=operation, state='NOT_FOUND')
+    receipt = dict(operation_id=operation, state=record['state'],
+                   command=record['command'], request_sha256=record['sha256'])
+    if record['state'] == 'DONE':
+        receipt['result'] = science.operation_result(_science_path(), record)
+    return receipt
+
+
+_SCIENCE_READS = {'science-operation-status', 'status', 'correction-status', 'gain-status', 'calibration-status',
     'ocb1-status', 'clock-diagnostic-status', 'output-load-status', 'rfdc-power-status',
-    'sync-status', 'science-status', 'tracking-status', 'source-status', 'timing-status'}
+    'sync-status', 'science-status', 'tracking-status', 'source-status', 'timing-status'} | _INDEPENDENT_READS
 _SCIENCE_WRITES = {'tracking-load', 'tracking-commit', 'tracking-cancel',
-    'source-configure', 'timing-marker', 'timing-capture', 'timing-qualify', 'timing-reuse'}
+    'source-configure', 'timing-marker', 'timing-capture', 'timing-qualify', 'timing-reuse'} | _INDEPENDENT_WRITES
 
 
 def _science_dispatch(command, request):
@@ -3962,6 +4015,14 @@ def _science_dispatch(command, request):
     context = request.get('science_context')
     body = _body(request)
     keys = ('owner_id', 'owner_generation', 'observation_id')
+    # An independent source and receiver share instrument ownership, not a
+    # lifecycle. Protect both from unowned legacy reset/configure/STOP calls.
+    for queue_kind in ('receiver','source'):
+        other=science.load(_independent_path(queue_kind))
+        if other.get('owner') is not None and other.get('state')!='IDLE':
+            expected={k:other['owner'].get(k) for k in keys}
+            supplied={k:context.get(k) for k in keys} if context else ({k:body.get(k) for k in keys} if command in _INDEPENDENT_WRITES else None)
+            if supplied!=expected:raise HelperError('SCIENCE_OWNED','independent instrument session belongs to another controller',exit_code=EXIT_STATE_CONFLICT)
     if command in _SCIENCE_WRITES:
         claimed = {k: body.get(k) for k in (*keys, 'operation_id')}
         if context is not None and claimed != context:
@@ -3984,7 +4045,7 @@ def _science_dispatch(command, request):
     previous=records.get(context['operation_id'])
     if previous:
         if previous['sha256']!=digest: raise HelperError('OPERATION_CONFLICT','operation ID reused with different request',exit_code=EXIT_STATE_CONFLICT)
-        if previous['state']=='DONE': return previous['result']
+        if previous['state']=='DONE': return science.operation_result(_science_path(), previous)
         raise HelperError('OUTCOME_UNKNOWN','interrupted operation requires readback and controlled stop',exit_code=EXIT_STATE_CONFLICT)
     if journal.get('state') in ('MUTATING','UNKNOWN','FAULT') and command!='stop':
         raise HelperError('SCIENCE_RECONCILIATION_REQUIRED','read back and stop before another mutation',exit_code=EXIT_STATE_CONFLICT)
@@ -4016,6 +4077,8 @@ def _science_dispatch(command, request):
 
 
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    'science-operation-status': _science_operation_status,
+    **{name:(lambda request,action=name:_independent_operation(request,action)) for name in _INDEPENDENT_READS | _INDEPENDENT_WRITES},
     **{name:(lambda request,action=name:_science_operation(request,action)) for name in
        ('science-status','tracking-status','tracking-load','tracking-commit','tracking-cancel',
         'source-status','source-configure','timing-status','timing-marker','timing-capture','timing-qualify','timing-reuse')},
@@ -4055,6 +4118,9 @@ COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args == ['--worker']:
+        from python.t510_science_worker import serve
+        return serve()
     if len(args) != 1 or args[0] not in COMMANDS:
         json.dump(
             {

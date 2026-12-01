@@ -9,8 +9,9 @@ module banked_fifo_case #(parameter integer SIDE_W=64)(output reg done=0);
     wire [1023:0] data4,data1;
     wire [SIDE_W-1:0] side4,side1;
     wire ready4,ready1,valid4,valid1,full4,full1;
+    wire [31:0] outstanding4;
     integer sent=0,received=0,epoch=0,limit=0,cycles=0,checked=0,full_seen=0;
-    reg pop_allow=0;
+    reg pop_allow=0,continuous_drain=0;
     wire push=send && sent<limit && ready4 && ready1;
     wire pop=drain && pop_allow && valid4 && valid1;
     function automatic [1023:0] pattern(input integer n,input integer e);
@@ -24,7 +25,7 @@ module banked_fifo_case #(parameter integer SIDE_W=64)(output reg done=0);
         .s_axis_tdata(input_data),.s_axis_tside(input_side),.s_axis_tvalid(push),.s_axis_tready(ready4),
         .m_clk(m_clk),.m_rst_n(rst_n),.m_clear(m_clear),
         .m_axis_tdata(data4),.m_axis_tside(side4),.m_axis_tvalid(valid4),.m_axis_tready(pop),
-        .wr_level_words(),.rd_level_words(),.fifo_full(full4),.fifo_empty());
+        .wr_level_words(outstanding4),.rd_level_words(),.fifo_full(full4),.fifo_empty());
     axis_sideband_async_fifo #(.SIDE_W(SIDE_W),.DEPTH(128),.COUNT_W(8)) reference_fifo(
         .s_clk(s_clk),.s_rst_n(rst_n),.s_clear(s_clear),
         .s_axis_tdata(input_data),.s_axis_tside(input_side),.s_axis_tvalid(push),.s_axis_tready(ready1),
@@ -37,9 +38,25 @@ module banked_fifo_case #(parameter integer SIDE_W=64)(output reg done=0);
     always @(posedge s_clk) if(rst_n && !s_clear && !m_clear) begin
         if(push) sent<=sent+1;
         if(full4) full_seen=full_seen+1;
+        if(outstanding4<sent-received)
+            $fatal(1,"write reservation hid prefetched data: count %0d outstanding %0d",outstanding4,sent-received);
     end
     always @(negedge m_clk) begin
-        cycles=cycles+1;pop_allow=(cycles%11<7);
+        cycles=cycles+1;pop_allow=continuous_drain || (cycles%11<7);
+    end
+    reg stalled=0;
+    reg [1023:0] stalled_data;
+    reg [SIDE_W-1:0] stalled_side;
+    always @(posedge m_clk)begin
+        if(!rst_n || s_clear || m_clear)stalled=0;
+        else begin
+            if(stalled && valid4 && (data4!==stalled_data || side4!==stalled_side))
+                $fatal(1,"prefetch output changed under backpressure");
+            stalled=valid4 && !pop;
+            stalled_data=data4;stalled_side=side4;
+            if(continuous_drain && drain && received>0 && received<limit && (!valid4 || !valid1))
+                $fatal(1,"prefetch introduced a sustained-throughput bubble");
+        end
     end
     always @(posedge m_clk) if(rst_n && !s_clear && !m_clear && pop) begin
         if(data4!==pattern(received,epoch) || data1!==data4 ||
@@ -73,7 +90,9 @@ module banked_fifo_case #(parameter integer SIDE_W=64)(output reg done=0);
         repeat(8) @(negedge m_clk);
         if(valid4 || received!=0) $fatal(1,"partial bank read accepted");
         release dut.rd_rst_busy[2];
+        continuous_drain=1;
         complete_segment();
+        continuous_drain=0;
         limit=sent+80;send=1;drain=0;
         repeat(100) @(negedge s_clk);
         restart(1);source_half=5.0;limit=400;

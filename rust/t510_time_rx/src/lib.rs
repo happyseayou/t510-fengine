@@ -9,6 +9,7 @@ pub const MAGIC: u32 = 0x5435_3130;
 pub const HEADER_BYTES: usize = 128;
 pub const SPEC_HEADER_BYTES_V4: usize = 160;
 pub const SPEC_HEADER_BYTES_V5: usize = 192;
+pub const SPEC_HEADER_BYTES_V6: usize = 256;
 pub const CORRECTION_VALID: u32 = 1;
 pub const CORRECTION_MODEL_EXPIRED: u32 = 32;
 pub const CORRECTION_TIME_INVALID: u32 = 64;
@@ -174,6 +175,33 @@ fn samples_per_cycle(sample_rate_hz: f64, frequency_hz: f64) -> f64 {
     }
 }
 
+/// v6 sideband. Quality low 32 bits are source flags; high 32 bits:
+/// bit0 TAI-valid, bit1 simulated, bit2 relative (exclusive), bit8 loopback.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IndependentIdentity {
+    pub receive_session_id: u64,
+    pub time_mapping_id: u64,
+    pub time_anchor_sample0: u64,
+    pub time_anchor_tai_seconds: u64,
+    pub time_anchor_tai_fraction_ns: u64,
+    pub source_reference_sample0: u64,
+    pub source_valid_until_sample0: u64,
+    pub independent_quality: u64,
+}
+impl IndependentIdentity {
+    pub fn valid(&self, sample0:u64, source_epoch:u64, source_model_id:u64)->bool {
+        let flags=self.independent_quality>>32;
+        let source_flags=self.independent_quality as u32;
+        if self.receive_session_id==0 || self.time_mapping_id==0 || self.time_anchor_tai_fraction_ns>=1_000_000_000 ||
+           flags & !0x107 !=0 || ![1,2,4].contains(&(flags&7)) || (flags&1!=0 && self.time_anchor_tai_seconds==0) {return false}
+        if flags&0x100!=0 {
+            source_flags==1 && source_epoch!=0 && source_model_id!=0 && self.source_reference_sample0<=sample0 && sample0<self.source_valid_until_sample0
+        } else {
+            source_flags==0 && source_epoch==0 && source_model_id==0 && self.source_reference_sample0==0 && self.source_valid_until_sample0==0
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct T510Header {
     pub magic: u32,
@@ -219,17 +247,20 @@ pub struct T510Header {
     #[serde(default = "model_until_default")] pub model_valid_until_sample0: u64,
     #[serde(default)] pub source_epoch: u64,
     #[serde(default)] pub source_model_id: u64,
+    #[serde(default)] pub independent: IndependentIdentity,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CorrectionIdentity {
     pub correction_id:u64, pub model_tag:u64, pub crc32:u32, pub effective_sample0:u64,
     pub model_reference_sample0:u64, pub model_valid_until_sample0:u64,
     pub source_epoch:u64, pub source_model_id:u64,
+    #[serde(default)] pub independent: IndependentIdentity,
 }
 fn model_until_default() -> u64 {u64::MAX}
 fn correction_valid_default() -> u32 { 1 }
 impl T510Header {
     pub fn correction_valid(&self) -> bool {
+        (self.version < 6 || self.independent.valid(self.sample0,self.source_epoch,self.source_model_id)) &&
         (self.version < 4 || self.correction_flags == CORRECTION_VALID) &&
         (self.version < 5 || (self.model_reference_sample0 <= self.sample0 && self.sample0 < self.model_valid_until_sample0))
     }
@@ -237,12 +268,12 @@ impl T510Header {
         CorrectionIdentity {correction_id:self.correction_id,model_tag:self.correction_model_tag,
             crc32:self.correction_crc32,effective_sample0:self.correction_effective_sample0,
             model_reference_sample0:self.model_reference_sample0,model_valid_until_sample0:self.model_valid_until_sample0,
-            source_epoch:self.source_epoch,source_model_id:self.source_model_id}
+            source_epoch:self.source_epoch,source_model_id:self.source_model_id,independent:self.independent}
     }
 }
-fn correction_words(payload: &[u8], version: u16, stream: u16, bytes: u16) -> Option<[u64;8]> {
-    let mut words=[0,0,0,1,0,u64::MAX,0,0];
-    let expected=match version {2|3=>HEADER_BYTES,4=>SPEC_HEADER_BYTES_V4,5=>SPEC_HEADER_BYTES_V5,_=>return None};
+fn correction_words(payload: &[u8], version: u16, stream: u16, bytes: u16) -> Option<[u64;16]> {
+    let mut words=[0u64;16]; words[3]=1; words[5]=u64::MAX;
+    let expected=match version {2|3=>HEADER_BYTES,4=>SPEC_HEADER_BYTES_V4,5=>SPEC_HEADER_BYTES_V5,6=>SPEC_HEADER_BYTES_V6,_=>return None};
     if bytes as usize != expected || payload.len() < expected || (version>=4 && stream!=STREAM_SPEC) {return None;}
     if version>=4 {for (i, word) in words.iter_mut().take((expected-128)/8).enumerate() {*word=u64::from_le_bytes(payload[128+i*8..136+i*8].try_into().unwrap());}}
     Some(words)
@@ -416,20 +447,30 @@ pub fn parse_t510_header(udp_payload: &[u8]) -> Result<T510Header, String> {
         sync_observation_tag: words[13],
         sync_metadata: words[14],
         sync_status: words[15],
-        correction_id: extension.unwrap_or([0;8])[0],
-        correction_model_tag: extension.unwrap_or([0;8])[1],
-        correction_effective_sample0: extension.unwrap_or([0;8])[2],
-        correction_crc32: (extension.unwrap_or([0;8])[3] >> 32) as u32,
-        correction_flags: extension.unwrap_or([0;8])[3] as u32,
-        model_reference_sample0: extension.unwrap_or([0;8])[4],
-        model_valid_until_sample0: extension.unwrap_or([0;8])[5],
-        source_epoch: extension.unwrap_or([0;8])[6],
-        source_model_id: extension.unwrap_or([0;8])[7],
+        correction_id: extension.unwrap_or([0;16])[0],
+        correction_model_tag: extension.unwrap_or([0;16])[1],
+        correction_effective_sample0: extension.unwrap_or([0;16])[2],
+        correction_crc32: (extension.unwrap_or([0;16])[3] >> 32) as u32,
+        correction_flags: extension.unwrap_or([0;16])[3] as u32,
+        model_reference_sample0: extension.unwrap_or([0;16])[4],
+        model_valid_until_sample0: extension.unwrap_or([0;16])[5],
+        source_epoch: extension.unwrap_or([0;16])[6],
+        source_model_id: extension.unwrap_or([0;16])[7],
+        independent: IndependentIdentity {
+            receive_session_id:extension.unwrap_or([0;16])[8],
+            time_mapping_id:extension.unwrap_or([0;16])[9],
+            time_anchor_sample0:extension.unwrap_or([0;16])[10],
+            time_anchor_tai_seconds:extension.unwrap_or([0;16])[11],
+            time_anchor_tai_fraction_ns:extension.unwrap_or([0;16])[12],
+            source_reference_sample0:extension.unwrap_or([0;16])[13],
+            source_valid_until_sample0:extension.unwrap_or([0;16])[14],
+            independent_quality:extension.unwrap_or([0;16])[15],
+        },
     };
     if header.magic != MAGIC {
         return Err(format!("bad T510 magic 0x{:08x}", header.magic));
     }
-    if ![2,3,4,5].contains(&header.version) {
+    if ![2,3,4,5,6].contains(&header.version) {
         return Err(format!(
             "unsupported T510 header version {}",
             header.version
@@ -628,20 +669,30 @@ pub fn parse_t510_header_fast(udp_payload: &[u8]) -> Result<T510Header, FastPack
         sync_observation_tag: words[13],
         sync_metadata: words[14],
         sync_status: words[15],
-        correction_id: extension.unwrap_or([0;8])[0],
-        correction_model_tag: extension.unwrap_or([0;8])[1],
-        correction_effective_sample0: extension.unwrap_or([0;8])[2],
-        correction_crc32: (extension.unwrap_or([0;8])[3] >> 32) as u32,
-        correction_flags: extension.unwrap_or([0;8])[3] as u32,
-        model_reference_sample0: extension.unwrap_or([0;8])[4],
-        model_valid_until_sample0: extension.unwrap_or([0;8])[5],
-        source_epoch: extension.unwrap_or([0;8])[6],
-        source_model_id: extension.unwrap_or([0;8])[7],
+        correction_id: extension.unwrap_or([0;16])[0],
+        correction_model_tag: extension.unwrap_or([0;16])[1],
+        correction_effective_sample0: extension.unwrap_or([0;16])[2],
+        correction_crc32: (extension.unwrap_or([0;16])[3] >> 32) as u32,
+        correction_flags: extension.unwrap_or([0;16])[3] as u32,
+        model_reference_sample0: extension.unwrap_or([0;16])[4],
+        model_valid_until_sample0: extension.unwrap_or([0;16])[5],
+        source_epoch: extension.unwrap_or([0;16])[6],
+        source_model_id: extension.unwrap_or([0;16])[7],
+        independent: IndependentIdentity {
+            receive_session_id:extension.unwrap_or([0;16])[8],
+            time_mapping_id:extension.unwrap_or([0;16])[9],
+            time_anchor_sample0:extension.unwrap_or([0;16])[10],
+            time_anchor_tai_seconds:extension.unwrap_or([0;16])[11],
+            time_anchor_tai_fraction_ns:extension.unwrap_or([0;16])[12],
+            source_reference_sample0:extension.unwrap_or([0;16])[13],
+            source_valid_until_sample0:extension.unwrap_or([0;16])[14],
+            independent_quality:extension.unwrap_or([0;16])[15],
+        },
     };
     if header.magic != MAGIC {
         return Err(FastPacketError::BadT510Magic);
     }
-    if ![2,3,4,5].contains(&header.version) {
+    if ![2,3,4,5,6].contains(&header.version) {
         return Err(FastPacketError::UnsupportedT510Version);
     }
     if extension.is_none() {

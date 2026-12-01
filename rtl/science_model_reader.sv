@@ -2,7 +2,8 @@
 // Serial, registered BRAM reader. The pending bank is immutable until take.
 // The consumer pointer advances only after all 144 words have been copied.
 module science_model_reader #(
-    parameter integer SOURCE_BANK=0
+    parameter integer SOURCE_BANK=0,
+    parameter integer WORD_COUNT=144
 ) (
     input wire clk, rst_n, reset_toggle,
     input wire [5:0] published_gray,
@@ -29,7 +30,7 @@ module science_model_reader #(
     generate for(reader_lane=0;reader_lane<8;reader_lane=reader_lane+1) begin: landing
         always_ff @(posedge clk) lane_word[reader_lane]<=rd_data;
     end endgenerate
-    assign rd_addr={consumed[4:0],index};
+    assign rd_addr=(WORD_COUNT==80) ? {1'b0,consumed[4:0],index[6:0]} : {consumed[4:0],index};
     wire [5:0] next_consumed=consumed+1;
     always_ff @(posedge clk or negedge rst_n) begin
         if(!rst_n) begin
@@ -73,7 +74,7 @@ module science_model_reader #(
                             if(index==22+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+:32]<=lane_word[c];
                             if(index==23+SOURCE_BANK*64+c*8) phase_rate_i64[c*64+32+:32]<=lane_word[c];
                         end
-                        if(index==143) begin
+                        if(index==WORD_COUNT-1) begin
                             pending<=1; consumed<=next_consumed;
                             consumed_gray<=(next_consumed>>1)^next_consumed; state<=0;
                         end else begin index<=index+1; state<=1; end
@@ -133,7 +134,7 @@ endmodule
 // F-model executor. Values are prepared one spectrum in advance; the coarse
 // delay address decode has an entire 4096-sample frame to settle. All state
 // advances on accepted DATA frames, never on wall-clock or transport arrival.
-module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
+module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000, parameter integer ABSOLUTE_TIME=0) (
     input wire clk, rst_n, arm_toggle, cancel_toggle, reset_toggle,
     input wire time_valid,
     input wire [63:0] target_origin_sample0,
@@ -185,9 +186,9 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
     science_add64_pipeline sample_add(.clk(clk),.a(last_sample0),.b(frame_ticks),.sum(sample_next));
     science_add64_pipeline reference_add(.clk(clk),.a(origin_sample0),.b(relative_ref),.sum(reference_sample0));
     science_add64_pipeline until_add(.clk(clk),.a(origin_sample0),.b(relative_until),.sum(valid_until_sample0));
-    wire accepted_time_matches=frame_sample0==(active ? sample_next : origin_sample0);
+    wire accepted_time_matches=frame_sample0==(active ? sample_next : (ABSOLUTE_TIME ? relative_ref : origin_sample0));
     assign model_ready=armed && have_model && !waiting_next && !expired && !time_invalid && time_valid &&
-        prepare_age==0 && frame_sample0>=origin_sample0 && (!frame_accept || accepted_time_matches);
+        prepare_age==0 && frame_sample0>=(ABSOLUTE_TIME ? relative_ref : origin_sample0) && (!frame_accept || accepted_time_matches);
     // Queue payloads are immutable while pending. Eight clocks qualify all
     // descriptor pipelines, including a just-completed final BRAM word.
     always_ff @(posedge clk or negedge rst_n) begin
@@ -203,7 +204,7 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
             same_crc<=next_crc==config_crc;same_rate<=next_rate==rate;
             next_rate160<=next_rate==160;next_rate_valid<=next_rate==160 || next_rate==320;
             next_shape_valid<=next_rate_valid && next_id!=0 && next_epoch!=0 && duration_equal && duration_positive;
-            next_contiguous<=same_tag && same_epoch && same_crc && same_rate && id_greater;
+            next_contiguous<=(same_tag || ABSOLUTE_TIME) && same_epoch && same_crc && same_rate && id_greater && (!ABSOLUTE_TIME || next_source_id==source_model_id);
             next_zero_ref<=next_ref==0;
             next_at_relative<=next_ref==relative_time;
             next_at_boundary<=next_ref==relative_until;
@@ -298,20 +299,21 @@ module science_f_model #(parameter [63:0] SEGMENT_TICKS=64'd640000000) (
                 if(load_pending) begin
                     have_model<=1;waiting_next<=0;model_id<=next_id;model_tag<=next_tag;
                     relative_ref<=next_ref;relative_until<=next_until;
+                    if(ABSOLUTE_TIME)relative_time<=next_ref;
                     source_epoch<=next_epoch;source_model_id<=next_source_id;
                     config_crc<=next_crc;rate<=next_rate;
                     frame_ticks<=next_rate160 ? 64'd8192 : 64'd4096;prepare_age<=5;
                 end
 
                 if(arm_sync[1]!=arm_seen) begin
-                    arm_seen<=arm_sync[1]; armed<=1; origin_sample0<=target_origin_sample0;prepare_age<=5;
+                    arm_seen<=arm_sync[1]; armed<=1; origin_sample0<=ABSOLUTE_TIME ? 64'd0 : target_origin_sample0;prepare_age<=5;
                 end
                 if(armed && !time_valid) begin time_invalid<=1; active<=0; armed<=0; end
                 if((!have_model || waiting_next) && descriptor_ready && !take && next_shape_valid &&
-                   ((!have_model && next_zero_ref) || (have_model && next_at_relative && next_contiguous))) begin
+                   ((!have_model && (next_zero_ref || ABSOLUTE_TIME)) || (have_model && next_at_relative && next_contiguous))) begin
                     load_pending<=1;take<=1;prepare_age<=5;
                 end
-                if(frame_accept && armed && time_valid && frame_sample0>=origin_sample0) begin
+                if(frame_accept && armed && time_valid && frame_sample0>=(ABSOLUTE_TIME ? relative_ref : origin_sample0)) begin
                     if(waiting_next) begin expired<=1; active<=0; armed<=0; end
                     else if(!have_model || prepare_age!=0 || !accepted_time_matches) begin
                         time_invalid<=1; active<=0; armed<=0;

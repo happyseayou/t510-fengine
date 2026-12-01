@@ -7,6 +7,7 @@ import shlex
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import Mock,patch
 from scripts import pynq_t510_mts_campaign as mts
 from scripts import t510_release_qualification as queue
@@ -16,6 +17,99 @@ from scripts import t510_host_validate as host_gate
 from python.t510_scaling import scaling_identity,qmc_settings
 
 class QualificationTests(unittest.TestCase):
+    def test_offline_agent_is_never_silently_treated_as_a_safe_board(self):
+        q=queue.QualificationQueue(argparse.Namespace(evidence=Path('/unused'),package=Path('/unused'),queue_id='offline'))
+        q.http=Mock(side_effect=urllib.error.URLError('connection refused'));q.remote=Mock()
+        with self.assertRaises(urllib.error.URLError):q.stopped_board_preflight()
+        q.remote.assert_not_called()
+
+    def test_explicit_offline_recovery_requires_matching_failure_and_readonly_hardware_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);prior=root/'prior';prior.mkdir();out=root/'new';out.mkdir()
+            record={'status':'FAIL','hardware_owned':True,'phase':'mts_discovery_40','reference':'onboard_tcxo',
+                    'core_version':'0x0001003a','bitstream_sha256':'sha','completed':['preflight']}
+            (prior/'queue-state.json').write_text(json.dumps(record))
+            q=queue.QualificationQueue(argparse.Namespace(evidence=out,package=root,queue_id='offline',reconcile_stopped_from=prior))
+            q.state.update(core_version='0x0001003a',bitstream_sha256='sha');q.http=Mock()
+            def remote(name,argv,**kw):
+                code=argv[argv.index('-c')+1]
+                self.assertIn('download=False',code)
+                self.assertIn('LOCK_EX|fcntl.LOCK_NB',code)
+                self.assertNotIn('.stop()',code)
+                self.assertNotIn('set_dac_enable_mask',code)
+                self.assertIn('t510-ref-watchdog.service',code)
+                self.assertIn('0x0001003a',argv)
+                (out/'offline_recovery_readback.log').write_text(json.dumps({'core_version':'0x0001003a','streaming':False,'dac':{'enable_mask':0},'live_hardware_readback':True})+'\n')
+            q.remote=Mock(side_effect=remote)
+            self.assertFalse(q.stopped_board_preflight()['streaming']);q.http.assert_not_called()
+            record['bitstream_sha256']='other';(prior/'queue-state.json').write_text(json.dumps(record));q.remote.reset_mock()
+            with self.assertRaisesRegex(RuntimeError,'matching failed'):q.stopped_board_preflight()
+            q.remote.assert_not_called()
+
+    def test_failure_mute_uses_the_declared_artifact_core_not_a_stale_default(self):
+        q=queue.QualificationQueue(argparse.Namespace(evidence=Path('/unused'),package=Path('/unused'),queue_id='safe'))
+        q.state['core_version']='0x0001003a';q.http=Mock(side_effect=urllib.error.URLError('daemon stopped'));q.remote=Mock()
+        self.assertEqual(q.safe_failure(),[])
+        args=q.remote.call_args.args[1];code=args[args.index('-c')+1]
+        self.assertIn('expected_core_version=65594',code)
+        self.assertIn(q.remote_package+'/overlay/t510_fengine.bit',code)
+
+    def test_core3a_static_gate_binds_relative_time_then_releases_queue_owner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            q=queue.QualificationQueue(argparse.Namespace(evidence=Path(temporary),package=Path(temporary),queue_id='binding'))
+            q.state['core_version']='0x0001003a'
+            requests=[]
+            context={'valid':True,'receive_session_id':'100','time_mapping_id':'101'}
+            applied={'applied':True,'time_context':context}
+            def http(path,body=None):
+                requests.append((path,body))
+                if path=='/api/v2/time/pps':return {'adc_sample0':'9223372036854775820'}
+                if path=='/api/v2/receiver/configuration':return {'receiver_configuration':applied} if body else applied
+                return {'active':False,'armed':False,'staged':0,'errors':0}
+            q.http=http
+            with patch.object(queue.time,'time_ns',return_value=100):
+                result=q.prepare_relative_receiver('320_spec_only',1)
+            configure=requests[1][1]
+            self.assertEqual(configure['time_kind'],'relative')
+            self.assertEqual(configure['input_kind'],'external')
+            self.assertIsNone(configure['source_session_id'])
+            self.assertEqual(configure['time_mapping'],{'mapping_id':'101','anchor_sample0':'9223372036854775820','anchor_tai_seconds':'0','anchor_tai_fraction_ns':'0'})
+            self.assertEqual([p for p,b in requests if b is not None],[
+                '/api/v2/receiver/configuration','/api/v2/receiver/models/cancel','/api/v2/receiver/models/reset'])
+            self.assertEqual(len({b['operation_id'] for p,b in requests if b is not None}),3)
+            self.assertTrue(result['actual']['time_context']['valid'])
+            self.assertTrue((q.evidence/'320_spec_only_receiver_binding.json').is_file())
+
+    def test_binding_unknown_write_is_recorded_and_not_retried(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            q=queue.QualificationQueue(argparse.Namespace(evidence=Path(temporary),package=Path(temporary),queue_id='unknown'))
+            q.state['core_version']='0x0001003a'
+            q.http=Mock(side_effect=[{'adc_sample0':'4'},RuntimeError('reply lost')])
+            with self.assertRaisesRegex(RuntimeError,'reply lost'):
+                q.prepare_relative_receiver('160_spec_only',1)
+            self.assertEqual(q.http.call_count,2)
+            saved=json.loads((q.evidence/'160_spec_only_receiver_binding.json').read_text())
+            self.assertIn('request',saved)
+            self.assertNotIn('configure',saved)
+
+    def test_prior_core_static_qualification_needs_no_independent_binding(self):
+        q=queue.QualificationQueue(argparse.Namespace(evidence=Path('/unused'),package=Path('/unused'),queue_id='older'))
+        q.state['core_version']='0x00010039';q.http=Mock()
+        self.assertIsNone(q.prepare_relative_receiver('320_spec_only',1))
+        q.http.assert_not_called()
+
+    def test_disk_space_failure_precedes_board_reads_and_hardware_mutation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);package=root/'package';package.mkdir()
+            q=queue.QualificationQueue(argparse.Namespace(evidence=root/'evidence',package=package,queue_id='disk-preflight'))
+            q.validate_package=Mock();q.http=Mock();q.safe_failure=Mock()
+            q.remote=Mock(side_effect=RuntimeError('insufficient board disk space'))
+            with self.assertRaisesRegex(RuntimeError,'insufficient board disk'):
+                q.run()
+            self.assertEqual(q.remote.call_args.args[0],'board_storage_preflight')
+            q.http.assert_not_called();q.safe_failure.assert_not_called()
+            self.assertFalse(q.state['hardware_owned'])
+
     def test_scheduled_gate_reserves_time_for_stateless_helper(self):
         self.assertEqual(queue.SCHEDULED_PPS_LEAD,30)
         self.assertEqual(scheduled.DEFAULT_LEAD_PPS,30)
@@ -142,6 +236,7 @@ class QualificationTests(unittest.TestCase):
             root=Path(temp);package=root/'package';package.mkdir()
             q=queue.QualificationQueue(argparse.Namespace(evidence=root/'evidence',package=package,queue_id='stage36-test'))
             q.validate_package=Mock()
+            q.state['core_version']='0x0001003a'
             names=[]
             def remote(name,*args,**kwargs):
                 names.append(name)
@@ -162,6 +257,7 @@ class QualificationTests(unittest.TestCase):
             q=queue.QualificationQueue(argparse.Namespace(
                 evidence=root/'evidence',package=root,queue_id='external-failure',
                 reference='external_10mhz',agent_base='http://board'))
+            q.state['core_version']='0x0001003a'
             q.http=Mock(side_effect=ConnectionError('agent stopped'))
             q.remote=Mock()
             self.assertEqual(q.safe_failure(),[])

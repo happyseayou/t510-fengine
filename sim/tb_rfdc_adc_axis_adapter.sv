@@ -1,6 +1,6 @@
 `include "tb_common.svh"
 
-module tb_rfdc_adc_axis_adapter;
+module tb_rfdc_adc_axis_adapter #(parameter integer CONTINUOUS_TIME=0);
 
     logic clk = 1'b0;
     logic rst_n = 1'b0;
@@ -28,6 +28,7 @@ module tb_rfdc_adc_axis_adapter;
     logic [31:0] fire_count = 32'd0;
     logic [1023:0] last_fire_tdata = 1024'd0;
     logic [31:0] last_fire_tuser = 32'd0;
+    logic [63:0] last_fire_sample0 = 64'd0;
     logic last_fire_tlast = 1'b0;
 
     always #5 clk = ~clk;
@@ -37,16 +38,18 @@ module tb_rfdc_adc_axis_adapter;
             fire_count <= 32'd0;
             last_fire_tdata <= 1024'd0;
             last_fire_tuser <= 32'd0;
+            last_fire_sample0 <= 64'd0;
             last_fire_tlast <= 1'b0;
         end else if (m_axis_tvalid && m_axis_tready) begin
             fire_count <= fire_count + 32'd1;
             last_fire_tdata <= m_axis_tdata;
             last_fire_tuser <= m_axis_tuser;
+            last_fire_sample0 <= m_axis_sample0;
             last_fire_tlast <= m_axis_tlast;
         end
     end
 
-    rfdc_adc_axis_adapter dut (
+    rfdc_adc_axis_adapter #(.CONTINUOUS_TIME(CONTINUOUS_TIME)) dut (
         .clk(clk),
         .rst_n(rst_n),
         .m00_axis_tdata(d[0]),
@@ -136,6 +139,7 @@ module tb_rfdc_adc_axis_adapter;
 
     initial begin
         int fire_before;
+        logic [63:0] tick_before,count_before;
 
         set_low_words(16'h1000);
         repeat (4) @(posedge clk);
@@ -151,6 +155,9 @@ module tb_rfdc_adc_axis_adapter;
         `TB_CHECK(!m_axis_tvalid, "adapter output invalid when one RFDC port is invalid")
         `TB_CHECK_EQ(current_valid_mask, 16'hfffe, "current valid mask reports partial valid")
         `TB_CHECK_EQ(sample_count, 64'd0, "sample count unchanged on partial valid")
+        if(CONTINUOUS_TIME)begin
+            `TB_CHECK(m_axis_sample0>0,"physical time advances through invalid ADC data")
+        end
         `TB_CHECK_EQ(fire_count, 32'd0, "no output fire on partial valid")
         `TB_CHECK_EQ(seen_valid_mask, 16'hfffe, "seen valid mask accumulates partial valid")
 
@@ -166,8 +173,8 @@ module tb_rfdc_adc_axis_adapter;
         `TB_CHECK_EQ(last_fire_tdata[767:512], 256'h120f_120e_120d_120c_120b_120a_1209_1208_1207_1206_1205_1204_1203_1202_1201_1200, "adapter sub2 I/Q lane packing")
         `TB_CHECK_EQ(last_fire_tdata[1023:768], 256'h130f_130e_130d_130c_130b_130a_1309_1308_1307_1306_1305_1304_1303_1302_1301_1300, "adapter sub3 I/Q lane packing")
         `TB_CHECK_EQ(last_fire_tuser, 32'd0, "first tuser sample count")
-        `TB_CHECK_EQ(m_axis_sample0, 64'd4, "axis sample0 full-rate output advances after first beat")
-        `TB_CHECK_EQ(preview_sample0, 64'd4, "preview sample0 continuous output advances after first beat")
+        `TB_CHECK_EQ(m_axis_sample0, last_fire_sample0+64'd4, "axis sample0 advances after first beat")
+        `TB_CHECK_EQ(preview_sample0, last_fire_sample0+64'd4, "preview follows physical time")
         `TB_CHECK_EQ(preview_tdata0[31:0], 32'h1001_1000, "preview ADC0 sample lane0 I/Q")
         `TB_CHECK_EQ(preview_tdata1[31:0], 32'h1101_1100, "preview ADC0 sample lane1 I/Q")
         `TB_CHECK_EQ(seen_valid_mask, 16'hffff, "seen valid mask accumulates all valid")
@@ -226,7 +233,19 @@ module tb_rfdc_adc_axis_adapter;
         `TB_CHECK_EQ(last_fire_tdata[31:0], 32'h2001_2000, "complex ch0 lower I/Q packing")
         `TB_CHECK_EQ(last_fire_tdata[287:256], 32'h2101_2100, "complex ch0 sub1 I/Q packing")
 
-        `TB_PASS("tb_rfdc_adc_axis_adapter")
+        if(CONTINUOUS_TIME)begin
+            @(negedge clk);valid=0;tick_before=m_axis_sample0;count_before=sample_count;
+            repeat(16)@(negedge clk);
+            `TB_CHECK_EQ(m_axis_sample0,tick_before+64'd64,"absolute time continues through receiver idle/ADC valid gap")
+            `TB_CHECK_EQ(sample_count,count_before,"valid-word telemetry stays separate from physical time")
+            `TB_PASS("tb_rfdc_adc_axis_adapter_continuous")
+        end else begin
+            `TB_PASS("tb_rfdc_adc_axis_adapter")
+        end
     end
 
+endmodule
+
+module tb_rfdc_adc_axis_adapter_continuous;
+    tb_rfdc_adc_axis_adapter #(.CONTINUOUS_TIME(1)) test();
 endmodule

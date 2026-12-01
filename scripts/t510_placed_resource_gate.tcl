@@ -6,20 +6,24 @@ set old_source_cells [get_cells -quiet -hierarchical -filter {NAME =~ *u_science
 if {[llength $old_source_cells]} {error "T510_PLACED_RESOURCE_FAIL: obsolete broadband source instances remain"}
 # The model read pipeline must actually land in registered 1K BRAM banks.
 # RTL simulation alone cannot prove that synthesis removed the deep cascade.
-set model_bram [get_cells -quiet -hierarchical -filter {NAME =~ *u_science_queue/* && REF_NAME == RAMB36E2}]
 set model_proof [open current_model_memory_mapping.rpt w]
-set registered_model_bram 0
-foreach cell $model_bram {
-    set a [get_property DOA_REG $cell]
-    set b [get_property DOB_REG $cell]
-    puts $model_proof [list $cell DOA_REG $a DOB_REG $b]
-    if {$a==1 || $b==1} {incr registered_model_bram}
+foreach queue {receiver_queue source_queue} {
+    set pattern "*u_independent_control_plane/${queue}/*"
+    set model_bram [get_cells -quiet -hierarchical -filter "NAME =~ $pattern && REF_NAME == RAMB36E2"]
+    set registered_model_bram 0
+    foreach cell $model_bram {
+        set a [get_property DOA_REG $cell]
+        set b [get_property DOB_REG $cell]
+        puts $model_proof [list $queue $cell DOA_REG $a DOB_REG $b]
+        if {$a==1 || $b==1} {incr registered_model_bram}
+    }
+    if {[llength $model_bram]!=4 || $registered_model_bram!=4} {
+        close $model_proof
+        write_checkpoint -force current_placed_resource_error.dcp
+        error "T510_PLACED_RESOURCE_FAIL: $queue requires 4 registered BRAM banks, found [llength $model_bram]/$registered_model_bram"
+    }
 }
 close $model_proof
-if {[llength $model_bram]!=16 || $registered_model_bram!=16} {
-    write_checkpoint -force current_placed_resource_error.dcp
-    error "T510_PLACED_RESOURCE_FAIL: model queue requires 16 registered BRAM banks, found [llength $model_bram]/$registered_model_bram"
-}
 # The descriptor/data split must reduce the formerly 192-BRAM36 output FIFO.
 # Count the complete hierarchy, including any unexpectedly inferred descriptor
 # BRAM. Keep the original 4096 data-beat capacity; do not pass by shrinking it.
@@ -56,3 +60,9 @@ if {!$found} {error "CLB occupancy absent from placed report"}
 puts T510_PLACED_RESOURCE_PASS
 
 source [file join [file dirname [info script]] t510_receive_partition_gate.tcl]
+
+source [file join [file dirname [info script]] t510_cascade_drc_check.tcl]
+if {[catch {t510_cascade_drc_check [file normalize current_placed_cascade_drc.rpt]} detail]} {
+    write_checkpoint -force current_placed_cascade_error.dcp
+    error "T510_PLACED_CASCADE_FAIL: $detail"
+}

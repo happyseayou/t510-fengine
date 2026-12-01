@@ -7,6 +7,9 @@ import hashlib
 import json
 import math
 
+MAPPING_FORMAT = 'T510_TIME_MAPPING_V3'
+CORRELATION_BASIS = 'dac_post_formatter_adc_axis_iq16_v1'
+
 
 def estimate(row, *, iq_mode=2):
     import numpy as np
@@ -14,13 +17,13 @@ def estimate(row, *, iq_mode=2):
     adc = np.asarray(row['adc_iq'],dtype=np.float64)
     if dac.shape != adc.shape or dac.ndim!=2 or dac.shape[1]!=2 or len(dac)<1024:
         raise ValueError('mapping requires at least 1024 simultaneous complex samples per side')
-    if iq_mode==2:
-        # Physical DAC mode2 emits -Q[n+1]. Reverse this known lane formatting
-        # before correlating with the normalized ADC analytic complex samples.
-        x=dac[1:,0]-1j*dac[:-1,1]; dac0=int(row['dac_sample0'])+1
-    elif iq_mode==0:
-        x=dac[:,0]+1j*dac[:,1]; dac0=int(row['dac_sample0'])
-    else: raise ValueError('unqualified DAC IQ formatting')
+    if iq_mode not in (0,2): raise ValueError('unqualified DAC IQ formatting')
+    # The capture taps the POST-formatter DAC AXIS words and raw ADC AXIS
+    # words (I in low 16 bits, Q in high 16 bits). Correlate that shared wire
+    # basis directly. Undoing only the DAC mode2 formatter conjugated/shifted
+    # one side while leaving the ADC side in its captured basis. The RF/bin
+    # phase convention is separate from this slow-model time calibration.
+    x=dac[:,0]+1j*dac[:,1]; dac0=int(row['dac_sample0'])
     y=adc[:,0]+1j*adc[:,1]; adc0=int(row['adc_sample0'])
     x=x-x.mean();y=y-y.mean()
     # Bounded direct lags avoid periodic FFT wraparound and use only overlap.
@@ -34,7 +37,7 @@ def estimate(row, *, iq_mode=2):
     distant=[v for i,v in enumerate(scores) if abs(i-peak)>8]
     ambiguity=gamma/max(distant,default=1)
     if peak in (0,len(scores)-1) or gamma<.90 or ambiguity<2:
-        raise ValueError('time mapping conditions not met: weak or ambiguous phase-coded tone peak')
+        raise ValueError(f'time mapping conditions not met: weak or ambiguous phase-coded tone peak (peak={gamma:.6f}, ratio={ambiguity:.6f}, lag={lag})')
     a,b,c=scores[peak-1:peak+2]
     fraction=.5*(a-c)/(a-2*b+c) if a-2*b+c else 0
     raw_offset=adc0-dac0+lag+fraction
@@ -77,7 +80,7 @@ def qualify(captures, chain_identity):
     code=round((first['raw_offset_ticks']+second['raw_offset_ticks'])/8)*4
     uncertainty=max(math.ceil(abs(v['raw_offset_ticks']-code)+1) for v in (first,second))
     if uncertainty>4: raise ValueError('combined mapping uncertainty exceeds four ticks')
-    record=dict(format='T510_TIME_MAPPING_V2',marker_id='PRBS15-x15-x14-1-seed32767-chip8-v1',capture_ids=[c['capture_id'] for c in captures],
+    record=dict(format=MAPPING_FORMAT,correlation_basis=CORRELATION_BASIS,marker_id='PRBS15-x15-x14-1-seed32767-chip8-v1',capture_ids=[c['capture_id'] for c in captures],
                 source_epoch=captures[0]['source_epoch'],chain_identity=chain_identity,
                 reference_adc=captures[0]['channels'][0]['adc'],source_to_adc_ticks=str(code),
                 uncertainty_ticks=uncertainty,estimates=estimates,

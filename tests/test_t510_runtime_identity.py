@@ -1,0 +1,60 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pytest
+
+from python import t510_control, t510_core_contract as contract, t510_correction, t510_gain
+from python.t510_fengine import T510FEngine, RegisterMap
+from python.t510_scaling import scaling_identity, qmc_settings
+from scripts import t510_runtime_identity as gate
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_current_artifact_matches_isolated_python_and_watchdog_defaults():
+    meta = json.loads((ROOT / 'config/t510/current_release.json').read_text())
+    result = gate.check(ROOT, meta)
+    assert result['status'] == 'PASS'
+    assert set(result['versions'].values()) == {0x1003a}
+    assert result['spec'] == {'version': 6, 'header_bytes': 256}
+    for key, value in (('core_version', '0x00010039'), ('spec_header_bytes', 192)):
+        with pytest.raises(ValueError):
+            gate.check(ROOT, dict(meta, **{key: value}))
+
+
+@pytest.mark.parametrize('version,packet_version,header', [(0x10038,4,160),(0x10039,5,192),(0x1003a,6,256)])
+def test_supported_header_and_gain_identities_preserve_exact_scale(version, packet_version, header):
+    assert contract.spec_contract(version) == {'version': packet_version, 'header_bytes': header}
+    rows = [dict(tile=t, block=b, qmc=qmc_settings()) for t in range(4) for b in range(2)]
+    gains = {'valid':True,'channels':[dict(adc=a,time_code=4096,spec_code=4096,dsa={'Attenuation':6.0,'DisableRTS':1}) for a in range(8)]}
+    actual = scaling_identity(version, 0x556, rows, gains)
+    current = scaling_identity(contract.CURRENT_CORE_VERSION, 0x556, rows, gains)
+    assert actual['ok'] and current['ok']
+    assert {k:v for k,v in actual.items() if k!='core_version'} == {k:v for k,v in current.items() if k!='core_version'}
+    core = object.__new__(T510FEngine);core.regs=RegisterMap();core.ctrl=Mock()
+    core.ctrl.read.side_effect=lambda address:version if address==core.regs.CORE_VERSION else 0
+    core.rfdc=SimpleNamespace(adc_tiles=[SimpleNamespace(blocks=[SimpleNamespace(DSA=gains['channels'][2*t+b]['dsa']) for b in range(2)]) for t in range(4)])
+    assert len(core.read_gain_settings()['channels'])==8
+
+
+@pytest.mark.parametrize('version', [0,0x1003b,0x10040])
+def test_unknown_current_header_never_defaults_to_an_old_format(version):
+    with pytest.raises(ValueError):contract.spec_contract(version)
+
+
+def test_controller_default_connects_new_core_and_rejects_wrong_identity():
+    core=Mock();core.read_status.return_value={'core_version':0x1003a}
+    with patch.object(t510_control,'T510FEngine',return_value=core):
+        controller=t510_control.FEngineController('/not-loaded.bit')
+        assert controller.connect(download=False)['core_version']==0x1003a
+        core.read_status.return_value={'core_version':0x10039}
+        with pytest.raises(RuntimeError,match='CORE_VERSION mismatch'):
+            controller.connect(download=False)
+
+
+def test_legacy_joint_tracking_stays_fenced_to_core39():
+    from python import t510_tracking
+    assert t510_tracking.CORE_VERSION==0x10039
+    assert t510_gain.CORE_VERSION==t510_correction.CORE_VERSION==contract.CURRENT_CORE_VERSION

@@ -2,18 +2,18 @@
 // Immutable frame metadata -> one coefficient per ADC and FFT bin each clock.
 // Metadata 0:255 is the v4 correction identity, 256:511 the v5 extension,
 // 512:767 signed Q16.16 residuals, 768:1279 centre phase, bit1280 dynamic.
-module science_spectral_coefficients (
+module science_spectral_coefficients #(parameter integer SIDE_W=1408) (
     input wire clk, rst_n, clear,
     input wire [255:0] s_data, input wire [11:0] s_bin,
-    input wire [1407:0] s_side, input wire s_valid, s_last,
+    input wire [SIDE_W-1:0] s_side, input wire s_valid, s_last,
     output wire [255:0] m_data, output wire [11:0] m_bin,
-    output wire [1407:0] m_side, output wire m_valid, m_last,
+    output wire [SIDE_W-1:0] m_side, output wire m_valid, m_last,
     output wire [143:0] coefficients_re, coefficients_im
 );
     localparam integer DELAY=29;
     logic [255:0] data_pipe[0:DELAY-1];
     logic [11:0] bin_pipe[0:DELAY-1];
-    logic [1407:0] side_pipe[0:DELAY-1];
+    logic [SIDE_W-1:0] side_pipe[0:DELAY-1];
     logic [DELAY-1:0] last_pipe;
     logic ingress_valid, valid0, valid1;
     wire [7:0] coefficient_valid;

@@ -10,6 +10,7 @@ module tb_time_udp_cmac512;
     localparam logic [63:0] SAMPLE0_SECOND = SAMPLE0_BASE + 64'd256;
 
     logic s_clk = 1'b0;
+    logic s_clock_run = 1'b1;
     logic m_clk = 1'b0;
     logic s_rst_n = 1'b0;
     logic m_rst_n = 1'b0;
@@ -71,7 +72,7 @@ module tb_time_udp_cmac512;
     integer restart_last_before = 0;
     integer restart_timeout = 0;
 
-    always #5 s_clk = ~s_clk;
+    always #5 if(s_clock_run)s_clk = ~s_clk;
     always #3 m_clk = ~m_clk;
 
     function automatic [1023:0] make_payload(input integer packet_idx, input integer beat_idx);
@@ -256,7 +257,9 @@ module tb_time_udp_cmac512;
     end
 
     integer flow_idx;
+    `include "tb_ip_checksum_vectors.svh"
     initial begin
+        check_ip_checksum_vectors();
         for (flow_idx = 0; flow_idx < 8; flow_idx = flow_idx + 1) begin
             endpoint_ip_vec[flow_idx*32 +: 32] = 32'h0a00_0110;
             endpoint_mac_vec[flow_idx*48 +: 48] = 48'h08c0_ebd5_95b2;
@@ -367,13 +370,14 @@ module tb_time_udp_cmac512;
         m_tready = 1'b0;
         `TB_CHECK_EQ(last_count, restart_last_before, "partial TIME frame has no tlast before clear")
 
-        @(negedge s_clk);
-        s_clear = 1'b1;
-        m_clear = 1'b1;
-        repeat (4) @(posedge s_clk);
-        @(negedge s_clk);
-        s_clear = 1'b0;
-        m_clear = 1'b0;
+        // Short read-side clear while the write clock is stopped must
+        // reset both FIFO contents AND packet ownership, not just the pins.
+        @(negedge s_clk);s_clock_run=0;
+        #0.3;m_clear=1;#0.4;m_clear=0;
+        repeat(20)@(posedge m_clk);
+        `TB_CHECK(!m_tvalid,"no old packet during stopped-write-clock clear")
+        `TB_CHECK(!s_tready,"write permission remains revoked until reset handshake")
+        s_clock_run=1;
         repeat (8) @(posedge s_clk);
         @(negedge m_clk);
         m_tready = 1'b1;

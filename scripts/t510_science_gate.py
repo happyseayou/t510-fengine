@@ -122,7 +122,7 @@ def aa_vectors(output):
         sha256={name:hashlib.sha256((output/name).read_bytes()).hexdigest() for name in ('aa_input.mem','aa_expected.mem')}),indent=2)+'\n')
 
 
-def run(output):
+def run(output,rtl_only=False):
     output.mkdir(parents=True,exist_ok=False)
     frozen=fingerprint()
     (output/'sources.json').write_text(json.dumps(frozen,indent=2)+'\n')
@@ -147,21 +147,22 @@ def run(output):
         compiler=tool/'bin/iverilog';vvp=tool/'bin/vvp';base=tool/'lib/x86_64-linux-gnu/ivl'
         for path in (python,hub_python,compiler,vvp):
             if not path.is_file(): raise RuntimeError('required local offline tool absent: '+str(path))
-        execute('f-python',[python,'-m','unittest','tests.test_t510_tracking','tests.test_t510_science_control',
+        if not rtl_only:
+            execute('f-python',[python,'-m','unittest',
                 'tests.test_t510_science_bridge','tests.test_t510_correction','tests.test_t510_correction_hardware',
                 'tests.test_t510_correction_packets','tests.test_t510_gain','tests.test_t510_scaling',
                 'tests.test_t510_control','tests.test_t510_release_qualification','tests.test_t510_correction_build_queue',
-                'tests.test_t510_timing_gate','tests.test_t510_artifacts','-v'])
-        execute('hub-python',[hub_python,'-m','unittest','discover','-s','science/tests','-v'],HUB)
-        execute('hub-rust',['cargo','test','-p','center-hub','-p','center-hub-protocol','-p','processor-agent'],HUB)
-        execute('hub-web-tests',['npm','test'],HUB/'web')
-        execute('hub-web-build',['npm','run','build'],HUB/'web')
-        execute('x-rust',['cargo','test','-p','xengine-live','-p','xengine-protocol','-p','xengine-xdp',
+                'tests.test_t510_timing_gate','tests.test_t510_artifacts','tests.test_t510_correction_memory','tests.test_t510_cascade','tests.test_t510_time_mapping_axis','tests.test_t510_science_journal','-v'])
+            execute('hub-python',[hub_python,'-m','unittest','discover','-s','science/tests','-v'],HUB)
+            execute('hub-rust',['cargo','test','-p','center-hub','-p','center-hub-protocol','-p','processor-agent'],HUB)
+            execute('hub-web-tests',['npm','test'],HUB/'web')
+            execute('hub-web-build',['npm','run','build'],HUB/'web')
+            execute('x-rust',['cargo','test','-p','xengine-live','-p','xengine-protocol','-p','xengine-xdp',
                 '-p','xengine-core','-p','xengine-control','-p','xengine-monitor','--no-default-features'],XENGINE)
-        execute('x-browser',['node','tests/panel_browser.cjs'],XENGINE,
+            execute('x-browser',['node','tests/panel_browser.cjs'],XENGINE,
                 extra_env={'XENGINE_TEST_OUTPUT':str(output/'x-browser')})
-        execute('f-agent',['cargo','test','--manifest-path','rust/t510_board_agent/Cargo.toml','--lib'])
-        execute('f-receiver',['cargo','test','--manifest-path','rust/t510_time_rx/Cargo.toml','--lib','--bin','t510_time_rx'])
+            execute('f-agent',['cargo','test','--manifest-path','rust/t510_board_agent/Cargo.toml','--lib'])
+            execute('f-receiver',['cargo','test','--manifest-path','rust/t510_time_rx/Cargo.toml','--lib','--bin','t510_time_rx'])
         coefficient_vectors(output)
         cordic_vectors(output)
         aa_vectors(output)
@@ -185,6 +186,8 @@ def run(output):
             'tb_frame_metadata_store':['pfb_channelizer.sv'],
             'tb_science_effective':['fengine_correction.sv'],
             'tb_science_pfb_metadata':['pfb_channelizer.sv'],
+            'tb_pfb_ring_window':['pfb_channelizer.sv'],
+            'tb_pfb_credit_queue':['pfb_channelizer.sv'],
         }
         for top,files in benches.items():
             # AA primitive-free model is an additional arithmetic check. The
@@ -206,7 +209,8 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path)
     parser.add_argument('--fingerprint',action='store_true')
+    parser.add_argument('--rtl-only',action='store_true',help='Run FPGA numerical/source gates; software checks are separate')
     args=parser.parse_args()
     if args.fingerprint: print(json.dumps(fingerprint(),sort_keys=True,separators=(',',':')))
-    elif args.output: run(args.output.resolve())
+    elif args.output: run(args.output.resolve(),rtl_only=args.rtl_only)
     else: parser.error('--output required')

@@ -15,26 +15,84 @@ import time
 from . import t510_tracking as tr
 from .t510_science_source import WAVEFORM_ID, MARKER_ID, PEAK_ADU
 from .t510_science_wire import make_load, encode_segment, uint
+from .t510_time_mapping import MAPPING_FORMAT, CORRELATION_BASIS
 
 ENVELOPE = {'owner_id', 'owner_generation', 'operation_id', 'observation_id', 'expected_board_id'}
 SOURCE = 0xE700
 CAPTURE = 0xE800
+SOURCE_CLOCK_ANCHOR = 'T510_SOURCE_CLOCK_ANCHOR_V1'
 
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
-def save(path, value):
+def _atomic_save(path, raw):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.pending')
     with temp.open('w') as out:
-        out.write(canonical(value)); out.flush(); os.fsync(out.fileno())
+        out.write(raw); out.flush(); os.fsync(out.fileno())
     os.replace(temp, path)
     fd = os.open(path.parent, os.O_DIRECTORY)
     try: os.fsync(fd)
     finally: os.close(fd)
+
+
+def _record_path(journal_path, digest):
+    if (not isinstance(digest, str) or len(digest) != 64 or
+            any(c not in '0123456789abcdef' for c in digest)):
+        raise RuntimeError('invalid science operation evidence digest')
+    journal = Path(journal_path)
+    return journal.with_name(journal.name + '.records') / (digest + '.json')
+
+
+def operation_result(journal_path, record):
+    """Replay the original result, verifying any separately sealed evidence."""
+    reference = record.get('record_ref')
+    if reference is None:
+        return record['result']  # Existing inline journals remain readable.
+    path = _record_path(journal_path, reference['sha256'])
+    raw = path.read_bytes()
+    if (len(raw) != reference['bytes'] or
+            hashlib.sha256(raw).hexdigest() != reference['sha256']):
+        raise RuntimeError('science operation evidence checksum mismatch')
+    actual = json.loads(raw)
+    if (actual.get('state') != 'DONE' or actual.get('sha256') != record['sha256'] or
+            any(actual.get(k) != record.get(k) for k in ('action', 'command'))):
+        raise RuntimeError('science operation evidence identity mismatch')
+    return actual['result']
+
+
+def save(path, value):
+    """Publish small transaction indices after immutable DONE evidence is durable.
+
+    Rewriting every historical hardware snapshot on each model load/STOP makes
+    control latency grow with uptime. Keep all exact requests/results in sealed
+    files instead. Unknown/in-progress operations stay inline and never replay.
+    Migration occurs only on a guarded write; reads do not change old journals.
+    """
+    index = dict(value)
+    for table in ('operations', 'legacy_operations'):
+        if table not in value:
+            continue
+        index[table] = dict(value[table])
+        for operation, record in value[table].items():
+            if record.get('state') != 'DONE' or 'record_ref' in record:
+                continue
+            raw = canonical(record)
+            encoded = raw.encode()
+            digest = hashlib.sha256(encoded).hexdigest()
+            evidence = _record_path(path, digest)
+            if not evidence.exists():
+                _atomic_save(evidence, raw)
+            elif evidence.read_bytes() != encoded:
+                raise RuntimeError('science operation evidence checksum mismatch')
+            index[table][operation] = {
+                k: record[k] for k in ('sha256', 'state', 'action', 'command') if k in record
+            }
+            index[table][operation]['record_ref'] = {'sha256': digest, 'bytes': len(encoded)}
+    _atomic_save(path, canonical(index))
 
 
 def load(path):
@@ -67,7 +125,8 @@ def tracking_status(core, journal_path):
 
 
 def source_status(core):
-    if int(core.ctrl.read(0)) != tr.CORE_VERSION:
+    version=int(core.ctrl.read(0))
+    if version not in (tr.CORE_VERSION,0x0001003a):
         return dict(state='UNSUPPORTED', supported=False)
     c = core.ctrl
     if int(c.read(SOURCE)) != 0x53524331: raise RuntimeError('source aperture identity mismatch')
@@ -77,7 +136,8 @@ def source_status(core):
     source_wait(core, expected_ack=(handshake^2)&2)
     if int(c.read(SOURCE+124))!=WAVEFORM_ID: raise RuntimeError('tone waveform identity mismatch')
     return dict(supported=True, kind='tone', marker_active=bool(c.read(SOURCE+8)&512), marker_id=MARKER_ID, amplitude_percent=((int(c.read(SOURCE+0xd8))>>4)&65535)*100/8192, peak_adu=(int(c.read(SOURCE+0xd8))>>4)&65535, status=int(c.read(SOURCE+8)), errors=int(c.read(SOURCE+12)),
-                core_version='0x00010039',flags=int(c.read(SOURCE+0xd8))&15, rms_adu=(int(c.read(SOURCE+0xd8))>>4)&65535,
+                core_version=f'0x{version:08x}',flags=int(c.read(SOURCE+0xd8))&15, rms_adu=(int(c.read(SOURCE+0xd8))>>4)&65535,
+                sky_time_mapping_id=str(tr.read_u64(c,SOURCE+0xf8)) if version==0x0001003a else None,
                 source_epoch=str(tr.read_u64(c, SOURCE+0xb4)),
                 dac_origin=str(tr.read_u64(c, SOURCE+0xac)), adc_origin=str(tr.read_u64(c, SOURCE+0xbc)),
                 source_to_adc_ticks=str((tr.read_u64(c,SOURCE+0xc4)+(1<<63))%(1<<64)-(1<<63)),
@@ -108,6 +168,64 @@ def source_command(core, command):
     result=source_status(core)
     if result['errors']!=before: raise RuntimeError('source hardware rejected command')
     return result
+
+
+class ScienceVerificationError(RuntimeError):
+    def __init__(self, message, diagnostics):
+        super().__init__(message)
+        self.diagnostics=diagnostics
+
+
+def source_clock_snapshot(core):
+    # The hardware counter is latched somewhere inside this bounded call.
+    # Never pair an old snapshot with a timestamp taken after model fitting,
+    # RFDC readback or hashing: those operations may take seconds.
+    start=time.monotonic_ns()
+    source=source_status(core)
+    end=time.monotonic_ns()
+    if not 0 <= end-start <= 100_000_000:
+        raise ScienceVerificationError('source clock snapshot acquisition is unbounded',
+                                       dict(start_ns=str(start),end_ns=str(end)))
+    return source,dict(format=SOURCE_CLOCK_ANCHOR,host_start_ns=str(start),host_end_ns=str(end),
+                       raw_sample0=source['raw_sample0'])
+
+
+def verify_source_clock_continuity(mapping, current):
+    anchor=mapping.get('source_clock_anchor',{})
+    if anchor.get('format')!=SOURCE_CLOCK_ANCHOR:
+        raise RuntimeError('source clock anchor contract changed; requalify time mapping')
+    old_start=int(anchor['host_start_ns']);old_end=int(anchor['host_end_ns'])
+    start=int(current['host_start_ns']);end=int(current['host_end_ns'])
+    ticks=int(current['raw_sample0'])-int(anchor['raw_sample0'])
+    lower=(start-old_end)/1e9;upper=(end-old_start)/1e9
+    elapsed=(lower+upper)/2
+    # Retain the existing 100ms / 100ppm clock-continuity allowance, accounting
+    # separately for the measured uncertainty of the two snapshot acquisitions.
+    allowance=max(.1,elapsed*1e-4)
+    evidence=dict(counter_elapsed_ticks=str(ticks),counter_elapsed_seconds=ticks/320e6,
+                  host_elapsed_min_seconds=lower,host_elapsed_max_seconds=upper,
+                  allowance_seconds=allowance,anchor=anchor,current=current)
+    if (not 0<=old_end-old_start<=100_000_000 or not 0<=end-start<=100_000_000 or
+            start<old_end or ticks<0 or not lower-allowance<=ticks/320e6<=upper+allowance):
+        raise ScienceVerificationError('DAC counter continuity could not be verified',evidence)
+    return evidence
+
+
+def require_source_prewarm(core, expected_epoch=None):
+    """Config acknowledgement is distinct from healthy output; never retry a fault."""
+    deadline=time.monotonic()+1
+    while True:
+        actual=source_status(core)
+        flags=actual['status']
+        if expected_epoch is not None and actual['source_epoch']!=str(expected_epoch):
+            raise ScienceVerificationError('source epoch changed during prewarm',actual)
+        if flags & (8|16|256):
+            raise ScienceVerificationError(f'source prewarm invalid: status=0x{flags:x}',actual)
+        if flags&1 and flags&64 and not flags&128:
+            return actual
+        if time.monotonic()>deadline:
+            raise ScienceVerificationError('source prewarm did not produce valid history',actual)
+        time.sleep(.001)
 
 
 def chain_identity(core, journal_state=None):
@@ -194,20 +312,26 @@ def install_mapping(core,mapping):
 
 
 def execute(core, journal_path, action, body):
-    if set(body) < ENVELOPE or not ENVELOPE <= set(body): raise ValueError('missing science owner/operation envelope')
+    version=int(core.ctrl.read(0))
+    envelope=ENVELOPE|({'session_id'} if version==0x0001003a else set())
+    if set(body) < envelope or not envelope <= set(body): raise ValueError('missing science owner/operation envelope')
     for key in ('owner_id', 'operation_id', 'observation_id'):
         if not isinstance(body[key],str) or not 1<=len(body[key])<=160: raise ValueError('invalid '+key)
     if uint(body['owner_generation'])==0: raise ValueError('owner generation must be nonzero')
     if type(body['expected_board_id']) is not int or body['expected_board_id'] != int(core.ctrl.read(core.regs.BOARD_ID)):
         raise ValueError('science board identity mismatch')
-    if int(core.ctrl.read(0)) != tr.CORE_VERSION: raise RuntimeError('continuous science requires core 0x00010039')
+    if version!=tr.CORE_VERSION and not (version==0x0001003a and action in ('timing-marker','timing-capture','timing-qualify','timing-reuse')): raise RuntimeError('legacy joint model operations require core39; core3a uses independent endpoints')
+    if version==0x0001003a and uint(body['session_id'])==0:raise ValueError('source session identity')
+    if version==0x0001003a and body['session_id']!=source_status(core)['source_epoch']:
+        raise RuntimeError('timing operation source session differs from actual epoch')
     owner = {key: body[key] for key in ('owner_id','owner_generation','observation_id')}
+    if version==0x0001003a:owner['session_id']=body['session_id']
     state = load(journal_path)
     digest = hashlib.sha256(canonical({'action':action,'body':body}).encode()).hexdigest()
     prior = state['operations'].get(body['operation_id'])
     if prior:
         if prior['sha256'] != digest: raise ValueError('operation ID reused with different request')
-        if prior['state']=='DONE': return prior['result']
+        if prior['state']=='DONE': return operation_result(journal_path, prior)
         raise RuntimeError('operation outcome unknown; read hardware state and reconcile before new write')
     if state.get('owner') not in (None, owner): raise RuntimeError('science observation owned by another controller')
     if state.get('state') in ('MUTATING','UNKNOWN','FAULT') and action != 'tracking-cancel':
@@ -215,10 +339,13 @@ def execute(core, journal_path, action, body):
     # Validate complete requests before acquiring ownership or mutating hardware.
     encoded = None
     if action=='tracking-load':
-        expected = ENVELOPE | {'format','plan_tag','configuration_crc32','sample_rate_msps','segments'}
+        expected = envelope | {'format','plan_tag','configuration_crc32','sample_rate_msps','segments'}
         if set(body)!=expected or body['format']!=tr.FORMAT: raise ValueError('invalid tracking load fields/format')
         make_load(body['segments'],body['plan_tag'],body['configuration_crc32'],body['sample_rate_msps'],{})
         encoded=[encode_segment(s,body['plan_tag'],body['configuration_crc32'],body['sample_rate_msps']) for s in body['segments']]
+        # A dead source makes the joint queue terminal. Refuse before the first
+        # model write instead of later misreporting zero accepted words as CRC.
+        require_source_prewarm(core)
         hw=tr.status(core)
         f_used=(hw['published']-hw['f_consumed'])&63
         s_used=(hw['published']-hw['source_consumed'])&63
@@ -226,14 +353,14 @@ def execute(core, journal_path, action, body):
         if int(body['segments'][0]['model_reference_sample0']) != int(hw['queued_until_offset']):
             raise ValueError('load is not consecutive with hardware queue')
     elif action=='tracking-commit':
-        if set(body)!=ENVELOPE|{'plan_tag','apply'} or body['apply']!='next_frame':
+        if set(body)!=envelope|{'plan_tag','apply'} or body['apply']!='next_frame':
             raise ValueError('only next future common frame apply is supported')
         uint(body['plan_tag'])
     elif action=='tracking-cancel':
-        if set(body)!=ENVELOPE|{'plan_tag'}: raise ValueError('invalid cancel fields')
+        if set(body)!=envelope|{'plan_tag'}: raise ValueError('invalid cancel fields')
         uint(body['plan_tag'])
     elif action=='source-configure':
-        expected=ENVELOPE|{'kind','rf_center_hz','rf_frequency_hz','amplitude_percent','wiring_id','expected_source_epoch'}
+        expected=envelope|{'kind','rf_center_hz','rf_frequency_hz','amplitude_percent','wiring_id','expected_source_epoch'}
         if set(body)!=expected: raise ValueError('invalid source configuration fields')
         if not isinstance(body['wiring_id'],str) or not body['wiring_id']: raise ValueError('declared wiring identity required')
         if body['kind']!='tone': raise ValueError('current hardware supports tone only; broadband is not implemented')
@@ -251,23 +378,32 @@ def execute(core, journal_path, action, body):
                 or any(sum(v['kind']==kind for v in used)<8 for kind in ('adc','dac'))):
             raise RuntimeError('RFDC readback does not establish the required eight-input 200 MHz centre')
     elif action=='timing-marker':
-        if set(body)!=ENVELOPE|{'enabled','expected_source_epoch'} or type(body['enabled']) is not bool: raise ValueError('invalid marker request')
+        if set(body)!=envelope|{'enabled','expected_source_epoch'} or type(body['enabled']) is not bool: raise ValueError('invalid marker request')
         if source_status(core)['source_epoch']!=body['expected_source_epoch']: raise RuntimeError('stale source epoch')
-        if tr.status(core)['state'] in ('QUEUED','ACTIVE'): raise RuntimeError('marker requires observation stopped')
+        if version==0x0001003a:
+            from .t510_independent_control import status as independent_status
+            queue=independent_status(core,'source')
+            if queue['armed'] or queue['active']:raise RuntimeError('marker requires source model stopped')
+        elif tr.status(core)['state'] in ('QUEUED','ACTIVE'): raise RuntimeError('marker requires observation stopped')
     elif action=='timing-capture':
-        if set(body)!=ENVELOPE|{'channels','samples'}: raise ValueError('invalid timing capture fields')
+        if set(body)!=envelope|{'channels','samples'}: raise ValueError('invalid timing capture fields')
         if not isinstance(body['channels'],list) or not 1<=len(body['channels'])<=8 or len(set(body['channels']))!=len(body['channels']) or any(type(v)is not int or not 0<=v<8 for v in body['channels']):
             raise ValueError('capture channels must be 1..8 distinct ADC indices')
         if type(body['samples'])is not int or not 4<=body['samples']<=4096 or body['samples']%4: raise ValueError('capture size must be 4..4096, multiple of four')
     elif action=='timing-qualify':
-        if set(body)!=ENVELOPE|{'capture_ids','expected_source_epoch'}: raise ValueError('invalid timing qualification fields')
+        if set(body)!=envelope|{'capture_ids','expected_source_epoch'}: raise ValueError('invalid timing qualification fields')
         if not isinstance(body['capture_ids'],list) or len(body['capture_ids'])!=2 or len(set(body['capture_ids']))!=2: raise ValueError('two distinct captures required')
         if any(v not in state.get('captures',{}) for v in body['capture_ids']): raise ValueError('capture identity not found')
         uint(body['expected_source_epoch'])
     elif action=='timing-reuse':
-        if set(body)!=ENVELOPE|{'time_mapping_id','expected_source_epoch'}: raise ValueError('invalid mapping reuse fields')
+        if set(body)!=envelope|{'time_mapping_id','expected_source_epoch'}: raise ValueError('invalid mapping reuse fields')
         uint(body['time_mapping_id']);uint(body['expected_source_epoch'])
         if body['time_mapping_id'] not in state.get('time_mappings',{}): raise ValueError('qualified time mapping not found')
+        previous_mapping=state['time_mappings'][body['time_mapping_id']]
+        if previous_mapping.get('format')!=MAPPING_FORMAT or previous_mapping.get('correlation_basis')!=CORRELATION_BASIS:
+            raise RuntimeError('time mapping estimator basis changed; requalify time mapping')
+        if previous_mapping.get('source_clock_anchor',{}).get('format')!=SOURCE_CLOCK_ANCHOR:
+            raise RuntimeError('source clock anchor contract changed; requalify time mapping')
     else:
         raise ValueError('unknown science operation')
     record=dict(sha256=digest,state='MUTATING',action=action,request=body)
@@ -293,6 +429,7 @@ def execute(core, journal_path, action, body):
             result=source_command(core,1)
             if result['source_epoch']!=str(epoch) or result['peak_adu']!=PEAK_ADU or result['baseband_frequency_hz']!=body['rf_frequency_hz']-body['rf_center_hz']:
                 raise RuntimeError('source epoch/frequency/amplitude did not apply')
+            result=require_source_prewarm(core,epoch)
             state.pop('plan_tag',None);state['source_configuration']=body
         elif action=='timing-marker':
             result=source_command(core,32 if body['enabled'] else 64)
@@ -313,28 +450,36 @@ def execute(core, journal_path, action, body):
                     captures.append(json.loads(raw))
                 if any(v['source_epoch']!=before['source_epoch'] for v in captures): raise RuntimeError('capture source epoch does not match live source')
                 mapping=qualify(captures,chain_identity(core,state))
-                mapping['qualified_source_raw_sample0']=before['raw_sample0']
-                mapping['qualified_monotonic_ns']=str(time.monotonic_ns())
+                sampled,anchor=source_clock_snapshot(core)
+                if sampled['source_epoch']!=body['expected_source_epoch']:
+                    raise RuntimeError('source epoch changed while qualifying time mapping')
+                mapping['source_clock_anchor']=anchor
+                mapping['qualified_source_raw_sample0']=anchor['raw_sample0']
+                mapping['qualified_monotonic_ns']=str((int(anchor['host_start_ns'])+int(anchor['host_end_ns']))//2)
                 mapping['boot_id']=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
                 state.setdefault('time_mappings',{})[mapping['time_mapping_id']]=mapping
             else:
                 mapping=state['time_mappings'][body['time_mapping_id']]
                 if mapping['chain_identity']!=chain_identity(core,state) or mapping['boot_id']!=Path('/proc/sys/kernel/random/boot_id').read_text().strip():
                     raise RuntimeError('physical signal chain or boot identity changed; requalify time mapping')
-                elapsed=(time.monotonic_ns()-int(mapping['qualified_monotonic_ns']))/1e9
-                ticks=int(before['raw_sample0'])-int(mapping['qualified_source_raw_sample0'])
-                if ticks<0 or abs(ticks/320e6-elapsed)>max(.1,elapsed*1e-4):
-                    raise RuntimeError('DAC counter continuity could not be verified')
+                sampled,anchor=source_clock_snapshot(core)
+                if sampled['source_epoch']!=body['expected_source_epoch']:
+                    raise RuntimeError('source epoch changed while reusing time mapping')
+                continuity=verify_source_clock_continuity(mapping,anchor)
             actual=install_mapping(core,mapping)
             state['active_time_mapping_id']=mapping['time_mapping_id']
             result=dict(mapping=mapping,source=actual,visibility_baseline_transferred=False)
+            if action=='timing-reuse': result['counter_continuity']=continuity
         elif action=='tracking-load':
             errors=int(c.read(tr.ERRORS))
             for model in encoded:
                 c.write(tr.COMMAND,1)
                 for word in model['words']: c.write(tr.DATA,word)
-                if int(c.read(tr.LOADED))!=144 or int(c.read(tr.ACTUAL_CRC))!=model['crc32']:
-                    raise RuntimeError('hardware model count/CRC mismatch')
+                loaded=int(c.read(tr.LOADED));actual_crc=int(c.read(tr.ACTUAL_CRC))
+                if loaded!=144 or actual_crc!=model['crc32']:
+                    diagnostics=dict(loaded_words=loaded,expected_words=144,actual_crc32=actual_crc,
+                        expected_crc32=model['crc32'],hardware_errors=int(c.read(tr.ERRORS)),source=source_status(core))
+                    raise ScienceVerificationError(f'hardware model rejected/incomplete: words={loaded}/144, CRC=0x{actual_crc:08x}/0x{model["crc32"]:08x}',diagnostics)
                 c.write(tr.EXPECTED_CRC,model['crc32']); c.write(tr.COMMAND,2)
                 if int(c.read(tr.ERRORS))!=errors: raise RuntimeError('hardware rejected model segment')
             c.write(tr.COMMAND,3)
@@ -388,7 +533,7 @@ def execute(core, journal_path, action, body):
                     raise RuntimeError('tracking cancellation did not acknowledge on both execution clocks')
                 time.sleep(.001)
             state['owner']=None
-        if result is None: result=tr.status(core)
+        if result is None: result=source_status(core) if version==0x0001003a else tr.status(core)
         state['state']='CANCELLED' if action=='tracking-cancel' else 'VERIFIED'
         response=dict(result,operation_id=body['operation_id'],owner=owner)
         record.update(state='DONE',result=response)
@@ -396,6 +541,7 @@ def execute(core, journal_path, action, body):
         return response
     except Exception as exc:
         state['state']='UNKNOWN'; record.update(state='UNKNOWN',error=str(exc))
+        if isinstance(exc,ScienceVerificationError):record['diagnostics']=exc.diagnostics
         save(journal_path,state)
         # No automatic reconfiguration or old-component fallback. The partial
         # transaction and checksum are retained for a controlled recovery.

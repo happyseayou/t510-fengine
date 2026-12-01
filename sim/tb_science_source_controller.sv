@@ -12,7 +12,7 @@ module tb_science_source_controller;
     wire[1023:0]data;wire[63:0]data_sample0,data_epoch,raw_counter,invalid_start_adc,invalid_until_adc;
     wire calibrating;
     wire data_valid,history_short,selected,active,expired,time_invalid,saturated;
-    wire[255:0]saturation_counts;
+    wire[255:0]saturation_counts;wire[255:0]applied_identity;
     logic[31:0]memory[0:8191];
     science_source_controller #(.MIN_MAP_LEAD_TICKS(64'd128)) dut(.*);
     // Independent peer for the production three-clock model RAM interface.

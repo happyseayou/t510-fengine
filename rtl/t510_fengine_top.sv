@@ -104,6 +104,7 @@ module t510_fengine_top (
     output wire [15:0]  dac_tone_mode_vec,
     output wire [31:0]  dac_phase_epoch,
     input wire source_model_clk,
+    input wire [255:0] source_applied_identity,
     input wire source_calibrating,
     input wire [12:0] source_model_rd_addr,
     output wire [31:0] source_model_rd_data,
@@ -125,6 +126,9 @@ module t510_fengine_top (
     output wire         irq
 );
 
+    localparam integer CORRECTION_EXTRA_W=1856;
+    localparam integer CORRECTION_SIDE_W=CORRECTION_EXTRA_W+64;
+    localparam integer SPEC_SIDE_W=1216;
     localparam [1:0] MODE_SPEC     = 2'd0;
     localparam [1:0] MODE_TIME     = 2'd1;
     localparam [1:0] MODE_DUAL     = 2'd2;
@@ -474,6 +478,22 @@ module t510_fengine_top (
     wire [7:0] tracking_wr_addr, tracking_rd_addr;
     wire [31:0] tracking_wr_data, tracking_rd_data;
     wire [3:0] tracking_wr_strb;
+    wire independent_wr_en;
+    wire [15:0] independent_wr_addr,independent_rd_addr;
+    wire [31:0] independent_wr_data;
+    wire [3:0] independent_wr_strb;
+    wire [5:0] receiver_published_gray;
+    wire receiver_arm_toggle,receiver_cancel_toggle,receiver_reset_toggle;
+    wire independent_pps_time_valid;
+    wire receiver_loopback,receiver_time_valid,receiver_context_valid;
+    wire [447:0] receiver_context;
+    wire [319:0] source_query_identity;
+    wire source_query_found,source_status_fresh,source_status_fault;
+    wire [255:0] source_applied_status;
+    wire [CORRECTION_EXTRA_W-1:0] provenance_extra;
+    logic [CORRECTION_EXTRA_W-1:0] static_extra;
+    wire context_binding_valid=receiver_time_valid && receiver_context_valid && receiver_context[328]==receiver_loopback;
+
     wire [12:0] tracking_read_addr;
     wire [31:0] tracking_read_data;
     wire [5:0] tracking_consumed_gray;
@@ -489,11 +509,11 @@ module t510_fengine_top (
     wire [31:0] tracking_crc;
     (* ASYNC_REG="TRUE" *) logic [1:0] correction_rate_meta, correction_rate_mode;
     wire pfb_spec_cmac_tvalid, pfb_spec_cmac_tready;
-    wire [1343:0] delayed_spec_extra, corrected_spec_extra;
-    wire [1343:0] qualified_delayed_extra,source_qualified_extra;
+    wire [CORRECTION_EXTRA_W-1:0] delayed_spec_extra, corrected_spec_extra;
+    wire [CORRECTION_EXTRA_W-1:0] qualified_delayed_extra,source_qualified_extra,guarded_source_extra;
     logic correction_receive_fault;
     logic [31:0] correction_drop_previous;
-    wire [1343:0] spec_feng_cdc_extra,spec_feng_cmac_extra;
+    wire [CORRECTION_EXTRA_W-1:0] spec_feng_cdc_extra,spec_feng_cmac_extra;
     wire delayed_spec_valid, delayed_spec_ready;
     // Equal-latency reset leaves keep all interacting CMAC-domain modules
     // aligned, while removing the raw reset from their wide control fanout.
@@ -502,20 +522,30 @@ module t510_fengine_top (
         .clk(cmac_tx_clk),.raw_rst_n(cmac_tx_rst_n),.local_rst_n(cmac_local_rst_n));
     // Leaves: 0=source_guard, 1=tracking_status, 2=time_ring, 3=time_slice, 4=control, 5=packet_config, 6=gain, 7=input_cdc, 8=input_slice, 9=rate, 10=snapshot, 11=model_reader, 12=model, 13=ingress, 14=delay, 15=pfb, 16=output_cdc, 17=spec_packet_cdc, 18=time_packet_cdc, 19=mux, 20=output_slice
 
-    feng_source_validity_guard u_source_validity_guard (
+    feng_source_validity_guard #(.EXTRA_W(CORRECTION_EXTRA_W)) u_source_validity_guard (
         .clk(clk),.rst_n(rst_n),.calibrating(source_calibrating),
         .accepted(delayed_spec_valid && delayed_spec_ready),
-        .s_extra(delayed_spec_extra),.m_extra(source_qualified_extra)
+        .s_extra(delayed_spec_extra),.m_extra(guarded_source_extra)
     );
-    logic [1343:0] tracking_extra;
+    assign source_qualified_extra=delayed_spec_extra[1832] ? guarded_source_extra : delayed_spec_extra;
+    independent_status_cdc u_source_applied_snapshot (
+        .source_clk(source_model_clk),.source_rst_n(rst_n),.source_status(source_applied_identity),
+        .adc_clk(clk),.adc_rst_n(rst_n),.status(source_applied_status),.fresh(source_status_fresh),.fault(source_status_fault));
+    independent_metadata u_independent_metadata (
+        .s_extra(source_qualified_extra),.source_found(source_query_found),.source_identity(source_query_identity),
+        .source_status(source_applied_status),.source_status_fresh(source_status_fresh),.m_extra(provenance_extra));
+    logic [CORRECTION_EXTRA_W-1:0] tracking_extra;
     logic [63:0] tracking_last_frame, tracking_output_id, tracking_live_id;
     (* ASYNC_REG="TRUE" *) logic [2:0] tracking_time_sync;
     (* ASYNC_REG="TRUE" *) logic [1:0] science_stop_sync;
     (* ASYNC_REG="TRUE" *) logic [2:0] source_fault_meta, source_fault_sync;
     logic [63:0] source_invalid_start_meta, source_invalid_start_sync, source_invalid_until_meta, source_invalid_until_sync;
     logic [63:0] source_epoch_meta, source_epoch_sync;
-    wire science_stop=correction_receive_fault || tracking_expired || tracking_time_invalid ||
-        ((tracking_armed || tracking_active) && (source_fault_sync[0] || source_fault_sync[1]));
+    wire binding_fault=tracking_ready && (tracking_source_epoch!=receiver_context[0+:64] || tracking_source_id!=receiver_context[64+:64]);
+    wire science_stop=correction_receive_fault || tracking_expired || tracking_time_invalid || binding_fault ||
+        (spec_enable && !context_binding_valid) ||
+        (receiver_loopback && (tracking_armed || tracking_active || spec_enable) &&
+            (!source_status_fresh || source_fault_sync[0] || source_fault_sync[1] || source_applied_status[196]));
     wire tracking_selected=(tracking_armed || tracking_active || tracking_expired || tracking_time_invalid) && tracking_frame_sample0>=tracking_origin;
     function automatic signed [31:0] tracking_fine(input signed [31:0] code);
         reg round_up;
@@ -537,7 +567,7 @@ module t510_fengine_top (
             source_invalid_until_meta<=0; source_invalid_until_sync<=0;
             tracking_last_frame<=0; tracking_live_id<=0;
         end else begin
-            tracking_time_sync<={tracking_time_sync[1:0],ref_lock_in && rfdc_ready_in};
+            tracking_time_sync<={tracking_time_sync[1:0],receiver_time_valid && context_binding_valid};
             source_fault_meta<={source_saturated === 1'b1,source_time_invalid === 1'b1,source_expired === 1'b1};
             source_fault_sync<=source_fault_meta;source_epoch_meta<=source_current_epoch;source_epoch_sync<=source_epoch_meta;
             source_invalid_start_meta<=source_invalid_start_adc; source_invalid_start_sync<=source_invalid_start_meta;
@@ -562,19 +592,28 @@ module t510_fengine_top (
         if(tracking_coarse_changed) tracking_extra[255:224]=32'd2;
         if(!tracking_ready) tracking_extra[255:224]=
             (tracking_expired || (tracking_until>tracking_reference && tracking_frame_sample0>=tracking_until)) ? 32'd32 : 32'd64;
-        if(source_fault_sync[0]) tracking_extra[255:224]=32'd32;
-        if(source_fault_sync[1]) tracking_extra[255:224]=32'd64;
-        if(source_fault_sync[2]) tracking_extra[255:224]=(tracking_extra[255:224]&~32'd1)|32'd8;
+        if(receiver_loopback && source_fault_sync[0]) tracking_extra[255:224]=32'd32;
+        if(receiver_loopback && source_fault_sync[1]) tracking_extra[255:224]=32'd64;
+        if(receiver_loopback && source_fault_sync[2]) tracking_extra[255:224]=(tracking_extra[255:224]&~32'd1)|32'd8;
         // Conservative coverage of every per-input ring read plus the complete
         // current input frame. PFB further unions all eight contributing frames.
-        if(source_invalid_until_sync>source_invalid_start_sync &&
+        if(receiver_loopback && source_invalid_until_sync>source_invalid_start_sync &&
            tracking_frame_sample0+(correction_rate_mode==1 ? 64'd16382 : 64'd8191)>source_invalid_start_sync &&
            tracking_frame_sample0<source_invalid_until_sync+(correction_rate_mode==1 ? 64'd8190 : 64'd4095))
             tracking_extra[255:224]=(tracking_extra[255:224]&~32'd1)|32'd4;
         tracking_extra[319:256]=tracking_reference; tracking_extra[383:320]=tracking_until;
-        tracking_extra[447:384]=tracking_source_epoch; tracking_extra[511:448]=tracking_source_id;
+        tracking_extra[447:384]=receiver_loopback ? receiver_context[384+:64] : 64'd0;
+        tracking_extra[1344+:64]=tracking_source_epoch;tracking_extra[1408+:64]=tracking_source_id;
+        tracking_extra[1472+:192]=receiver_context[128+:192];
+        tracking_extra[1824+:32]=receiver_context[320+:32];
+        if(!context_binding_valid || binding_fault)tracking_extra[255:224]=(tracking_extra[255:224]&~32'd1)|32'd64;
         for(integer ch=0;ch<8;ch=ch+1) tracking_extra[512+ch*32+:32]=tracking_fine($signed(tracking_delay[ch*32+:32]));
         tracking_extra[1279:768]=tracking_phase; tracking_extra[1280]=1;
+    end
+    always_comb begin
+        static_extra='0;static_extra[255:224]=context_binding_valid ? 32'd1 : 32'd64;
+        static_extra[1344+:320]=receiver_context[0+:320];
+        static_extra[1824+:32]=receiver_context[320+:32];
     end
     wire correction_wr_en, correction_request, correction_ack;
     wire [7:0] correction_wr_addr, correction_rd_addr;
@@ -633,8 +672,8 @@ module t510_fengine_top (
     wire         pfb_spec_cmac_to_data_fifo_empty;
     wire [31:0]  pfb_spec_cmac_to_data_wr_level_words;
     wire [31:0]  pfb_spec_cmac_to_data_rd_level_words;
-    wire [703:0] pfb_spec_cmac_sideband;
-    wire [703:0] pfb_spec_sideband;
+    wire [SPEC_SIDE_W-1:0] pfb_spec_cmac_sideband;
+    wire [SPEC_SIDE_W-1:0] pfb_spec_sideband;
     wire [SCIENCE_DATA_W-1:0] pfb_spec_tdata;
     wire [63:0]  pfb_spec_sample0;
     wire         pfb_spec_tvalid;
@@ -2373,6 +2412,8 @@ module t510_fengine_top (
         .rst_n(rst_n),
         .clear(packet_stream_reset_pulse || pfb_clear_pulse),
         .sample_rate_mode(science_sample_rate_mode),
+        .align_pair_phase(tracking_armed),
+        .pair_phase(tracking_reference[2]),
         .s_axis_tdata(s_axis_adc_tdata),
         .s_axis_tuser(s_axis_adc_tuser),
         .s_axis_sample0(observation_adc_sample0),
@@ -2514,9 +2555,9 @@ module t510_fengine_top (
                     ((s_axis_adc_tvalid && !s_axis_adc_tready) || science_dropped_beat_count!=correction_drop_previous))
                 correction_receive_fault<=1;
         end
-    assign qualified_delayed_extra={source_qualified_extra[1343:256],
-        correction_receive_fault ? ((source_qualified_extra[255:224]&~32'd1)|32'd64) : source_qualified_extra[255:224],
-        source_qualified_extra[223:0]};
+    assign qualified_delayed_extra={provenance_extra[CORRECTION_EXTRA_W-1:256],
+        correction_receive_fault ? ((provenance_extra[255:224]&~32'd1)|32'd64) : provenance_extra[255:224],
+        provenance_extra[223:0]};
 
     requantizer #(
         .DATA_W(SCIENCE_DATA_W),
@@ -2529,16 +2570,17 @@ module t510_fengine_top (
         .clip_any(quant_clip_any)
     );
 
-    assign pfb_spec_cmac_sideband = {
-        corrected_spec_extra[511:0],
-        pfb_status,
-        pfb_fft_shift_cmac,
-        16'd8,
-        pfb_packet_time_count,
-        pfb_packet_chan_count,
-        pfb_packet_chan0,
-        pfb_spec_cmac_sample0
-    };
+    // Keep each protocol range explicit. The v6 provenance occupies its own
+    // 512-bit range above the unchanged legacy correction description.
+    assign pfb_spec_cmac_sideband[0+:64]=pfb_spec_cmac_sample0;
+    assign pfb_spec_cmac_sideband[64+:32]=pfb_packet_chan0;
+    assign pfb_spec_cmac_sideband[96+:16]=pfb_packet_chan_count;
+    assign pfb_spec_cmac_sideband[112+:16]=pfb_packet_time_count;
+    assign pfb_spec_cmac_sideband[128+:16]=16'd8;
+    assign pfb_spec_cmac_sideband[144+:16]=pfb_fft_shift_cmac;
+    assign pfb_spec_cmac_sideband[160+:32]=pfb_status;
+    assign pfb_spec_cmac_sideband[192+:512]=corrected_spec_extra[511:0];
+    assign pfb_spec_cmac_sideband[704+:512]=corrected_spec_extra[1855:1344];
     assign pfb_spec_sample0 = pfb_spec_sideband[0 +: 64];
     assign pfb_packet_chan0_data = pfb_spec_sideband[64 +: 32];
     assign pfb_packet_chan_count_data = pfb_spec_sideband[96 +: 16];
@@ -2547,7 +2589,7 @@ module t510_fengine_top (
     assign pfb_fft_shift_data = pfb_spec_sideband[144 +: 16];
     assign pfb_status_data = pfb_spec_sideband[160 +: 32];
 
-    axis_correction_descriptor_fifo #(.DEPTH(4096),.COUNT_W(13),.DESC_DEPTH(64)) u_spec_feng_input_cdc (
+    axis_correction_descriptor_fifo #(.DEPTH(4096),.COUNT_W(13),.DESC_DEPTH(64),.SIDE_W(CORRECTION_SIDE_W)) u_spec_feng_input_cdc (
         .s_clk(clk),
         .s_rst_n(rst_n),
         .s_clear(packet_stream_reset_pulse || pfb_clear_pulse),
@@ -2569,7 +2611,7 @@ module t510_fengine_top (
     );
 
     axis512_register_slice #(
-        .DATA_W(SCIENCE_DATA_W + 1408),
+        .DATA_W(SCIENCE_DATA_W + CORRECTION_SIDE_W),
         .KEEP_W(8),
         .DEPTH(2),
         .COUNT_W(2)
@@ -2609,31 +2651,40 @@ module t510_fengine_top (
         .clk(cmac_tx_clk), .rst_n(cmac_local_rst_n[10]), .request(correction_snapshot_request),
         .live_counts(correction_clip_counts), .held_counts(correction_held_counts), .ack(correction_snapshot_ack)
     );
-    science_model_queue #(.SEPARATE_OUTPUT_CLOCK(1)) u_science_queue (
-        .clk(ctrl_clk),.rst_n(ctrl_rst_n),.wr_en(tracking_wr_en),.wr_addr(tracking_wr_addr),
-        .wr_data(tracking_wr_data),.wr_strb(tracking_wr_strb),.rd_addr(tracking_rd_addr),.rd_data(tracking_rd_data),
-        .f_clk(clk),.output_clk(cmac_tx_clk),.source_clk(source_model_clk),.adc_clk(clk),
-        .f_rd_addr(tracking_read_addr),.f_rd_data(tracking_read_data),
-        .source_rd_addr(source_model_rd_addr),.source_rd_data(source_model_rd_data),
-        .f_consumed_gray(tracking_consumed_gray),.source_consumed_gray(source_consumed_gray),
-        .published_gray(science_published_gray),.arm_toggle(science_arm_toggle),
-        .cancel_toggle(science_cancel_toggle),.reset_toggle(science_reset_toggle),
-        .f_origin(tracking_origin),.f_active_id(tracking_live_id),.f_output_id(tracking_output_id),
-        .f_frame_sample0(tracking_last_frame),.adc_sample0(s_axis_adc_sample0),.target_origin_sample0(tracking_target_origin),
-        .f_active(tracking_active),.f_expired(tracking_expired),.f_time_invalid(tracking_time_invalid),
-        .source_expired(source_expired),.source_time_invalid(source_time_invalid)
+    independent_control_plane u_independent_control_plane (
+        .ctrl_clk(ctrl_clk),.ctrl_rst_n(ctrl_rst_n),
+        .wr_en(tracking_wr_en || independent_wr_en),
+        .wr_addr(tracking_wr_en ? {8'he6,tracking_wr_addr} : independent_wr_addr),
+        .wr_data(tracking_wr_en ? tracking_wr_data : independent_wr_data),
+        .wr_strb(tracking_wr_en ? tracking_wr_strb : independent_wr_strb),
+        .rd_addr(independent_rd_addr),.rd_data(tracking_rd_data),
+        .adc_clk(clk),.adc_rst_n(rst_n),.adc_sample0(s_axis_adc_sample0),
+        .pps_in(pps_in),.reference_locked(ref_lock_in && rfdc_ready_in),.pps_time_valid(independent_pps_time_valid),
+        .receiver_loopback(receiver_loopback),.receiver_time_valid(receiver_time_valid),.receiver_running(streaming),
+        .receiver_context(receiver_context),.receiver_context_valid(receiver_context_valid),
+        .source_query_sample0(delayed_spec_sample0),.source_query_epoch(delayed_spec_extra[447:384]),
+        .source_query_mapping(delayed_spec_extra[1408+:64]),.source_query_identity(source_query_identity),.source_query_found(source_query_found),
+        .receiver_rd_addr(tracking_read_addr),.receiver_rd_data(tracking_read_data),
+        .source_clk(source_model_clk),.source_rd_addr(source_model_rd_addr),.source_rd_data(source_model_rd_data),
+        .receiver_consumed_gray(tracking_consumed_gray),.source_consumed_gray(source_consumed_gray),
+        .receiver_published_gray(receiver_published_gray),.source_published_gray(science_published_gray),
+        .receiver_arm(receiver_arm_toggle),.receiver_cancel(receiver_cancel_toggle),.receiver_reset(receiver_reset_toggle),
+        .source_arm(science_arm_toggle),.source_cancel(science_cancel_toggle),.source_reset(science_reset_toggle),
+        .receiver_active(tracking_active),.receiver_expired(tracking_expired),.receiver_time_invalid(tracking_time_invalid),
+        .source_active(source_active),.source_expired(source_expired),.source_time_invalid(source_time_invalid || source_status_fault),
+        .receiver_first_reference(tracking_target_origin),.source_first_reference()
     );
-    science_model_reader #(.SOURCE_BANK(0)) u_science_reader (
-        .clk(clk),.rst_n(rst_n),.reset_toggle(science_reset_toggle),
-        .published_gray(science_published_gray),.consumed_gray(tracking_consumed_gray),
+    science_model_reader #(.SOURCE_BANK(0),.WORD_COUNT(80)) u_science_reader (
+        .clk(clk),.rst_n(rst_n),.reset_toggle(receiver_reset_toggle),
+        .published_gray(receiver_published_gray),.consumed_gray(tracking_consumed_gray),
         .rd_addr(tracking_read_addr),.rd_data(tracking_read_data),.take(tracking_take),.pending(tracking_pending),
         .plan_tag(next_tracking_tag),.segment_id(next_tracking_id),.reference_offset(next_tracking_ref),.until_offset(next_tracking_until),
         .source_epoch(next_source_epoch),.source_model_id(next_source_id),.config_crc(next_tracking_crc),.sample_rate_msps(next_tracking_rate),
         .delay_q48(next_tracking_delay),.delay_rate_q48(next_tracking_delay_rate),.phase_u64(next_tracking_phase),.phase_rate_i64(next_tracking_phase_rate)
     );
-    science_f_model u_science_model (
-        .clk(clk),.rst_n(rst_n),.arm_toggle(science_arm_toggle),
-        .cancel_toggle(science_cancel_toggle),.reset_toggle(science_reset_toggle),
+    science_f_model #(.ABSOLUTE_TIME(1)) u_science_model (
+        .clk(clk),.rst_n(rst_n),.arm_toggle(receiver_arm_toggle),
+        .cancel_toggle(receiver_cancel_toggle),.reset_toggle(receiver_reset_toggle),
         .time_valid(tracking_time_sync[2]),.target_origin_sample0(tracking_target_origin),
         .frame_accept(tracking_frame_accept),.frame_sample0(tracking_frame_sample0),.pending(tracking_pending),
         .next_tag(next_tracking_tag),.next_id(next_tracking_id),.next_ref(next_tracking_ref),.next_until(next_tracking_until),
@@ -2647,9 +2698,11 @@ module t510_fengine_top (
     wire [1023:0] correction_ingress_data;
     wire [63:0] correction_ingress_sample0, correction_ingress_reference;
     wire correction_ingress_valid, correction_ingress_ready;
+    wire aligned_ingress_valid, aligned_ingress_ready;
+    wire correction_stream_clear=packet_stream_reset_pulse || pfb_clear_pulse || !spec_enable;
     feng_correction_ingress u_correction_ingress (
         .clk(clk),.rst_n(rst_n),
-        .clear(packet_stream_reset_pulse || pfb_clear_pulse || !spec_enable),
+        .clear(correction_stream_clear),
         .sample_rate_mode(correction_rate_mode),
         .s_data(quant_spec_tdata),.s_sample0(spec_input_sample0),
         .s_valid(spec_tvalid && spec_live_requested_data && spec_enable),.s_ready(spec_feng_input_cdc_ready),
@@ -2657,23 +2710,30 @@ module t510_fengine_top (
         .m_reference_sample0(correction_ingress_reference),
         .m_valid(correction_ingress_valid),.m_ready(correction_ingress_ready)
     );
-    feng_coarse_delay #(.PREPARED_REFERENCE(1)) u_correction_delay (
+    feng_spec_start_grid u_spec_start_grid (
+        .clk(clk),.rst_n(rst_n),.clear(correction_stream_clear),
+        .model_armed(tracking_armed),.rate160(correction_rate_mode==1),
+        .reference_tick(tracking_reference),.sample0(correction_ingress_sample0),
+        .s_valid(correction_ingress_valid && spec_enable),.s_ready(correction_ingress_ready),
+        .m_valid(aligned_ingress_valid),.m_ready(aligned_ingress_ready)
+    );
+    feng_coarse_delay #(.PREPARED_REFERENCE(1),.EXTRA_W(CORRECTION_EXTRA_W),.STATIC_METADATA(1)) u_correction_delay (
         .clk(clk), .rst_n(rst_n),
-        .clear(packet_stream_reset_pulse || pfb_clear_pulse || !spec_enable),
-        .dynamic_selected(tracking_selected),.dynamic_valid(tracking_ready),.dynamic_extra(tracking_extra),
-        .static_source_epoch(source_epoch_sync),
+        .clear(correction_stream_clear),
+        .dynamic_selected(tracking_selected),.dynamic_valid(tracking_ready),.dynamic_extra(tracking_extra),.static_extra(static_extra),
+        .static_source_epoch(receiver_loopback ? receiver_context[384+:64] : 64'd0),
         .frame_accept(tracking_frame_accept),.frame_sample0(tracking_frame_sample0),
         .request(correction_request), .cfg_delay(tracking_armed || tracking_active ? tracking_delay : correction_delay_bank),
         .cfg_id(correction_id), .cfg_tag(correction_tag), .cfg_crc(correction_crc),
         .sample_rate_mode(correction_rate_mode), .s_data(correction_ingress_data),
         .s_sample0(correction_ingress_sample0), .s_reference_sample0(correction_ingress_reference),
-        .s_valid(correction_ingress_valid && spec_enable),
-        .s_ready(correction_ingress_ready), .m_data(delayed_spec_data),
+        .s_valid(aligned_ingress_valid),
+        .s_ready(aligned_ingress_ready), .m_data(delayed_spec_data),
         .m_sample0(delayed_spec_sample0), .m_extra(delayed_spec_extra),
         .m_valid(delayed_spec_valid), .m_ready(delayed_spec_ready)
     );
     pfb_channelizer #(
-        .DATA_W(SCIENCE_DATA_W),
+        .EXTRA_W(CORRECTION_EXTRA_W),.DATA_W(SCIENCE_DATA_W),
         .NINPUT(8),
         .NCHAN(4096)
     ) u_pfb_channelizer (
@@ -2736,7 +2796,7 @@ module t510_fengine_top (
         .packet_time_count(pfb_packet_time_count)
     );
 
-    axis_spec_descriptor_fifo #(.DEPTH(4096),.COUNT_W(13),.DESC_DEPTH(64)) u_spec_feng_output_cdc (
+    axis_spec_descriptor_fifo #(.DEPTH(4096),.COUNT_W(13),.DESC_DEPTH(64),.SIDE_W(SPEC_SIDE_W)) u_spec_feng_output_cdc (
         .s_clk(cmac_tx_clk),
         .s_rst_n(cmac_local_rst_n[16]),
         .s_clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
@@ -2777,7 +2837,7 @@ module t510_fengine_top (
     assign inactive_spec_chan0 = 32'd0;
 
     spec_udp_cmac512 #(
-        .DATA_W(SCIENCE_DATA_W),
+        .HEADER_VERSION(6),.DATA_W(SCIENCE_DATA_W),
         .N_ENDPOINTS(TX_ENDPOINTS),
         .N_SPEC_ROUTES(TX_SPEC_ROUTES),
         .DATA_FIFO_DEPTH(1024),
@@ -2785,7 +2845,7 @@ module t510_fengine_top (
         .TOKEN_FIFO_DEPTH(64),
         .TOKEN_COUNT_W(7)
     ) u_spec_udp_cmac512 (
-        .correction_extra(pfb_spec_sideband[192+:512]),
+        .correction_extra(pfb_spec_sideband[192+:512]),.independent_extra(pfb_spec_sideband[704+:512]),
         .s_clk(clk),
         .s_rst_n(rst_n),
         .s_clear(packet_stream_reset_pulse || tx_clear_pulse),
@@ -3076,6 +3136,9 @@ module t510_fengine_top (
         .correction_rd_addr(correction_rd_addr), .correction_rd_data(correction_rd_data),
         .tracking_wr_en(tracking_wr_en), .tracking_wr_addr(tracking_wr_addr), .tracking_wr_data(tracking_wr_data),
         .tracking_wr_strb(tracking_wr_strb), .tracking_rd_addr(tracking_rd_addr), .tracking_rd_data(tracking_rd_data),
+        .independent_wr_en(independent_wr_en),.independent_wr_addr(independent_wr_addr),
+        .independent_wr_data(independent_wr_data),.independent_wr_strb(independent_wr_strb),
+        .independent_rd_addr(independent_rd_addr),.independent_rd_data(tracking_rd_data),
         .source_wr_en(source_wr_en), .source_wr_addr(source_wr_addr), .source_wr_data(source_wr_data),
         .source_wr_strb(source_wr_strb), .source_rd_addr(source_rd_addr), .source_rd_data(source_rd_data),
         .capture_wr_en(capture_wr_en), .capture_wr_addr(capture_wr_addr), .capture_wr_data(capture_wr_data),

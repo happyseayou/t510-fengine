@@ -11,7 +11,7 @@ import math
 import struct
 import zlib
 
-CORE_VERSION = 0x00010039
+from .t510_core_contract import CURRENT_CORE_VERSION as CORE_VERSION, CORRECTION_CORE_VERSIONS
 NINPUT = 8
 NCHAN = 4096
 FRACTION_BITS = 16
@@ -204,8 +204,8 @@ def capabilities(sample_rate_msps):
 
 def read_hardware(core):
     """Read actual registers; never substitute requested parameters for them."""
-    if int(core.ctrl.read(core.regs.CORE_VERSION)) not in (0x00010038, CORE_VERSION):
-        raise RuntimeError('fixed correction requires current core 0x00010039')
+    if int(core.ctrl.read(core.regs.CORE_VERSION)) not in CORRECTION_CORE_VERSIONS:
+        raise RuntimeError('fixed correction requires a supported current-contract core')
     rate = int(core.ctrl.read(core.regs.SCIENCE_SAMPLE_RATE_HZ)) // 1_000_000
     sample_rate(rate)
     def u64(address):

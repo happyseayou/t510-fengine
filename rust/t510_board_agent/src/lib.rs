@@ -1,6 +1,7 @@
 pub mod config;
 pub mod model;
 pub mod system;
+mod worker;
 
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
@@ -42,6 +43,7 @@ pub struct AppState {
     pub runtime: Arc<RuntimeConfig>,
     hardware: Arc<Mutex<()>>,
     request_counter: Arc<AtomicU64>,
+    worker: Arc<worker::Pool>,
 }
 
 impl AppState {
@@ -64,6 +66,7 @@ impl AppState {
             runtime: Arc::new(runtime),
             hardware: Arc::new(Mutex::new(())),
             request_counter: Arc::new(AtomicU64::new(1)),
+            worker: Arc::new(worker::Pool::default()),
         }
     }
 
@@ -367,6 +370,7 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
             "security_mode": "none",
             "cors": false,
             "stateless": true,
+            "science_worker": {"enabled":state.runtime.config.science_worker,"protocol":"T510_SCIENCE_WORKER_V1","cold_start_timeout_seconds":30,"identity_per_request":true,"fallback":false},
             "hardware_serialization": "agent_local_try_lock",
             "board_id_assignment": "configure_request",
             "start_modes": ["IMMEDIATE", "SCHEDULED_PPS"],
@@ -489,6 +493,27 @@ async fn run_hardware(
     request: Value,
     timeout_seconds: u64,
 ) -> Result<Json<Value>, ApiError> {
+    // Once accepted, a hardware transaction belongs to the Agent, not the
+    // lifetime of its HTTP connection. Keep the exclusive lock and bounded
+    // helper alive when a client disconnects; its original journal receipt is
+    // authoritative. Never cancel an MMIO write just because its reply is lost.
+    let owned = state.clone();
+    let command = command_name.to_owned();
+    let bitstream = bitstream.clone();
+    let context = SCIENCE_CONTEXT.try_with(Clone::clone).ok().flatten();
+    tokio::spawn(async move {
+        SCIENCE_CONTEXT.scope(context, run_hardware_inner(&owned, &command, &bitstream, request, timeout_seconds)).await
+    }).await.map_err(|e| ApiError::new(state, StatusCode::SERVICE_UNAVAILABLE,
+        "HARDWARE_OUTCOME_UNKNOWN", e.to_string(), Some(json!({"retry_safe":false}))))?
+}
+
+async fn run_hardware_inner(
+    state: &AppState,
+    command_name: &str,
+    bitstream: &HelperBitstream,
+    request: Value,
+    timeout_seconds: u64,
+) -> Result<Json<Value>, ApiError> {
     let _guard = state.hardware.try_lock().map_err(|_| {
         ApiError::new(
             state,
@@ -500,6 +525,17 @@ async fn run_hardware(
     })?;
     let context=SCIENCE_CONTEXT.try_with(Clone::clone).ok().flatten();
     let envelope = json!({"bitstream": bitstream, "request": request, "science_context":context});
+    if state.runtime.config.science_worker && worker::supported(command_name) {
+        let started=std::time::Instant::now();
+        let operation_id=envelope["request"]["operation_id"].as_str().unwrap_or("read").to_owned();
+        let (code,payload,stderr)=state.worker.invoke(&state.runtime.config,command_name,envelope,timeout_seconds).await.map_err(|error|ApiError::new(state,StatusCode::SERVICE_UNAVAILABLE,"SCIENCE_WORKER_OUTCOME_UNKNOWN",error,Some(json!({"retry_safe":false,"command":command_name}))))?;
+        tracing::info!(command=command_name,operation_id=%operation_id,elapsed_ms=started.elapsed().as_millis() as u64,"science worker request completed");
+        if !stderr.trim().is_empty(){tracing::info!(command=command_name,stderr=%stderr,"science worker diagnostics");}
+        if code!=0 || payload.get("ok")!=Some(&Value::Bool(true)){return Err(helper_error(state,Some(code),Some(&payload),&stderr));}
+        return Ok(success(state,payload.get("result").cloned().unwrap_or(Value::Null)));
+    }
+    // Configuration and legacy mutations can invalidate Python driver handles.
+    state.worker.invalidate().await;
     let input = serde_json::to_vec(&envelope).expect("serializable helper request");
     let mut child = Command::new(&state.runtime.config.python_executable)
         .arg(&state.runtime.config.helper_path)
@@ -789,12 +825,38 @@ async fn science_write(state:AppState,command:&str,payload:Result<Json<Value>,Js
     let Json(body)=payload.map_err(|e|ApiError::new(&state,StatusCode::BAD_REQUEST,"SCIENCE_BODY_INVALID",e.to_string(),None))?;
     run_hardware(&state,command,&state.runtime.default_bitstream().helper,body,state.runtime.config.operation_timeout_seconds).await
 }
+async fn independent_capabilities(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-capabilities").await}
+async fn independent_receiver_configuration(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-receiver-configuration").await}
+async fn independent_receiver_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-receiver-configure",p).await}
+async fn independent_pps_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-pps-status").await}
+async fn operation_status(State(s):State<AppState>,axum::extract::Path(operation):axum::extract::Path<String>)->Result<Json<Value>,ApiError>{
+    run_hardware(&s,"science-operation-status",&s.runtime.default_bitstream().helper,json!({"operation_id":operation}),s.runtime.config.operation_timeout_seconds).await
+}
+#[derive(Default,Deserialize)]
+struct ModelStatusQuery { operation_id: Option<String> }
+async fn independent_status(s:AppState,kind:&str,q:ModelStatusQuery)->Result<Json<Value>,ApiError>{
+    let body=match q.operation_id {Some(id)=>json!({"operation_id":id}),None=>json!({})};
+    run_hardware(&s,&format!("independent-{kind}-status"),&s.runtime.default_bitstream().helper,body,s.runtime.config.operation_timeout_seconds).await
+}
+async fn independent_receiver_status(State(s):State<AppState>,Query(q):Query<ModelStatusQuery>)->Result<Json<Value>,ApiError>{independent_status(s,"receiver",q).await}
+async fn independent_receiver_load(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-receiver-load",p).await}
+async fn independent_receiver_commit(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-receiver-commit",p).await}
+async fn independent_receiver_cancel(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-receiver-cancel",p).await}
+async fn independent_receiver_reset(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-receiver-reset",p).await}
+async fn independent_source_status(State(s):State<AppState>,Query(q):Query<ModelStatusQuery>)->Result<Json<Value>,ApiError>{independent_status(s,"source",q).await}
+async fn independent_source_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-configure",p).await}
+async fn independent_source_prepare(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-prepare",p).await}
+async fn independent_source_load(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-load",p).await}
+async fn independent_source_commit(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-commit",p).await}
+async fn independent_source_cancel(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-cancel",p).await}
+async fn independent_source_reset(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-reset",p).await}
 async fn tracking_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"tracking-status").await}
 async fn tracking_load(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-load",p).await}
 async fn tracking_commit(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-commit",p).await}
 async fn tracking_cancel(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-cancel",p).await}
 async fn source_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"source-status").await}
 async fn science_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"science-status").await}
+async fn worker_status(State(s):State<AppState>)->Json<Value>{success(&s,s.worker.diagnostics().await)}
 async fn source_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"source-configure",p).await}
 async fn timing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"timing-status").await}
 async fn timing_reuse(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-reuse",p).await}
@@ -1349,8 +1411,25 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/capabilities", get(capabilities))
         .route("/api/v2/bitstreams", get(bitstreams))
         .route("/api/v2/status", get(status))
+        .route("/api/v2/operations/:operation", get(operation_status))
         .route("/api/v2/correction", get(correction_status).post(correction_apply))
+        .route("/api/v2/interferometer/capabilities",get(independent_capabilities))
+        .route("/api/v2/receiver/configuration",get(independent_receiver_configuration).post(independent_receiver_configure))
+        .route("/api/v2/source/configuration",get(source_status).post(independent_source_configure))
+        .route("/api/v2/source/prepare",post(independent_source_prepare))
+        .route("/api/v2/time/pps",get(independent_pps_status))
+        .route("/api/v2/receiver/models/status",get(independent_receiver_status))
+        .route("/api/v2/receiver/models/load",post(independent_receiver_load))
+        .route("/api/v2/receiver/models/commit",post(independent_receiver_commit))
+        .route("/api/v2/receiver/models/cancel",post(independent_receiver_cancel))
+        .route("/api/v2/receiver/models/reset",post(independent_receiver_reset))
+        .route("/api/v2/source/models/status",get(independent_source_status))
+        .route("/api/v2/source/models/load",post(independent_source_load))
+        .route("/api/v2/source/models/commit",post(independent_source_commit))
+        .route("/api/v2/source/models/cancel",post(independent_source_cancel))
+        .route("/api/v2/source/models/reset",post(independent_source_reset))
         .route("/api/v2/tracking/status",get(tracking_status))
+        .route("/api/v2/tracking/worker",get(worker_status))
         .route("/api/v2/tracking/load",post(tracking_load))
         .route("/api/v2/tracking/commit",post(tracking_commit))
         .route("/api/v2/tracking/cancel",post(tracking_cancel))
@@ -1449,6 +1528,28 @@ mod tests {
         for (k,v) in [("X-Science-Generation","1"),("X-Science-Observation","a"),("X-Science-Operation","op")] {h.insert(k,HeaderValue::from_static(v));}
         assert_eq!(science_headers(&h).unwrap().unwrap()["owner_generation"],"1");
         h.insert("X-Science-Generation",HeaderValue::from_static("01"));assert!(science_headers(&h).is_err());
+    }
+
+    #[tokio::test]
+    async fn disconnected_http_keeps_exclusive_hardware_work_and_owner_context() {
+        let (dir,state)=fixture("#!/bin/sh\ncat > \"$0.request\"\ntouch \"$0.entered\"\nsleep 0.3\nprintf '{\"ok\":true,\"result\":{\"done\":true}}'\ntouch \"$0.done\"\n",3);
+        let owned=state.clone();
+        let context=json!({"owner_id":"hub:test","operation_id":"original"});
+        let caller=tokio::spawn(SCIENCE_CONTEXT.scope(Some(context.clone()),async move {
+            run_hardware(&owned,"start",&owned.runtime.default_bitstream().helper,json!({}),3).await
+        }));
+        tokio::time::timeout(Duration::from_secs(2),async {
+            while !dir.path().join("helper.sh.entered").exists(){tokio::time::sleep(Duration::from_millis(5)).await;}
+        }).await.unwrap();
+        caller.abort();let _=caller.await;
+        let busy=run_hardware(&state,"stop",&state.runtime.default_bitstream().helper,json!({}),3).await.unwrap_err();
+        assert_eq!(busy.body.code,"HARDWARE_BUSY");
+        tokio::time::timeout(Duration::from_secs(2),async {
+            while !dir.path().join("helper.sh.done").exists(){tokio::time::sleep(Duration::from_millis(5)).await;}
+            let _guard=state.hardware.lock().await;
+        }).await.unwrap();
+        let request:Value=serde_json::from_slice(&std::fs::read(dir.path().join("helper.sh.request")).unwrap()).unwrap();
+        assert_eq!(request["science_context"],context);
     }
 
     fn endpoints(mode: ProfileMode) -> Vec<Endpoint> {
@@ -1555,6 +1656,7 @@ mod tests {
                 helper_path: helper,
                 helper_pythonpath: temp.path().to_path_buf(),
                 default_bitstream_id: "fengine-current".into(),
+                science_worker: false,
                 configure_timeout_seconds: operation_timeout_seconds,
                 operation_timeout_seconds,
                 bitstreams: vec![BitstreamSpec {
@@ -1989,6 +2091,29 @@ mod tests {
                 let bytes=response.into_body().collect().await.unwrap().to_bytes();
                 assert!(String::from_utf8_lossy(&bytes).contains(if method=="GET" {"correction-status"} else {"correction-apply"}));
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_receiver_and_pps_routes_use_the_supervised_helper() {
+        let (_temp,state)=fixture("#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"result\":{\"command\":\"%s\"}}' \"$1\"\n",2);
+        for (method,path,command) in [
+            ("GET","/api/v2/receiver/configuration","independent-receiver-configuration"),
+            ("POST","/api/v2/receiver/configuration","independent-receiver-configure"),
+            ("GET","/api/v2/time/pps","independent-pps-status"),
+            ("GET","/api/v2/operations/00000000-0000-0000-0000-000000000001","science-operation-status"),
+            ("GET","/api/v2/receiver/models/status?operation_id=00000000-0000-0000-0000-000000000001","independent-receiver-status"),
+            ("GET","/api/v2/source/models/status?operation_id=00000000-0000-0000-0000-000000000001","independent-source-status"),
+            ("GET","/api/v2/source/configuration","source-status"),
+            ("POST","/api/v2/source/configuration","independent-source-configure"),
+            ("POST","/api/v2/source/prepare","independent-source-prepare"),
+        ] {
+            let response=app(state.clone()).oneshot(axum::http::Request::builder().method(method).uri(path)
+                .header("content-type","application/json")
+                .body(Body::from(if method=="POST" {"{}"}else{""})).unwrap()).await.unwrap();
+            assert_eq!(response.status(),StatusCode::OK,"{path}");
+            let bytes=response.into_body().collect().await.unwrap().to_bytes();
+            assert!(String::from_utf8_lossy(&bytes).contains(command),"{path}");
         }
     }
 

@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 
-CORE_VERSION = 0x00010039
+from .t510_core_contract import CURRENT_CORE_VERSION as CORE_VERSION
 GAIN_ONE = 4096
 GAIN_MIN = 256
 GAIN_MAX = 65536

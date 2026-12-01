@@ -28,3 +28,7 @@ set_clock_groups -asynchronous \
     -group $ctrl_clks \
     -group $rfdc_axis_clks \
     -group $cmac_clks
+
+# Retirement Gray binding needs control flow and topology checks. It runs as
+# ordinary Tcl in OPT_DESIGN.TCL.PRE (t510_fifo_retirement_constraints.tcl),
+# after the complete netlist and the clock constraints above are linked.

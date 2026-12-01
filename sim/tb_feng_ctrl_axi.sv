@@ -181,12 +181,19 @@ module tb_feng_ctrl_axi;
     wire [7:0] tracking_wr_addr, tracking_rd_addr, source_wr_addr, source_rd_addr, capture_wr_addr, capture_rd_addr;
     wire [31:0] tracking_wr_data, source_wr_data, capture_wr_data;
     wire [3:0] tracking_wr_strb, source_wr_strb, capture_wr_strb;
+    wire independent_wr_en;
+    wire [15:0] independent_wr_addr,independent_rd_addr;
+    wire [31:0] independent_wr_data;
+    wire [3:0] independent_wr_strb;
+    integer independent_writes=0;
+    logic [51:0] independent_last_write=0;
     integer tracking_writes=0, source_writes=0, capture_writes=0;
     logic [43:0] tracking_last_write=0, source_last_write=0, capture_last_write=0;
     always @(posedge clk) if(rst_n) begin
         if(tracking_wr_en) begin tracking_writes<=tracking_writes+1;tracking_last_write<={tracking_wr_addr,tracking_wr_strb,tracking_wr_data};end
         if(source_wr_en) begin source_writes<=source_writes+1;source_last_write<={source_wr_addr,source_wr_strb,source_wr_data};end
         if(capture_wr_en) begin capture_writes<=capture_writes+1;capture_last_write<={capture_wr_addr,capture_wr_strb,capture_wr_data};end
+        if(independent_wr_en)begin independent_writes<=independent_writes+1;independent_last_write<={independent_wr_addr,independent_wr_strb,independent_wr_data};end
     end
     feng_ctrl_axi #(
         .N_TX_ENDPOINTS(TB_TX_ENDPOINTS),
@@ -198,6 +205,9 @@ module tb_feng_ctrl_axi;
         .tracking_wr_en(tracking_wr_en), .tracking_wr_addr(tracking_wr_addr), .tracking_rd_addr(tracking_rd_addr),
         .tracking_wr_data(tracking_wr_data), .tracking_wr_strb(tracking_wr_strb),
         .tracking_rd_data(32'h6600_0000 | {24'd0,tracking_rd_addr}),
+        .independent_wr_en(independent_wr_en),.independent_wr_addr(independent_wr_addr),.independent_rd_addr(independent_rd_addr),
+        .independent_wr_data(independent_wr_data),.independent_wr_strb(independent_wr_strb),
+        .independent_rd_data(32'h9900_0000 | {16'd0,independent_rd_addr}),
         .source_wr_en(source_wr_en), .source_wr_addr(source_wr_addr), .source_rd_addr(source_rd_addr),
         .source_wr_data(source_wr_data), .source_wr_strb(source_wr_strb),
         .source_rd_data(32'h7700_0000 | {24'd0,source_rd_addr}),
@@ -550,7 +560,7 @@ module tb_feng_ctrl_axi;
         reset_dut();
 
         axi_read(16'h0000, rd);
-        `TB_CHECK_EQ(rd, 32'h0001_0039, "CORE_VERSION current")
+        `TB_CHECK_EQ(rd, 32'h0001_003a, "CORE_VERSION current")
         axi_read(16'he460, rd);
         `TB_CHECK_EQ(rd, 32'd4096, "default TIME gain")
         axi_write(16'he420, 32'd4915);
@@ -790,7 +800,21 @@ module tb_feng_ctrl_axi;
         axi_read(32'h8004_e8fc, rd);
         `TB_CHECK_EQ(rd, 32'h8800_00fc, "absolute capture aperture end")
         axi_read(16'he900, rd);
-        `TB_CHECK_EQ(rd, 32'd0, "remaining retired witness buffer stays reserved")
+        `TB_CHECK_EQ(rd,32'h9900_e900,"PPS capture read aperture")
+        axi_read(32'h8004_ec24,rd);
+        `TB_CHECK_EQ(rd,32'h9900_ec24,"independent source queue read aperture")
+        axi_read(16'hea08,rd);
+        `TB_CHECK_EQ(rd,32'h9900_ea08,"receiver input binding read aperture")
+        axi_read(16'heb00,rd);
+        `TB_CHECK_EQ(rd,32'h9900_eb00,"time context read aperture")
+        axi_write_split(32'h8004_ec04,32'd4);
+        `TB_CHECK_EQ(independent_writes,1,"source queue write routed once")
+        `TB_CHECK_EQ(independent_last_write,{16'hec04,4'hf,32'd4},"absolute source queue address/strobes/data")
+        axi_write(16'he904,32'd1);
+        `TB_CHECK_EQ(independent_writes,2,"PPS snapshot write routed once")
+        `TB_CHECK_EQ(independent_last_write,{16'he904,4'hf,32'd1},"PPS address/strobes/data")
+        axi_write(16'hea00,32'd0);
+        `TB_CHECK_EQ(independent_writes,3,"receiver input configuration routed once")
         axi_write(16'he608,32'h1122_3344);
         axi_write_split(16'he714,32'h5566_7788);
         axi_write(32'h8004_e81c,32'h99aa_bbcc,4'h5);

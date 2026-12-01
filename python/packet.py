@@ -10,6 +10,7 @@ MAGIC = 0x54353130
 HEADER_BYTES = 128
 SPEC_HEADER_BYTES_V4 = 160
 SPEC_HEADER_BYTES_V5 = 192
+SPEC_HEADER_BYTES_V6 = 256
 CORRECTION_VALID = 1
 CORRECTION_MODEL_EXPIRED = 32
 CORRECTION_TIME_INVALID = 64
@@ -86,10 +87,36 @@ class T510PacketHeader:
     source_epoch: int = 0
     source_model_id: int = 0
 
+    receive_session_id: int = 0
+    time_mapping_id: int = 0
+    time_anchor_sample0: int = 0
+    time_anchor_tai_seconds: int = 0
+    time_anchor_tai_fraction_ns: int = 0
+    source_reference_sample0: int = 0
+    source_valid_until_sample0: int = 0
+    independent_quality: int = 0
+
     def correction_valid(self) -> bool:
-        return (self.version < 4 or self.correction_flags == CORRECTION_VALID) and (
+        return self.independent_valid() and (self.version < 4 or self.correction_flags == CORRECTION_VALID) and (
             self.version < 5 or self.model_reference_sample0 <= self.sample0 < self.model_valid_until_sample0)
 
+
+    def independent_valid(self) -> bool:
+        if self.version < 6:
+            return True
+        time_flags = self.independent_quality >> 32
+        source_flags = self.independent_quality & 0xffffffff
+        if not self.receive_session_id or not self.time_mapping_id or self.time_anchor_tai_fraction_ns >= 1000000000:
+            return False
+        if time_flags & ~0x107 or (time_flags & 7) not in (1, 2, 4):
+            return False
+        if time_flags & 1 and not self.time_anchor_tai_seconds:
+            return False
+        if time_flags & 0x100:
+            return (source_flags == 1 and self.source_epoch > 0 and self.source_model_id > 0
+                    and self.source_reference_sample0 <= self.sample0 < self.source_valid_until_sample0)
+        return (source_flags == 0 and self.source_epoch == 0 and self.source_model_id == 0
+                and self.source_reference_sample0 == 0 and self.source_valid_until_sample0 == 0)
 
     def to_bytes(self) -> bytes:
         packed = STRUCT_V2.pack(
@@ -125,20 +152,30 @@ class T510PacketHeader:
                 self.sync_metadata,
                 self.sync_status,
             )
-        if self.version in (4, 5):
-            expected = SPEC_HEADER_BYTES_V5 if self.version == 5 else SPEC_HEADER_BYTES_V4
+        if self.version in (4, 5, 6):
+            expected = {4: SPEC_HEADER_BYTES_V4, 5: SPEC_HEADER_BYTES_V5, 6: SPEC_HEADER_BYTES_V6}[self.version]
             if self.header_bytes != expected or self.stream_type != STREAM_SPEC:
                 raise ValueError(f'v{self.version} requires SPEC with a {expected}-byte header')
             struct.pack_into('<QQQQ', raw, 128, self.correction_id, self.correction_model_tag,
                              self.correction_effective_sample0,
                              (self.correction_crc32 << 32) | self.correction_flags)
-        if self.version == 5:
+        if self.version >= 5:
             struct.pack_into('<QQQQ', raw, 160, self.model_reference_sample0,
                              self.model_valid_until_sample0, self.source_epoch, self.source_model_id)
+        if self.version == 6:
+            struct.pack_into('<8Q', raw, 192, self.receive_session_id, self.time_mapping_id, self.time_anchor_sample0, self.time_anchor_tai_seconds, self.time_anchor_tai_fraction_ns, self.source_reference_sample0, self.source_valid_until_sample0, self.independent_quality)
         return bytes(raw)
 
     def to_dict(self) -> dict[str, int]:
         return {
+            "receive_session_id": self.receive_session_id,
+            "time_mapping_id": self.time_mapping_id,
+            "time_anchor_sample0": self.time_anchor_sample0,
+            "time_anchor_tai_seconds": self.time_anchor_tai_seconds,
+            "time_anchor_tai_fraction_ns": self.time_anchor_tai_fraction_ns,
+            "source_reference_sample0": self.source_reference_sample0,
+            "source_valid_until_sample0": self.source_valid_until_sample0,
+            "independent_quality": self.independent_quality,
             "magic": self.magic,
             "version": self.version,
             "header_bytes": self.header_bytes,
@@ -223,9 +260,9 @@ class T510PacketHeader:
         )
         if header.magic != MAGIC:
             raise ValueError(f"bad T510 packet magic in AXIS words: 0x{header.magic:08x}")
-        if header.version not in (2, 3, 4, 5):
+        if header.version not in (2, 3, 4, 5, 6):
             raise ValueError(f"unsupported AXIS packet header version: {header.version}")
-        if header.version in (4, 5):
+        if header.version in (4, 5, 6):
             if len(axis_words) < 20 or header.stream_type != STREAM_SPEC:
                 raise ValueError('v4 requires 20 SPEC header words')
             header.correction_id = axis_words[16]
@@ -233,12 +270,15 @@ class T510PacketHeader:
             header.correction_effective_sample0 = axis_words[18]
             header.correction_crc32 = axis_words[19] >> 32
             header.correction_flags = axis_words[19] & 0xffffffff
-        if header.version == 5:
+        if header.version >= 5:
             if len(axis_words) < 24:
                 raise ValueError('v5 requires 24 SPEC header words')
             (header.model_reference_sample0, header.model_valid_until_sample0,
              header.source_epoch, header.source_model_id) = axis_words[20:24]
-        if header.header_bytes != ({4: SPEC_HEADER_BYTES_V4, 5: SPEC_HEADER_BYTES_V5}.get(header.version, HEADER_BYTES)):
+        if header.version == 6:
+            if len(axis_words) < 32: raise ValueError('v6 requires 32 SPEC header words')
+            (header.receive_session_id, header.time_mapping_id, header.time_anchor_sample0, header.time_anchor_tai_seconds, header.time_anchor_tai_fraction_ns, header.source_reference_sample0, header.source_valid_until_sample0, header.independent_quality) = axis_words[24:32]
+        if header.header_bytes != ({4: SPEC_HEADER_BYTES_V4, 5: SPEC_HEADER_BYTES_V5, 6: SPEC_HEADER_BYTES_V6}.get(header.version, HEADER_BYTES)):
             raise ValueError(f"unexpected AXIS packet header size: {header.header_bytes}")
         return header
 
@@ -249,7 +289,7 @@ class T510PacketHeader:
         magic, version = struct.unpack_from("<IH", raw, 0)
         if magic != MAGIC:
             raise ValueError(f"bad T510 packet magic: 0x{magic:08x}")
-        if version in (2, 3, 4, 5):
+        if version in (2, 3, 4, 5, 6):
             if len(raw) < STRUCT_V2.size:
                 raise ValueError(f"header too short: need at least {STRUCT_V2.size} bytes")
             header = cls(*STRUCT_V2.unpack(raw[: STRUCT_V2.size]))
@@ -263,16 +303,18 @@ class T510PacketHeader:
                     header.sync_status,
                 ) = struct.unpack_from("<QQQQ", raw, 12 * 8)
                 header.header_crc = header.sync_status & 0xFFFF_FFFF
-            if version in (4, 5):
-                expected = SPEC_HEADER_BYTES_V5 if version == 5 else SPEC_HEADER_BYTES_V4
+            if version in (4, 5, 6):
+                expected = {4: SPEC_HEADER_BYTES_V4, 5: SPEC_HEADER_BYTES_V5, 6: SPEC_HEADER_BYTES_V6}[version]
                 if header.header_bytes != expected or header.stream_type != STREAM_SPEC or len(raw) < expected:
                     raise ValueError(f'invalid or truncated v{version} SPEC header')
                 header.correction_id, header.correction_model_tag, header.correction_effective_sample0, tail = struct.unpack_from('<QQQQ', raw, 128)
                 header.correction_crc32 = tail >> 32
                 header.correction_flags = tail & 0xffffffff
-            if version == 5:
+            if version >= 5:
                 (header.model_reference_sample0, header.model_valid_until_sample0,
                  header.source_epoch, header.source_model_id) = struct.unpack_from('<QQQQ', raw, 160)
+            if version == 6:
+                (header.receive_session_id, header.time_mapping_id, header.time_anchor_sample0, header.time_anchor_tai_seconds, header.time_anchor_tai_fraction_ns, header.source_reference_sample0, header.source_valid_until_sample0, header.independent_quality) = struct.unpack_from('<8Q', raw, 192)
             return header
         if version == 1:
             if len(raw) < STRUCT_V1.size:

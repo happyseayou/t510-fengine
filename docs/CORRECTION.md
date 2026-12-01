@@ -25,6 +25,12 @@ TIME 不经过此缓存。sample0 始终采用320 MS/s tick，并代表共同逻
 粗、细延迟合起来在基带频率 f 产生 `−360*f*delay_seconds` 度；相位参数独立相加。
 零补偿系数 `(65536,0)` 保证 IQ16 位精确。非零旋转全精度乘加、对称舍入、饱和输出，饱和分量逐 ADC 计数。
 
+系数双bank仍为每路实部/虚部各8192×18位。RTL使用`cascade_height=1`限制专用BRAM深度级联，避免跨时钟区域级联的CASC-31错误；读写时序与旋转流水线不变。综合门禁按实际读写位宽和深度核对全部16张表，每张必须完整提供147456个有效数据位且无专用级联；物理块数另行报告。当前每张表为4块8192×4的RAMB36和1块8192×2的RAMB18，共72个BRAM36等效块。x4/x2模式不使用奇偶位，不能用标称36/18 Kbit容量代替有效数据容量。属性与存储配置见[AMD CASCADE_HEIGHT说明](https://docs.amd.com/r/2022.1-English/ug912-vivado-properties/CASCADE_HEIGHT)及[UG573 Block RAM Summary](https://docs.amd.com/r/en-US/ug573-ultrascale-memory-resources/Block-RAM-Summary)。
+
+自有异步FIFO（接收/输出CDC及TIME/SPEC包FIFO）统一使用`CASCADE_HEIGHT=1`；XPM的0表示由工具自动选择，并非禁用级联，见[AMD XPM_FIFO_ASYNC参数说明](https://docs.amd.com/r/2022.1-English/ug974-vivado-ultrascale-libraries/XPM_FIFO_ASYNC)。FIFO深度、读延迟及吞吐保持原值。综合检查实际FIFO RAM不得使用专用级联；布局、布线及bitstream前均执行未豁免的CASC-31检查，失败保存现场并停止。PFB内部合法级联仍受相同物理检查约束，资源预算与时序约束不放宽。
+
+校时抓取保持`T510_TIMING_CAPTURE_V1`：DAC端保存的是格式化后实际送出的AXIS字，ADC端保存返回的AXIS字，均按低16位/高16位两个分量读取。估计器直接相关这两个抓取坐标系，不能只对DAC一侧再做mode2的Q反相/移位。该坐标系仅用于慢模型时刻校准，不改变RF/bin或可见度相位约定。`T510_TIME_MAPPING_V3`记录`correlation_basis=dac_post_formatter_adc_axis_iq16_v1`并参与映射SHA/身份；旧估计约定的映射必须重新资格。峰值≥0.90、远旁峰比≥2、两次偏移差≤0.25原始样本及不确定度≤4 tick门限保持不变。
+
 当前只处理固定参数。天线位置、目标方向、时间与延迟变化率由未来控制软件计算；本接口保留板号、输入号、模型tag和时间身份，
 尚不执行多板同步提交、变化率或预约补偿。X-engine 不在本项改动范围。
 

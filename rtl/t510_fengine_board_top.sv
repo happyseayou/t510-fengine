@@ -339,7 +339,7 @@ module t510_fengine_board_top (
     wire science_source_selected,science_source_valid,science_source_history_short;
     wire source_active,source_expired,source_time_invalid,source_saturated,source_calibrating;
     wire [63:0] source_invalid_start_adc,source_invalid_until_adc;
-    wire [255:0] source_saturation_counts;
+    wire [255:0] source_saturation_counts,source_applied_identity;
     wire [5:0] science_published_gray,source_consumed_gray;
     wire science_arm_toggle,science_cancel_toggle,science_reset_toggle;
     wire [12:0] source_model_rd_addr;
@@ -419,7 +419,9 @@ module t510_fengine_board_top (
         1'b0,
         cmac_link_up
     };
-    wire         ref_chain_locked = data_rst_n && all_dac_ready;
+    // Receiver operation does not depend on an enabled/ready DAC. This is
+    // the existing PL clock/reset indication, not proof of GPSDO PLL lock.
+    wire         ref_chain_locked = data_rst_n;
     wire         pps_recent = pps_seen_latched && (pps_age_cycles < PPS_RECENT_TIMEOUT_CYCLES);
 
     assign core_s_axi_awaddr_offset = core_s_axi_awaddr_full[17:0];
@@ -712,7 +714,7 @@ module t510_fengine_board_top (
         .vout32_v_p(vout32_v_p)
     );
 
-    science_source_controller u_science_source_controller (
+    science_source_controller #(.ABSOLUTE_TIME(1)) u_science_source_controller (
         .ctrl_clk(ctrl_clk),.ctrl_rst_n(ctrl_rst_n),
         .wr_en(source_wr_en),.wr_addr(source_wr_addr),.wr_data(source_wr_data),.wr_strb(source_wr_strb),
         .rd_addr(source_rd_addr),.rd_data(source_rd_data),
@@ -723,7 +725,7 @@ module t510_fengine_board_top (
         .sink_ready(all_dac_ready),.data(science_source_data),.data_sample0(science_source_sample0),
         .data_epoch(science_source_epoch),.data_valid(science_source_valid),.history_short(science_source_history_short),
         .selected(science_source_selected),.calibrating(source_calibrating),.active(source_active),.expired(source_expired),.time_invalid(source_time_invalid),
-        .raw_counter(science_source_raw),.saturation_counts(source_saturation_counts),
+        .raw_counter(science_source_raw),.applied_identity(source_applied_identity),.saturation_counts(source_saturation_counts),
         .invalid_start_adc(source_invalid_start_adc),.invalid_until_adc(source_invalid_until_adc),.saturated(source_saturated)
     );
     // Observe accepted samples without changing either stream's ready signal.
@@ -794,7 +796,7 @@ module t510_fengine_board_top (
     );
 
 
-    rfdc_adc_axis_adapter u_rfdc_adc_axis_adapter (
+    rfdc_adc_axis_adapter #(.CONTINUOUS_TIME(1)) u_rfdc_adc_axis_adapter (
         .clk(adc_m_axis_clk),
         .rst_n(data_rst_n),
         .m00_axis_tdata(m00_axis_tdata),
@@ -1083,7 +1085,7 @@ module t510_fengine_board_top (
         .dac_phase_epoch(core_dac_phase_epoch),
         .source_calibrating(source_calibrating),
         .source_current_epoch(science_source_selected ? science_source_epoch : {32'd0,dac_phase_epoch_sync}),
-        .source_model_clk(dac_s_axis_clk),
+        .source_model_clk(dac_s_axis_clk),.source_applied_identity(source_applied_identity),
         .source_model_rd_addr(source_model_rd_addr),.source_model_rd_data(source_model_rd_data),
         .science_published_gray(science_published_gray),.science_arm_toggle(science_arm_toggle),
         .science_cancel_toggle(science_cancel_toggle),.science_reset_toggle(science_reset_toggle),

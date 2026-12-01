@@ -13,9 +13,8 @@ import zlib
 from typing import Any, Iterable
 
 from .t510_fengine import T510FEngine
+from .t510_core_contract import CURRENT_CORE_VERSION as EXPECTED_CORE_VERSION
 
-
-EXPECTED_CORE_VERSION = 0x0001_0039
 TIME_DST_PORT_BASE = 4300
 SPEC_DST_PORT_BASE = 4308
 TIME_FLOW_COUNT = 8

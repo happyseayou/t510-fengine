@@ -81,6 +81,14 @@ file mkdir $overlay_dir $report_dir
 open_run impl_1
 report_timing_summary -delay_type min_max -report_unconstrained -file [file join $report_dir timing_summary.rpt]
 report_route_status -file [file join $report_dir route_status.rpt]
+report_bus_skew -warn_on_violation -file [file join $report_dir bus_skew.rpt]
+source [file join $repo_root scripts t510_timing_gate_common.tcl]
+set skew_handle [open [file join $report_dir bus_skew.rpt] r]
+set release_skew [read $skew_handle];close $skew_handle
+::t510_timing_gate::parse_bus_skew $release_skew
+set binding_report [file join [get_property DIRECTORY [get_runs impl_1]] current_fifo_retirement_binding.rpt]
+if {![file exists $binding_report]} {error "current T510 release retirement binding evidence missing"}
+file copy -force $binding_report [file join $report_dir fifo_retirement_binding.rpt]
 report_drc -file [file join $report_dir drc.rpt]
 report_methodology -file [file join $report_dir methodology.rpt]
 report_utilization -hierarchical -file [file join $report_dir utilization_hierarchical.rpt]
