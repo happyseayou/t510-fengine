@@ -51,3 +51,31 @@ def test_connection_retry_tolerates_ssh_transport_but_not_bad_credentials():
         raise urllib.error.HTTPError('auth', 401, 'Unauthorized', {}, io.BytesIO())
     with pytest.raises(urllib.error.HTTPError):
         connection_retry(denied, sleep=lambda _: pytest.fail('must not retry credentials'))
+
+
+def test_explicit_password_environment_never_requires_ssh_or_falls_back(monkeypatch):
+    import pytest
+    monkeypatch.setattr(queue, 'password', lambda: pytest.fail('explicit environment must not use SSH'))
+    monkeypatch.setenv('TEST_HUB_SECRET', 'private-test-value')
+    assert queue.configured_password({'password_env': 'TEST_HUB_SECRET'}) == 'private-test-value'
+    monkeypatch.delenv('TEST_HUB_SECRET')
+    with pytest.raises(ValueError, match='unavailable'):
+        queue.configured_password({'password_env': 'TEST_HUB_SECRET'})
+
+
+def test_environment_authentication_never_writes_credentials_to_events(monkeypatch):
+    monkeypatch.setenv('TEST_HUB_SECRET', 'private-test-value')
+    monkeypatch.setattr(queue, 'password', Mock(side_effect=AssertionError('SSH must not run')))
+    opener=Mock()
+    login=Mock();login.__enter__=Mock(return_value=io.StringIO('{}'));login.__exit__=Mock(return_value=False)
+    identity=Mock();identity.__enter__=Mock(return_value=io.StringIO('{"csrf_token":"private-csrf"}'));identity.__exit__=Mock(return_value=False)
+    opener.open.side_effect=[login,identity]
+    monkeypatch.setattr(queue.urllib.request,'build_opener',Mock(return_value=opener))
+    event=Mock();client=queue.HubClient({'hub_url':'http://unused.invalid','username':'test','password_env':'TEST_HUB_SECRET'},event)
+    assert client.csrf=='private-csrf'
+    event.assert_not_called()
+
+
+def test_legacy_password_discovery_remains_explicit_default(monkeypatch):
+    monkeypatch.setattr(queue,'password',lambda:'legacy-test-value')
+    assert queue.configured_password({})=='legacy-test-value'

@@ -5554,6 +5554,8 @@ class T510FEngine:
         keys = {
             "core_version": self.regs.CORE_VERSION,
             "board_id": self.regs.BOARD_ID,
+            "scale_id": self.regs.SCALE_ID,
+            "scale_mode": self.regs.SCALE_MODE,
             "mode": self.regs.MODE,
             "status": self.regs.STATUS,
             "pps_status": self.regs.PPS_STATUS,

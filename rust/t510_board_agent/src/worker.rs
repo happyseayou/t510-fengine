@@ -11,7 +11,7 @@ const PROTOCOL: &str = "T510_SCIENCE_WORKER_V1";
 const LIMIT: usize = 8 * 1024 * 1024;
 
 pub fn supported(name: &str) -> bool {
-    matches!(name,"start"|"stop"|"science-operation-status"|"independent-capabilities"|"independent-receiver-configuration"|"independent-receiver-configure"|"independent-pps-status"|"independent-receiver-status"|"independent-source-status"|"independent-source-configure"|"independent-source-prepare"|"independent-receiver-load"|"independent-receiver-commit"|"independent-receiver-cancel"|"independent-receiver-reset"|"independent-source-load"|"independent-source-commit"|"independent-source-cancel"|"independent-source-reset"|"status"|"correction-status"|"gain-status"|"calibration-status"|"ocb1-status"|"clock-diagnostic-status"|"output-load-status"|"rfdc-power-status"|"sync-status"|"science-status"|"tracking-status"|"source-status"|"timing-status"|"tracking-load"|"tracking-commit"|"tracking-cancel"|"source-configure"|"timing-marker"|"timing-capture"|"timing-qualify"|"timing-reuse")
+    matches!(name,"routing-status"|"routing-configure"|"time-evidence"|"start"|"stop"|"science-operation-status"|"independent-capabilities"|"independent-receiver-configuration"|"independent-receiver-configure"|"independent-pps-status"|"independent-receiver-status"|"independent-source-status"|"independent-source-configure"|"independent-source-prepare"|"independent-receiver-load"|"independent-receiver-commit"|"independent-receiver-cancel"|"independent-receiver-reset"|"independent-source-load"|"independent-source-commit"|"independent-source-cancel"|"independent-source-reset"|"status"|"correction-status"|"gain-status"|"calibration-status"|"ocb1-status"|"clock-diagnostic-status"|"output-load-status"|"rfdc-power-status"|"sync-status"|"science-status"|"tracking-status"|"source-status"|"timing-status"|"tracking-load"|"tracking-commit"|"tracking-cancel"|"source-configure"|"timing-marker"|"timing-capture"|"timing-qualify"|"timing-reuse")
 }
 struct Worker { child: Child, input: ChildStdin, output: BufReader<ChildStdout> }
 #[derive(Default)]
@@ -75,9 +75,16 @@ for line in sys.stdin:
  r=json.loads(line);mode=r['envelope'].get('mode','read')
  if mode=='slow':time.sleep(1)
  seq='wrong' if mode=='wrong' else r['sequence']
- print(json.dumps({'protocol':'T510_SCIENCE_WORKER_V1','sequence':seq,'exit_code':0,'payload':{'ok':True,'result':{'pid':os.getpid(),'sequence':r['sequence']}},'stderr':''}),flush=True)
+ print(json.dumps({'protocol':'T510_SCIENCE_WORKER_V1','sequence':seq,'exit_code':0,'payload':{'ok':True,'result':{'pid':os.getpid(),'sequence':r['sequence'],'mapping_estimates':[182.74228306493342,0.9797322879018769]}},'stderr':''}),flush=True)
 "#).unwrap();
   let c=AgentConfig{listen:"127.0.0.1:0".into(),management_interface:"lo".into(),python_executable:"/usr/bin/python3".into(),helper_path:helper,helper_pythonpath:d.path().into(),default_bitstream_id:"fengine-current".into(),science_worker:true,configure_timeout_seconds:10,operation_timeout_seconds:10,bitstreams:vec![]};(d,c)
+ }
+ #[tokio::test]
+ async fn preserves_python_timing_estimates_exactly_for_mapping_digest(){
+  let (_d,c)=fixture();let pool=Pool::default();
+  let reply=pool.invoke(&c,"timing-status",json!({}),2).await.unwrap();
+  let serialized=serde_json::to_string(&reply.1["result"]["mapping_estimates"]).unwrap();
+  assert_eq!(serialized,"[182.74228306493342,0.9797322879018769]");
  }
  #[tokio::test]
  async fn reuses_one_process_and_explicit_configuration_invalidates_it(){

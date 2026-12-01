@@ -364,9 +364,11 @@ async fn info(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
 }
 
 async fn capabilities(State(state): State<AppState>) -> Json<Value> {
-    success(
-        &state,
-        json!({
+    use sha2::{Digest, Sha256};
+    let contracts_sha256 = format!("{:x}", Sha256::digest(include_bytes!("../../../config/contracts/current.json")));
+    let routing = json!({"path":"/api/v2/routing", "schema":"t510.routing.v1", "all_spec_blocks_required":true, "frequency_selection":"receiver_only", "requires_stopped_unarmed":true, "owner_headers_required":true});
+    let common_time = json!({"path":"/api/v2/time/evidence", "schema":"t510.time-evidence.v1", "real_multiboard_qualified":false});
+    let mut features = json!({
             "security_mode": "none",
             "cors": false,
             "stateless": true,
@@ -435,8 +437,12 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
                 "notebook_locking": false,
                 "hub_registration": false
             }
-        }),
-    )
+        });
+    features["operations"]["routing"] = routing;
+    features["data_origin"] = json!("hardware");
+    features["component_contracts_sha256"] = json!(contracts_sha256);
+    features["operations"]["common_time"] = common_time;
+    success(&state, features)
 }
 
 async fn bitstreams(State(state): State<AppState>) -> Json<Value> {
@@ -829,6 +835,14 @@ async fn independent_capabilities(State(s):State<AppState>)->Result<Json<Value>,
 async fn independent_receiver_configuration(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-receiver-configuration").await}
 async fn independent_receiver_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-receiver-configure",p).await}
 async fn independent_pps_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-pps-status").await}
+async fn time_evidence(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"time-evidence").await}
+async fn routing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"routing-status").await}
+async fn routing_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{
+    if SCIENCE_CONTEXT.try_with(Clone::clone).ok().flatten().is_none() {
+        return Err(ApiError::new(&s, StatusCode::CONFLICT, "SCIENCE_OWNER_REQUIRED", "routing changes require all four X-Science owner and operation headers", None));
+    }
+    science_write(s,"routing-configure",p).await
+}
 async fn operation_status(State(s):State<AppState>,axum::extract::Path(operation):axum::extract::Path<String>)->Result<Json<Value>,ApiError>{
     run_hardware(&s,"science-operation-status",&s.runtime.default_bitstream().helper,json!({"operation_id":operation}),s.runtime.config.operation_timeout_seconds).await
 }
@@ -1418,6 +1432,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/source/configuration",get(source_status).post(independent_source_configure))
         .route("/api/v2/source/prepare",post(independent_source_prepare))
         .route("/api/v2/time/pps",get(independent_pps_status))
+        .route("/api/v2/time/evidence",get(time_evidence))
+        .route("/api/v2/routing",get(routing_status).post(routing_configure))
         .route("/api/v2/receiver/models/status",get(independent_receiver_status))
         .route("/api/v2/receiver/models/load",post(independent_receiver_load))
         .route("/api/v2/receiver/models/commit",post(independent_receiver_commit))
@@ -2116,6 +2132,8 @@ mod tests {
             ("GET","/api/v2/receiver/configuration","independent-receiver-configuration"),
             ("POST","/api/v2/receiver/configuration","independent-receiver-configure"),
             ("GET","/api/v2/time/pps","independent-pps-status"),
+            ("GET","/api/v2/time/evidence","time-evidence"),
+            ("GET","/api/v2/routing","routing-status"),
             ("GET","/api/v2/operations/00000000-0000-0000-0000-000000000001","science-operation-status"),
             ("GET","/api/v2/receiver/models/status?operation_id=00000000-0000-0000-0000-000000000001","independent-receiver-status"),
             ("GET","/api/v2/source/models/status?operation_id=00000000-0000-0000-0000-000000000001","independent-source-status"),
@@ -2133,6 +2151,21 @@ mod tests {
             assert_eq!(response.status(),StatusCode::OK,"{path}");
             let bytes=response.into_body().collect().await.unwrap().to_bytes();
             assert!(String::from_utf8_lossy(&bytes).contains(command),"{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn routing_write_requires_owner_context_and_forwards_it() {
+        let (_temp,state)=fixture("#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"result\":{\"command\":\"%s\"}}' \"$1\"\n",2);
+        for owned in [false,true] {
+            let mut request=axum::http::Request::builder().method("POST").uri("/api/v2/routing").header("content-type","application/json");
+            if owned {
+                for (name,value) in [("X-Science-Owner","hub:env"),("X-Science-Generation","1"),("X-Science-Observation","env"),("X-Science-Operation","00000000-0000-0000-0000-000000000001")] {
+                    request=request.header(name,value);
+                }
+            }
+            let response=app(state.clone()).oneshot(request.body(Body::from("{}")).unwrap()).await.unwrap();
+            assert_eq!(response.status(),if owned {StatusCode::OK}else{StatusCode::CONFLICT});
         }
     }
 

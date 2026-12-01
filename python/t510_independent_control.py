@@ -28,8 +28,25 @@ def receipt(path,operation_id):
     return result
 
 def capability(core):
-    return {'supported':int(core.ctrl.read(0))==CORE,'format':FORMAT,'queue_capacity':32,'segment_ticks':'640000000','descriptor_words':80,'independent_consumers':True,'operation_receipts':True,'lifecycle_receipts':True,'http_disconnect_preserves_execution':True,
-        'protocol_version':6,'header_bytes':256,'time_kinds':['relative','simulated'],'real_utc_qualified':False}
+    from pathlib import Path
+    contracts_sha256=hashlib.sha256((Path(__file__).resolve().parents[1]/'config/contracts/current.json').read_bytes()).hexdigest()
+    return {'supported':int(core.ctrl.read(0))==CORE,'data_origin':'hardware','component_contracts_sha256':contracts_sha256,'format':FORMAT,'queue_capacity':32,'segment_ticks':'640000000','descriptor_words':80,'independent_consumers':True,'operation_receipts':True,'lifecycle_receipts':True,'http_disconnect_preserves_execution':True,
+        'protocol_version':6,'header_bytes':256,'time_kinds':['relative','simulated'],'real_utc_qualified':False,
+        'common_time':{'schema':'t510.time-evidence.v1','path':'/api/v2/time/evidence','real_multiboard_qualified':False,'qualification_state':'UNQUALIFIED','tai_mapping_write_supported':False},
+        'routing':{'path':'/api/v2/routing','schema':'t510.routing.v1','all_spec_blocks_required':True,'frequency_selection':'receiver_only'},
+        'actual_output_identity':{'transport':'SPEC_V6','effective_sample0_available_before_output':False,'register_context_is_output_proof':False,
+            'configuration_readback_path':'/api/v2/status','configuration_readback_field':'spec_output_configuration'}}
+
+def time_evidence(core):
+    """Raw evidence only: counter/PPS observations do not qualify common UTC."""
+    return {'schema':'t510.time-evidence.v1','board_id':core.read_status()['board_id'],
+        'qualification_state':'UNQUALIFIED','real_utc_qualified':False,
+        'real_multiboard_qualified':False,'common_time_proof':None,
+        'reason':'board-local PPS has no qualified UTC label or inter-board offset bound',
+        'receiver_time_context':time_context(core),'pps':pps_status(core),
+        'output_identity':{'authority':'observed_SPEC_V6_header','register_context_is_output_proof':False,
+            'effective_sample0':None,'spectrum_origin_sample0':None,
+            'requires_actual_output_observation':True}}
 
 def time_context(core):
     if int(core.ctrl.read(0))!=CORE:raise RuntimeError('time context requires core3a')
@@ -115,6 +132,7 @@ def execute(core,path,kind,action,body):
     if type(body['expected_board_id']) is not int or body['expected_board_id']!=int(core.ctrl.read(core.regs.BOARD_ID)):raise ValueError('board identity')
     encoded=[]
     packed_context=None
+    source_frequency_word=None
     if action=='load':
         if set(body)!=ENVELOPE|{'format','time_mapping_id','sample_rate_msps','configuration_crc32','segments'} or body['format']!=FORMAT:raise ValueError('load contract')
         segments=body['segments']
@@ -130,6 +148,10 @@ def execute(core,path,kind,action,body):
             expected=ENVELOPE|{'kind','rf_center_hz','rf_frequency_hz','amplitude_percent','wiring_id','expected_source_epoch'}
             if set(body)!=expected or body['kind']!='tone' or body['rf_center_hz']!=200000000 or body['rf_frequency_hz'] not in (180000000,220000000,240000000) or body['amplitude_percent']!=25 or not isinstance(body['wiring_id'],str) or not body['wiring_id']:raise ValueError('independent source configuration')
             uint(body['expected_source_epoch'])
+            # JSON numbers may encode these exact integer Hz values as floats.
+            # Validate above, then encode before any MMIO or durable mutation.
+            # Keep the original request untouched for its receipt hash.
+            source_frequency_word=(int(body['rf_frequency_hz'])-int(body['rf_center_hz']))&0xffffffff
     elif action=='prepare':
         if kind!='source' or set(body)!=ENVELOPE|{'physical_mapping_id','sky_time_mapping_id','first_reference_sample0'}:raise ValueError('source schedule contract')
         if any(uint(body[k])==0 for k in ('physical_mapping_id','sky_time_mapping_id')):raise ValueError('two independent time mappings required')
@@ -168,7 +190,7 @@ def execute(core,path,kind,action,body):
         if mapping.get('chain_identity')!=journal.chain_identity(core,state):raise ValueError('physical signal chain changed; requalify timing')
         sampled,anchor=journal.source_clock_snapshot(core)
         if sampled['source_epoch']!=body['session_id']:raise ValueError('source epoch changed during timing verification')
-        journal.verify_source_clock_continuity(mapping,anchor)
+        counter_continuity=journal.verify_source_clock_continuity(mapping,anchor)
         if hw['time_mapping_id']!=body['sky_time_mapping_id'] or hw['first_reference_sample0']!=body['first_reference_sample0'] or hw['initial_count']!=32:raise ValueError('source schedule differs from loaded sky model')
         if int(body['first_reference_sample0'])-int(source['source_to_adc_ticks'])-int(source['raw_sample0'])<320000000:raise ValueError('source start needs at least one second data-time lead')
     if action=='load':
@@ -205,7 +227,7 @@ def execute(core,path,kind,action,body):
             applied=receiver_configuration(core)
             after={**status(core,kind),'receiver_configuration':applied,'time_kind':body['time_kind']}
         elif action=='configure':
-            c.write(journal.SOURCE+16,9);c.write(journal.SOURCE+60,(body['rf_frequency_hz']-body['rf_center_hz'])&0xffffffff)
+            c.write(journal.SOURCE+16,9);c.write(journal.SOURCE+60,source_frequency_word)
             c.write(journal.SOURCE+20,journal.PEAK_ADU);journal.write64(c,journal.SOURCE+24,uint(body['session_id']))
             journal.source_command(core,1);source=journal.require_source_prewarm(core,uint(body['session_id']))
             if source['baseband_frequency_hz']!=body['rf_frequency_hz']-body['rf_center_hz'] or source['peak_adu']!=journal.PEAK_ADU:raise RuntimeError('source configuration readback differs')
@@ -215,7 +237,7 @@ def execute(core,path,kind,action,body):
             journal.write64(c,journal.SOURCE+32,uint(body['first_reference_sample0']))
             source=journal.source_command(core,8)
             if source['sky_time_mapping_id']!=body['sky_time_mapping_id'] or source['adc_origin']!=body['first_reference_sample0'] or source['source_epoch']!=body['session_id']:raise RuntimeError('source scheduled identity differs from request')
-            after={**status(core,kind),'source':source,'output_applied':False}
+            after={**status(core,kind),'source':source,'counter_continuity':counter_continuity,'output_applied':False}
         elif action=='load':
             for e in encoded:
                 c.write(b+4,1)

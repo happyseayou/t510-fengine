@@ -55,9 +55,11 @@ def validate_python_package(package):
             for name in names:
                 if not (folder / (name + ".py")).is_file():
                     raise ValueError(f"packaged dependency missing: {path.name} requires {name}")
-    for name in ("t510_independent_control", "t510_session", "t510_time_contract"):
+    for name in ("t510_independent_control", "t510_session", "t510_time_contract", "t510_routing"):
         if not (folder / (name + ".py")).is_file():
             raise ValueError("independent control dependency missing: " + name)
+    if not (package / 'config/contracts/current.json').is_file():
+        raise ValueError('component contract registry missing from package')
 
 
 if __name__ == "__main__":

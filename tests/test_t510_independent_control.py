@@ -147,22 +147,36 @@ def source_request():
     return {**{k:v for k,v in request('20').items() if k in {'owner_id','owner_generation','operation_id','observation_id','expected_board_id','session_id'}},
        'kind':'tone','rf_center_hz':200000000,'rf_frequency_hz':220000000,'amplitude_percent':25,'wiring_id':'eight-loopback','expected_source_epoch':'19'}
 
-def test_source_configuration_keeps_receiver_clock_and_control_untouched(tmp_path,monkeypatch):
+@pytest.mark.parametrize('frequency',[180000000,220000000,240000000])
+@pytest.mark.parametrize('number_type',[int,float])
+def test_source_configuration_keeps_receiver_clock_and_control_untouched(tmp_path,monkeypatch,frequency,number_type):
     from python import t510_science_control as j
     core=setup();core.read_status=lambda:{'streaming':False}
     core.read_rfdc_mixer_frequencies=lambda:{'available':True,'mixers':[{'kind':k,'frequency_mhz':200} for k in ('adc','dac') for _ in range(8)]}
-    source={'source_epoch':'19','status':65,'baseband_frequency_hz':20000000,'peak_adu':j.PEAK_ADU}
+    source={'source_epoch':'19','status':65,'baseband_frequency_hz':frequency-200000000,'peak_adu':j.PEAK_ADU}
     monkeypatch.setattr(j,'source_status',lambda c:dict(source))
     def command(c,cmd):
         assert cmd==1;source['source_epoch']='20';return dict(source)
     monkeypatch.setattr(j,'source_command',command)
     monkeypatch.setattr(j,'require_source_prewarm',lambda c,epoch:dict(source))
-    path=tmp_path/'source.json';body=source_request();result=execute(core,path,'source','configure',body)
+    path=tmp_path/'source.json';body=source_request()
+    body.update(rf_center_hz=number_type(200000000),rf_frequency_hz=number_type(frequency))
+    result=execute(core,path,'source','configure',body)
     assert result['source']['source_epoch']=='20'
     assert all((a&~255)==j.SOURCE for a,v in core.ctrl.writes)
+    assert (j.SOURCE+60,(frequency-200000000)&0xffffffff) in core.ctrl.writes
+    assert all(type(value) is int for _,value in core.ctrl.writes)
     count=len(core.ctrl.writes);assert execute(core,path,'source','configure',body)==result
     assert len(core.ctrl.writes)==count
     assert json.loads(path.read_text())['source_configuration']['wiring_id']=='eight-loopback'
+
+@pytest.mark.parametrize('frequency',[220000000.5,float('nan'),float('inf')])
+def test_invalid_source_frequency_never_reaches_mmio(tmp_path,frequency):
+    core=setup();body=source_request();body['rf_frequency_hz']=frequency
+    with pytest.raises(ValueError,match='source configuration'):
+        execute(core,tmp_path/'source.json','source','configure',body)
+    assert not core.ctrl.writes
+    assert not (tmp_path/'source.json').exists()
 
 @pytest.mark.parametrize('lead,receipt',[(319999999,True),(640000000,False),(640000000,True)])
 def test_source_prepare_keeps_physical_and_sky_mappings_distinct(tmp_path,monkeypatch,lead,receipt):
@@ -178,7 +192,10 @@ def test_source_prepare_keeps_physical_and_sky_mappings_distinct(tmp_path,monkey
     monkeypatch.setattr(j,'source_status',lambda c:dict(source))
     monkeypatch.setattr(j,'chain_identity',lambda c,s:{'actual':'chain'})
     monkeypatch.setattr(j,'source_clock_snapshot',lambda c:(dict(source),{'actual':'anchor'}))
-    continuity=[];monkeypatch.setattr(j,'verify_source_clock_continuity',lambda m,a:continuity.append((m,a)))
+    continuity=[]
+    def verify_clock(m,a):
+        continuity.append((m,a));return {'anchor':m['source_clock_anchor'],'current':a,'counter_elapsed_ticks':'640000000'}
+    monkeypatch.setattr(j,'verify_source_clock_continuity',verify_clock)
     def command(c,cmd):
         assert cmd==8;source.update(sky_time_mapping_id='5678',adc_origin=body['first_reference_sample0']);return dict(source)
     monkeypatch.setattr(j,'source_command',command)
@@ -189,6 +206,8 @@ def test_source_prepare_keeps_physical_and_sky_mappings_distinct(tmp_path,monkey
         result=execute(core,path,'source','prepare',body)
         assert result['source']['time_mapping_id']=='1234' and result['source']['sky_time_mapping_id']=='5678'
         assert continuity and not result['output_applied']
+        assert result['counter_continuity']['counter_elapsed_ticks']=='640000000'
+        assert execute(core,path,'source','prepare',body)==result
         assert core.ctrl.writes==[(j.SOURCE+0xf8,5678),(j.SOURCE+0xfc,0),(j.SOURCE+32,int(body['first_reference_sample0'])),(j.SOURCE+36,0)]
 
 @pytest.mark.parametrize('kind',['source','receiver'])

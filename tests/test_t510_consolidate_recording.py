@@ -2,7 +2,7 @@ import json
 import h5py
 import numpy as np
 import pytest
-from scripts.t510_consolidate_recording import consolidate,digest
+from scripts.t510_consolidate_recording import consolidate,digest,verify_legacy
 
 def recording(tmp_path):
  (tmp_path/'result.json').write_text(json.dumps({'complete':True,'sealed':True}))
@@ -15,18 +15,16 @@ def recording(tmp_path):
  (tmp_path/'manifest.jsonl').write_text('\n'.join(map(json.dumps,entries)))
  return entries
 
-def test_consolidation_preserves_exact_data_and_removes_only_verified_shards(tmp_path):
- entries=recording(tmp_path);r=consolidate(tmp_path,True)
- assert r['status']=='PASS' and r['shards_removed']
- assert all(not (tmp_path/e['file']).exists() for e in entries)
- with h5py.File(tmp_path/'observation.h5') as f:
-  assert f['blocks/000001/native/sample0'][0]==2**60+1
-  assert f['blocks/000001/native/sum_i64'][0,1]==2**50+1
-  assert bytes(f['recording/manifest.jsonl'][:]).decode()==(tmp_path/'manifest.jsonl').read_text()
+def test_old_consolidation_and_deletion_are_rejected_without_changing_files(tmp_path):
+ entries=recording(tmp_path);before={p.name:digest(p) for p in tmp_path.iterdir()}
+ for remove in (False,True):
+  with pytest.raises(ValueError,match='INTERFACE_RETIRED'):consolidate(tmp_path,remove)
+ assert verify_legacy(tmp_path)['read_only'] is True
+ assert {p.name:digest(p) for p in tmp_path.iterdir()}==before
 
-def test_hash_failure_retains_sources(tmp_path):
+def test_read_only_hash_failure_retains_sources(tmp_path):
  entries=recording(tmp_path)
  with (tmp_path/entries[0]['file']).open('ab') as f:f.write(b'corrupt')
- with pytest.raises(ValueError,match='hash mismatch'):consolidate(tmp_path,True)
+ with pytest.raises(ValueError,match='hash mismatch'):verify_legacy(tmp_path)
  assert all((tmp_path/e['file']).exists() for e in entries)
  assert not (tmp_path/'observation.h5').exists()

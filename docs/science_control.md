@@ -1,7 +1,8 @@
 # current 科学控制与运维入口
 
 current 为 core `0x0001003a`、SPEC v6／256-byte 头、8192-byte IQ16载荷、16块。
-唯一发布身份见[发布清单](../config/t510/current_release.json)，有效结论见[Stage 37b](../reports/stages/37b_00_status.md)。
+唯一硬件发布身份见[发布清单](../config/t510/current_release.json)。历史实测见
+[Stage 37b只读证据](../reports/stages/37b_00_status.md)，不代表本轮新软件已部署或通过科学资格。
 
 ## 日常控制
 
@@ -28,9 +29,10 @@ current 为 core `0x0001003a`、SPEC v6／256-byte 头、8192-byte IQ16载荷、
 物理DAC→ADC映射、天空时间映射和仪器相位校准分别管理；真实UTC资格尚未发布。
 参数和时间约束见[单音源合同](science_source_registers.md)。
 
-记录包含4096 bin／36项整数相关、有效时间区间、设置、事件和manifest。
-500 ms是产品积分间隔，原生文件按秒封存；结束后的可选合并见[单文件归档](SINGLE_FILE_RECORDING.md)。
-直接持续写单个HDF5尚未实现。旧数据格式和事务记录保留离线读取能力。
+拓扑支持1..256个科学输入、任意ADC与天线/极化映射；按完整SPEC频率块分配节点。
+F仍发送全部16块，X选择处理1..16块，不以禁用F端点掩盖丢包。科学文件记录实际选中
+频点与 N(N+1)/2 项基线的精确整数相关，有效时间、每板执行身份与批准证据。
+current 按观测、按节点直接写自包含 `xengine.node-observation.v1` HDF5，见 [科学文件合同](SINGLE_FILE_RECORDING.md)。旧格式只读保留，不再合并或删除分片。
 
 事务索引与同目录的内容寻址记录必须一起保存。请求断连不取消已接受的硬件事务，
 UNKNOWN不会自动重发；控制等待边界见[控制恢复](CONTROL_RECOVERY.md)。
@@ -41,7 +43,7 @@ UNKNOWN不会自动重发；控制等待边界见[控制恢复](CONTROL_RECOVERY
 - 板端与接收机：[发布与资格标准](../BOARD_RELEASE_QUALIFICATION_STANDARD.md)；以通用发布脚本和参考源资格入口执行。
 - 软件包：`t510_publish_board.sh --build-only`同时检查current身份和Python依赖闭包；`install-agent-software.sh`供受控维护下仅更新Agent软件，不下载固件。
 - 离线控制回归：README中的Python／Rust测试；短RTL使用`t510_independent_rtl_check.py`。
-- 独立跟踪定量复现：`t510_independent_tracking_experiment.py`，支持两种采样率与有限时长录制；不自动发布组件。
+- 节点观测：`t510_node_experiment.py --plan|--submit|--status`，经 Hub `/api/v3/interferometer` 控制；旧实验入口转发到此入口，不自动发布或改采样工作点。提交需要已有独立源/接收会话；科学判断使用单独先前校准。
 - 长任务登记与交还控制规则：[任务页接入](TASK_MONITOR.md)及[仓库宪法](../AGENTS.md)。
 
 已结束的迁移、事故修复、三组件交付和重复资格包装队列从工作树删除。

@@ -209,6 +209,7 @@ class QualificationQueue:
             "bin/t510-board-agent", "overlay/t510_fengine.bit", "overlay/t510_fengine.hwh",
             "python/t510_correction.py",
             "config/config.example.json", "config/current_release.json",
+            "config/contracts/current.json", "python/t510_routing.py",
             "config/qualification-template.json", "deploy/install-on-board.sh",
             "scripts/pynq_t510_mts_campaign.py", "scripts/t510_finalize_catalog.py",
             "scripts/t510_board_host_gate.py", "scripts/t510_host_validate.py",

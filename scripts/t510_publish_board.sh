@@ -47,7 +47,7 @@ case "${STAGE}" in
 esac
 rm -rf -- "${STAGE}"
 install -d "${STAGE}/bin" "${STAGE}/python" "${STAGE}/overlay" \
-  "${STAGE}/config" "${STAGE}/scripts" "${STAGE}/deploy/t510-agent.service.d"
+  "${STAGE}/config/contracts" "${STAGE}/scripts" "${STAGE}/deploy/t510-agent.service.d"
 install -m 0755 "${ROOT}/rust/t510_board_agent/target/aarch64-unknown-linux-musl/release/t510-board-agent" "${STAGE}/bin/t510-board-agent"
 install -m 0755 "${ROOT}/python/t510_hw.py" "${STAGE}/python/t510_hw.py"
 install -m 0755 "${ROOT}/python/t510_ref_watchdog.py" "${STAGE}/python/t510_ref_watchdog.py"
@@ -58,7 +58,7 @@ install -m 0644 "${ROOT}/python/t510_fengine.py" "${STAGE}/python/t510_fengine.p
 install -m 0644 "${ROOT}/python/t510_scaling.py" "${STAGE}/python/t510_scaling.py"
 install -m 0644 "${ROOT}/python/t510_gain.py" "${STAGE}/python/t510_gain.py"
 install -m 0644 "${ROOT}/python/t510_correction.py" "${STAGE}/python/t510_correction.py"
-for module in t510_core_contract t510_science_wire t510_science_control t510_time_mapping t510_science_source t510_science_worker t510_independent_control t510_session t510_time_contract; do
+for module in t510_core_contract t510_science_wire t510_science_control t510_time_mapping t510_science_source t510_science_worker t510_independent_control t510_session t510_time_contract t510_routing; do
   install -m 0644 "${ROOT}/python/${module}.py" "${STAGE}/python/${module}.py"
 done
 install -m 0644 "${ROOT}/python/t510_mts_target.py" "${STAGE}/python/t510_mts_target.py"
@@ -70,6 +70,7 @@ install -m 0644 "${OVERLAY_DIR}/t510_fengine.tcl" "${STAGE}/overlay/t510_fengine
 install -m 0644 "${OVERLAY_DIR}/t510_fengine.manifest.txt" "${STAGE}/overlay/t510_fengine.manifest.txt"
 install -m 0644 "${CATALOG}" "${STAGE}/config/config.example.json"
 install -m 0644 "${METADATA}" "${STAGE}/config/current_release.json"
+install -m 0644 "${ROOT}/config/contracts/current.json" "${STAGE}/config/contracts/current.json"
 install -m 0644 "${ROOT}/config/t510/qualification-template.json" "${STAGE}/config/qualification-template.json"
 install -m 0755 "${ROOT}/scripts/t510_current_release.py" "${STAGE}/scripts/t510_current_release.py"
 for helper in pynq_t510_mts_campaign.py t510_finalize_catalog.py \

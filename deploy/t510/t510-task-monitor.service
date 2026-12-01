@@ -4,8 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/astrolab/demo-ant
-ExecStart=/usr/bin/python3 /home/astrolab/demo-ant/scripts/t510_task_monitor.py serve --host 0.0.0.0 --port 8090
+WorkingDirectory=/home/astrolab/F-engine
+ExecStart=/usr/bin/python3 /home/astrolab/F-engine/scripts/t510_task_monitor.py serve --host 0.0.0.0 --port 8090
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

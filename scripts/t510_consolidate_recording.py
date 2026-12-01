@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Consolidate a sealed recording into one HDF5, verify, then remove its shards.
-Never touches another recording; failure retains source files and partial output.
-"""
-import argparse,hashlib,json,os
+"""Read-only historical integrity adapter; consolidation/deletion are retired."""
+import argparse,hashlib,json
 from pathlib import Path
 import h5py
 import numpy as np
@@ -31,53 +29,24 @@ def verify_group(src,dst):
   for k in a.attrs:
    if not np.array_equal(a.attrs[k],b.attrs[k]):raise ValueError('dataset attribute value differs')
 
-def consolidate(root,remove_shards=False):
+def verify_legacy(root):
+ """Read-only verification of historical shard manifests; never rewrites data."""
  root=Path(root).resolve();result=json.loads((root/'result.json').read_text())
  if not result.get('complete') or not result.get('sealed'):raise ValueError('recording must be complete and sealed')
  manifest=[json.loads(x) for x in (root/'manifest.jsonl').read_text().splitlines()]
  if not manifest:raise ValueError('empty manifest')
  names=[x['file'] for x in manifest]
  if len(set(names))!=len(names) or any(Path(n).name!=n or not n.endswith('.h5') for n in names):raise ValueError('invalid shard paths')
- final=root/'observation.h5';tmp=root/'observation.h5.partial'
- if final.exists() or tmp.exists():raise ValueError('output exists; inspect retained evidence before retry')
- with h5py.File(tmp,'x') as out:
-  out.attrs['schema']='xengine.single-file.v1';out.attrs['complete']=False
-  blocks=out.create_group('blocks');meta=out.create_group('recording')
-  for p in sorted(root.iterdir()):
-   if p.is_file() and p.suffix in ('.json','.jsonl','.csv'):
-    # Metadata can be large: copy in bounded chunks, as bytes without truncation.
-    d=meta.create_dataset(p.name,shape=(p.stat().st_size,),dtype='u1',chunks=True)
-    with p.open('rb') as f:
-     offset=0
-     while b:=f.read(8*1024*1024):d[offset:offset+len(b)]=np.frombuffer(b,dtype='u1');offset+=len(b)
-  for index,m in enumerate(manifest):
-   p=root/m['file']
-   if digest(p)!=m['sha256']:raise ValueError('source hash mismatch: '+p.name)
-   with h5py.File(p,'r') as src:
-    g=blocks.create_group(f'{index:06}')
-    for k,v in src.attrs.items():g.attrs[k]=v
-    for k in src:src.copy(k,g)
-    verify_group(src,g)
-   out.flush()
-   if index%100==0:print(json.dumps({'copied':index+1,'total':len(manifest)}),flush=True)
-  out.attrs['complete']=True;out.attrs['blocks']=len(manifest);out.flush()
- with tmp.open('rb') as f:os.fsync(f.fileno())
- # Re-open before publication and verify durable contents against all source arrays.
- with h5py.File(tmp,'r') as out:
-  for index,m in enumerate(manifest):
-   with h5py.File(root/m['file'],'r') as src:verify_group(src,out['blocks'][f'{index:06}'])
-  for name in out['recording']:
-   h=hashlib.sha256();d=out['recording'][name]
-   for i in range(0,len(d),8*1024*1024):h.update(d[i:i+8*1024*1024].tobytes())
-   if h.hexdigest()!=digest(root/name):raise ValueError('metadata mismatch')
- sha=digest(tmp);os.rename(tmp,final)
- fd=os.open(root,os.O_RDONLY);os.fsync(fd);os.close(fd)
- receipt={'status':'PASS','file':final.name,'sha256':sha,'bytes':final.stat().st_size,'blocks':len(manifest),'all_datasets_verified':True,'source_manifest_embedded':True,'shards_removed':False}
- receipt_path=root/'single-file-result.json';receipt_path.write_text(json.dumps(receipt,indent=2)+'\n')
- with receipt_path.open('rb') as f:os.fsync(f.fileno())
- if remove_shards:
-  for n in names:(root/n).unlink()
-  receipt['shards_removed']=True;receipt_path.write_text(json.dumps(receipt,indent=2)+'\n')
- return receipt
+ for entry in manifest:
+  if digest(root/entry['file'])!=entry['sha256']:raise ValueError('source hash mismatch: '+entry['file'])
+ return {'status':'PASS','scope':'legacy_file_hash_integrity','read_only':True,'files':len(manifest),'science_qualification':'not_assessed'}
+
+def consolidate(root,remove_shards=False):
+ raise ValueError('INTERFACE_RETIRED: legacy recordings are read-only; current writes xengine.node-observation.v1 directly')
+
 if __name__=='__main__':
- p=argparse.ArgumentParser();p.add_argument('directory',type=Path);p.add_argument('--remove-shards',action='store_true');a=p.parse_args();print(json.dumps(consolidate(a.directory,a.remove_shards)))
+ p=argparse.ArgumentParser(description='Read-only legacy recording verification; consolidation is retired')
+ p.add_argument('directory',type=Path);p.add_argument('--verify-only',action='store_true');p.add_argument('--remove-shards',action='store_true')
+ a=p.parse_args()
+ if not a.verify_only or a.remove_shards:p.error('legacy consolidation/deletion retired; use --verify-only')
+ print(json.dumps(verify_legacy(a.directory)))

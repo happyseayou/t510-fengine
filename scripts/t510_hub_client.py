@@ -1,6 +1,7 @@
 """Shared Hub transport. Read setup may retry; uncertain writes never replay."""
 import http.cookiejar
 import json
+import os
 import subprocess
 import time
 import urllib.error
@@ -12,6 +13,15 @@ def ssh(host, command):
 
 def password():
     return subprocess.check_output(ssh(HUB_HOST, 'cd /opt/center-hub/current && docker compose --env-file /etc/center-hub/hub.env exec -T hub-api printenv ADMIN_PASSWORD'), text=True, stderr=subprocess.DEVNULL, timeout=20).rstrip('\n')
+
+def configured_password(cfg):
+    """An explicitly selected environment secret never falls back to SSH."""
+    if 'password_env' in cfg:
+        name=cfg['password_env']
+        if not isinstance(name,str) or not name or not os.environ.get(name):
+            raise ValueError('configured Hub password environment variable is unavailable')
+        return os.environ[name]
+    return connection_retry(password)
 
 def connection_retry(read, seconds=180, clock=time.monotonic, sleep=time.sleep):
     """Authentication/read-only setup only; never wrap a hardware mutation."""
@@ -36,7 +46,7 @@ class HubClient:
         self.event = event
         self.csrf = ''
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-        secret = connection_retry(password)
+        secret = configured_password(cfg)
         connection_retry(lambda: self.call('/api/v1/auth/login', {'username': cfg['username'], 'password': secret}, private=True, timeout=8))
         self.csrf = connection_retry(lambda: self.call('/api/v1/auth/me', private=True, timeout=8))['csrf_token']
 

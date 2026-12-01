@@ -66,9 +66,11 @@ def test_only_current_gain_and_correction_writes_are_supported():
 def test_packaged_internal_imports_must_be_closed(tmp_path):
     p = tmp_path / "python"
     p.mkdir()
-    for n in ("t510_independent_control", "t510_session", "t510_time_contract"):
+    for n in ("t510_independent_control", "t510_session", "t510_time_contract", "t510_routing"):
         (p / (n + ".py")).write_text("")
     (p / "t510_hw.py").write_text("from python import t510_independent_control\n")
+    (tmp_path/'config/contracts').mkdir(parents=True)
+    (tmp_path/'config/contracts/current.json').write_text('{}')
     gate.validate_python_package(tmp_path)
     (p / "t510_session.py").write_text("from .missing import FORMAT\n")
     with pytest.raises(ValueError, match="requires missing"):

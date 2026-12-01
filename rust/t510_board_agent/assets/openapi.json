@@ -2152,7 +2152,7 @@
     },
     "/api/v2/operations/{operation}": {
       "get": {
-        "summary": "Read original legacy hardware transaction receipt under the exclusive hardware lock",
+        "summary": "Read an exact receipt across legacy, independent source/receiver, and timing journals",
         "parameters": [
           {
             "name": "operation",
@@ -2167,6 +2167,132 @@
         "responses": {
           "200": {
             "description": "Exact operation_id, NOT_FOUND / MUTATING / UNKNOWN / DONE; DONE includes original result and request SHA256. Reads never replay writes."
+          }
+        },
+        "description": "Read-only UUID aggregation under the hardware lock. Returns request_hash_kind=legacy|independent|timing and request_sha256 plus command/kind/action. DONE includes the immutable exact result; unknown writes are never replayed. Duplicate UUIDs across journals are conflicts."
+      }
+    },
+    "/api/v2/routing": {
+      "get": {
+        "summary": "Read all sixteen actual SPEC destinations and current source identity",
+        "responses": {
+          "200": {
+            "description": "Actual hardware evidence in the standard result envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "$ref": "#/components/schemas/RoutingReadback"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Update all SPEC destinations while receiver is stopped and unarmed; source remains independent",
+        "description": "Keeps all sixteen blocks enabled. Does not change TIME routes, board-global source, source epoch, clock, receiver context or source mappings. Serial hardware lock and durable operation receipts apply. On uncertain outcome query /api/v2/operations/{operation}; no rollback or replay. The receiver_stream_accepting flag is the controller declaration; F independently checks streaming, scheduled sync and receiver queue state.",
+        "parameters": [
+          {
+            "name": "X-Science-Owner",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Environment controller identity"
+          },
+          {
+            "name": "X-Science-Generation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Canonical nonzero decimal uint64 generation"
+          },
+          {
+            "name": "X-Science-Observation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Environment/observation identity matching both queue owners"
+          },
+          {
+            "name": "X-Science-Operation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique canonical UUID. Read existing receipt after uncertain writes; never blindly replay."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Actual hardware evidence in the standard result envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "$ref": "#/components/schemas/RoutingReadback"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v2/time/evidence": {
+      "get": {
+        "summary": "Read unqualified board-local time evidence; never infer real multiboard common time",
+        "responses": {
+          "200": {
+            "description": "Actual hardware evidence in the standard result envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "$ref": "#/components/schemas/TimeEvidence"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
           }
         }
       }
@@ -2893,6 +3019,231 @@
             "items": {
               "$ref": "#/components/schemas/DacChannel"
             }
+          }
+        }
+      },
+      "RoutingEndpoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "endpoint_id",
+          "stream",
+          "enabled",
+          "destination_ip",
+          "destination_mac",
+          "source_port",
+          "destination_port"
+        ],
+        "properties": {
+          "endpoint_id": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 23
+          },
+          "stream": {
+            "const": "SPEC"
+          },
+          "enabled": {
+            "const": true
+          },
+          "destination_ip": {
+            "type": "string",
+            "format": "ipv4",
+            "description": "Canonical unicast IPv4 address"
+          },
+          "destination_mac": {
+            "type": "string",
+            "pattern": "^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$",
+            "description": "Unicast nonzero MAC"
+          },
+          "source_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "destination_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      },
+      "RoutingRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expected_board_id",
+          "receiver_stream_accepting",
+          "endpoints"
+        ],
+        "properties": {
+          "expected_board_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "receiver_stream_accepting": {
+            "const": false
+          },
+          "endpoints": {
+            "type": "array",
+            "minItems": 16,
+            "maxItems": 16,
+            "items": {
+              "$ref": "#/components/schemas/RoutingEndpoint"
+            },
+            "description": "Exactly one entry for each endpoint_id 8..23. All remain enabled; selected frequency processing occurs in X-engine."
+          }
+        }
+      },
+      "RoutingReadback": {
+        "type": "object",
+        "required": [
+          "schema",
+          "board_id",
+          "source",
+          "endpoints",
+          "spec_routes",
+          "capabilities"
+        ],
+        "properties": {
+          "schema": {
+            "const": "t510.routing.v1"
+          },
+          "board_id": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "object",
+            "description": "Unchanged board-global source IP, MAC and UDP port"
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingEndpointReadback"
+            }
+          },
+          "spec_routes": {
+            "type": "array",
+            "description": "Actual block-to-endpoint table including raw hit counts"
+          },
+          "capabilities": {
+            "type": "object"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "preserved_identity": {
+            "type": "object",
+            "description": "Write receipt: unchanged boolean and exact before/after source epoch, physical/sky mapping, receiver time context and network source"
+          },
+          "science_qualified": {
+            "const": false
+          }
+        }
+      },
+      "TimeEvidence": {
+        "type": "object",
+        "required": [
+          "schema",
+          "qualification_state",
+          "real_utc_qualified",
+          "real_multiboard_qualified",
+          "common_time_proof",
+          "receiver_time_context",
+          "pps",
+          "output_identity"
+        ],
+        "properties": {
+          "schema": {
+            "const": "t510.time-evidence.v1"
+          },
+          "qualification_state": {
+            "const": "UNQUALIFIED"
+          },
+          "real_utc_qualified": {
+            "const": false
+          },
+          "real_multiboard_qualified": {
+            "const": false
+          },
+          "common_time_proof": {
+            "type": "null"
+          },
+          "receiver_time_context": {
+            "type": "object",
+            "description": "Configured hardware context is not proof of emitted SPEC identity. All 64-bit values are decimal strings."
+          },
+          "pps": {
+            "type": "object",
+            "description": "Raw hardware capture; host snapshot bracket is not a UTC-labelled PPS edge bracket."
+          },
+          "output_identity": {
+            "type": "object",
+            "properties": {
+              "authority": {
+                "const": "observed_SPEC_V6_header"
+              },
+              "register_context_is_output_proof": {
+                "const": false
+              },
+              "effective_sample0": {
+                "type": "null"
+              },
+              "spectrum_origin_sample0": {
+                "type": "null"
+              },
+              "requires_actual_output_observation": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "RoutingEndpointReadback": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "endpoint_id",
+          "stream",
+          "enabled",
+          "destination_ip",
+          "destination_mac",
+          "source_port",
+          "destination_port"
+        ],
+        "properties": {
+          "endpoint_id": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 23
+          },
+          "stream": {
+            "const": "SPEC"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Actual hardware readback, including disabled or invalid startup state; disabling is never accepted by POST."
+          },
+          "destination_ip": {
+            "type": "string",
+            "format": "ipv4",
+            "description": "Canonical unicast IPv4 address"
+          },
+          "destination_mac": {
+            "type": "string",
+            "pattern": "^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$",
+            "description": "Unicast nonzero MAC"
+          },
+          "source_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "destination_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
           }
         }
       }

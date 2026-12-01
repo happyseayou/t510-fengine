@@ -1433,6 +1433,13 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
         "captured_at_unix_ms": time.time_ns() // 1_000_000,
         "core_version": core_version,
         "digital_scaling": digital_scaling,
+        "spec_output_configuration": {
+            "evidence": "hardware_register_readback",
+            "scale_id": status.get("scale_id"),
+            "scale_mode": status.get("scale_mode"),
+            "fft_shift": status.get("pfb_fft_shift"),
+            "actual_packet_identity_observed": False,
+        },
         "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a) else None,
         "correction": _correction_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a) else None,
         "board_id": int(status.get("board_id", 0)),
@@ -3952,22 +3959,47 @@ def _independent_operation(request,action):
 _INDEPENDENT_READS={'independent-capabilities','independent-receiver-status','independent-source-status','independent-receiver-configuration','independent-pps-status'}
 _INDEPENDENT_WRITES={f'independent-{kind}-{action}' for kind in ('receiver','source') for action in ('load','commit','cancel','reset')}|{'independent-receiver-configure','independent-source-configure','independent-source-prepare'}
 
+def _routing_operation(request, write):
+    from python import t510_routing
+    core = _controller(request).require_core()
+    return t510_routing.apply(core, _body(request)) if write else t510_routing.read(core)
+
+
+def _time_evidence(request):
+    from python import t510_independent_control as independent
+    return independent.time_evidence(_controller(request).require_core())
+
+
 def _science_operation_status(request):
-    """Read an exact legacy receipt under the hardware lock; never infer success."""
+    """Read the unique exact receipt across current journals, without replay."""
     import uuid
     from python import t510_science_control as science
     operation = str(uuid.UUID(_body(request)['operation_id']))
-    record = science.load(_science_path()).get('legacy_operations', {}).get(operation)
-    if record is None:
+    found = []
+    for path in (_science_path(), _independent_path('receiver'), _independent_path('source')):
+        state = science.load(path)
+        for table in ('legacy_operations', 'operations'):
+            record = state.get(table, {}).get(operation)
+            if record is not None:
+                found.append((path, table, record))
+    if not found:
         return dict(operation_id=operation, state='NOT_FOUND')
+    if len(found) != 1:
+        raise HelperError('OPERATION_ID_COLLISION', 'operation UUID occurs in multiple journals; reconcile all evidence', exit_code=EXIT_STATE_CONFLICT)
+    path, table, record = found[0]
+    kind = record.get('command') if record.get('command') in ('receiver', 'source') else None
+    hash_kind = 'legacy' if table == 'legacy_operations' else 'independent' if kind else 'timing'
     receipt = dict(operation_id=operation, state=record['state'],
-                   command=record['command'], request_sha256=record['sha256'])
+                   request_sha256=record['sha256'], request_hash_kind=hash_kind)
+    if 'command' in record: receipt['command'] = record['command']
+    if kind: receipt['kind'] = kind
+    if 'action' in record: receipt['action'] = record['action']
     if record['state'] == 'DONE':
-        receipt['result'] = science.operation_result(_science_path(), record)
+        receipt['result'] = science.operation_result(path, record)
     return receipt
 
 
-_SCIENCE_READS = {'science-operation-status', 'status', 'correction-status', 'gain-status', 'calibration-status',
+_SCIENCE_READS = {'routing-status', 'time-evidence', 'science-operation-status', 'status', 'correction-status', 'gain-status', 'calibration-status',
     'ocb1-status', 'clock-diagnostic-status', 'output-load-status', 'rfdc-power-status',
     'sync-status', 'science-status', 'tracking-status', 'source-status', 'timing-status'} | _INDEPENDENT_READS
 _SCIENCE_WRITES = {'tracking-load', 'tracking-commit', 'tracking-cancel',
@@ -3985,11 +4017,21 @@ def _science_dispatch(command, request):
     from python import t510_science_control as science
     context = request.get('science_context')
     body = _body(request)
+    if command == 'routing-configure':
+        import uuid
+        from python.t510_routing import validate
+        if context is None:
+            raise HelperError('SCIENCE_OWNER_REQUIRED', 'routing changes require all four X-Science owner and operation headers', exit_code=EXIT_STATE_CONFLICT)
+        validate(body)
+        if str(uuid.UUID(context['operation_id'])) != context['operation_id']:
+            raise ValueError('routing operation requires a canonical UUID')
     keys = ('owner_id', 'owner_generation', 'observation_id')
     # An independent source and receiver share instrument ownership, not a
     # lifecycle. Protect both from unowned legacy reset/configure/STOP calls.
     for queue_kind in ('receiver','source'):
         other=science.load(_independent_path(queue_kind))
+        if command == 'routing-configure' and other.get('state') in ('STARTED','MUTATING','UNKNOWN','FAULT'):
+            raise HelperError('SCIENCE_RECONCILIATION_REQUIRED', 'independent queue has an unresolved operation; reconcile before routing changes', exit_code=EXIT_STATE_CONFLICT)
         if other.get('owner') is not None and other.get('state')!='IDLE':
             expected={k:other['owner'].get(k) for k in keys}
             supplied={k:context.get(k) for k in keys} if context else ({k:body.get(k) for k in keys} if command in _INDEPENDENT_WRITES else None)
@@ -4043,6 +4085,9 @@ def _science_dispatch(command, request):
 
 
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    'routing-status': lambda request: _routing_operation(request, False),
+    'routing-configure': lambda request: _routing_operation(request, True),
+    'time-evidence': lambda request: _time_evidence(request),
     'science-operation-status': _science_operation_status,
     **{name:(lambda request,action=name:_independent_operation(request,action)) for name in _INDEPENDENT_READS | _INDEPENDENT_WRITES},
     **{name:(lambda request,action=name:_science_operation(request,action)) for name in

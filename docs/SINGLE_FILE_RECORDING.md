@@ -1,18 +1,39 @@
-# 单文件观测归档
+# 每观测、每节点的科学文件
 
-8小时入口：`scripts/t510_independent_tracking_experiment.py --prepare-rate 320 --continuous-seconds 28800 --single-file`，另需`--output`及前一源／接收会话ID用于安全交接。
+current 统一直接写 `xengine.node-observation.v1`。每个参与 X 节点写自己的
+`<measurement-root>/<observation_id>/<node_id>.h5.partial`，完成持久封存后改名为 `.h5`。
+节点间不共享 writer，不在结束后合并，不删除临时分片；旧逐秒文件、
+`xengine.single-file.v1`、`xengine.observation.v1` 只读保留。
 
-保持500 ms积分、4096 bin和36项整数相关；目标固定为新建源的正确目标。完整队列覆盖配置、校时、持续录制、自然封存、主动停止源和接收、标准整数复读、单文件合并。失败保留证据，不重启或自动回退。
+每个文件自包含：
 
-录制期间继续使用经过验证的逐秒临时HDF5。完成后，采集机上的`/opt/xengine/tools/t510_consolidate_recording.py`创建`observation.h5.partial`，复制每个源文件的组、数据集及属性；逐项比较后关闭、同步、重新打开并再次比较，计算全文件SHA256，最后改名`observation.h5`。只有完整校验成功且回执落盘后，才删除本次manifest列出的临时HDF5。历史观测不受影响；失败不删除源文件。
+- `/observation/contract`：完整观测、拓扑、每板本地到共同时间映射、数据来源、节点分工和科学元数据。
+- `/axes/inputs`、`baseline_pairs`、`raw_bin_index`、`frequency_hz`：输入/极化、基线与选中频段；频率按有符号 FFT 频率排序。
+- `/time/`：精确数据时间和积分桶，不能用主机墙钟替代。
+- `/visibility/sum`、`valid_count`、`flags`：有符号64位复数整数和、每频点每基线有效数与质量标志。
+- `/provenance/`：精确 valid-runs、每板实际执行身份与本地时间；不是只有桶中点。
+- `/events/`：请求、批准、执行绑定、启停证据；`/integrity/` 保存逐行内容hash与整文件封存hash。
 
-最终单个科学文件使用`xengine.single-file.v1`结构：
+`complete` 表示本节点覆盖了请求的数据时间，不代表采集或科学合格。
+`acquisition_result` 明确区分 PASS / FAIL / ABORTED；文件本身的
+`science_qualification` 为 `not_assessed`。模拟器、回放、真实硬件保存在 `data_origin`，
+模型预测不能被标为真实测量。当前真实多板共同时间仍未资格。
 
-- `/blocks/000000/native`等：各时间块的原有科学数组、有效区间及身份，不把分段补零或混合。
-- `/blocks/000000/metadata_json`及可选`one_second`：原科学产品元数据及合并产品。
-- `/recording/`：原设置、事件、CSV、manifest和封存结果，以字节数组嵌入，文件可独立携带原始记录。
-- 根属性`complete=true`仅在全部块写入完成后设置；是否完成正式校验以外部`single-file-result.json`和SHA256为准。
+独立读取使用 Center-HUB 的 `science.product_store.node_observations(paths)` 或
+`science.independent_review.review_node_observations(paths)`：逐块检查轴、精确整数界限、
+valid-runs、内容hash和封存，再核对节点集合恰好覆盖 `selected_blocks`。缺节点明确为
+INCOMPLETE，不能用已有节点覆盖时间完整来代替整个观测完整。
 
-保留少量JSON／日志旁文件供面板显示；科学数据只有一个HDF5。旧逐秒读取器不可直接将根目录当作`native`；使用h5py遍历`blocks`，逐块读取，避免一次加载数百GB。原manifest中的文件名在合并后对应`blocks`中的顺序；原字节文件hash仅用于合并前验证，最终文件以新SHA256为准。
+原 `scripts/t510_consolidate_recording.py` 不再允许合并或删除；仅
+`--verify-only <历史目录>` 做只读文件hash检查。正式科学资格仍需要独立天文oracle与
+匹配的观测、源epoch、时间映射、仪器校准证据，文件完整性通过不自动升级为科学通过。
 
-320模式8小时预计约313 GB，合并期间同时保留临时分片，预检按32 MB/s加20 GiB余量检查磁盘。8小时指数据时间，初始化、停机、复读、合并及完整SHA计算另需时间。
+标准录制器 `scripts/t510_node_experiment.py` 支持配置 `storage_mode: "node-local"`，
+并显式指定 `local_node_id` 与该节点的 `local_hostname`、规范绝对 `measurement_root`。
+在节点本机运行时直接复核封存原文件，拒绝主机／节点身份不符、目录外路径和符号链接；
+不会 SCP 或复制原 HDF5。`archive-index.json` 仅记录原文件位置及停机证据。
+
+最后一段可显式传入 `--stop-after`：封存并保存 source／receiver／模型证据后，
+先停止 receiver、确认所有 writer 排空，再停止独立 source 并核对各板实际 DAC 禁用回执，
+之后才执行文件及科学复核。默认保留源和接收会话，供独立校准与冒烟等连续阶段使用。
+Hub 统一观测队列使用 `--stop-source-on-complete` 为末段启用这一行为。

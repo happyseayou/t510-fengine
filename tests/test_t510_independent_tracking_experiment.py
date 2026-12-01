@@ -39,21 +39,20 @@ def test_partial_bucket_wait_does_not_accept_faults_or_unknown_identity():
  bad=deepcopy(v);bad['runtime']['valid_data']=False
  assert not bounded_partial_product(bad,{13},0)
 
-@pytest.mark.parametrize('extra,expected',[
- ([],['preflight','record','correct_initial','off','correct_return','wrong_target','correct_final','seal','copy','integrity','quantitative']),
- (['--prepare-rate','320','--continuous-seconds','28800','--single-file'],['prepare_rate','preflight','record','continuous','seal','park','integrity','consolidate']),
-])
-def test_complete_queue_is_registered_before_any_hardware_access(tmp_path,monkeypatch,extra,expected):
+@pytest.mark.parametrize('extra',[[],['--duration-seconds','28800']])
+def test_complete_queue_is_registered_before_any_hardware_access(tmp_path,monkeypatch,extra):
  import scripts.t510_independent_tracking_experiment as m
+ import scripts.t510_node_experiment as current
  out=tmp_path/'build'/'queue'
- monkeypatch.setattr(m,'ROOT',tmp_path)
- monkeypatch.setattr('sys.argv',['runner','--output',str(out),'--receiver','r','--source','s',*extra])
+ monkeypatch.setattr(current,'ROOT',tmp_path)
+ monkeypatch.setattr(current,'HubClient',lambda *a:pytest.fail('queue must register before network access'))
+ monkeypatch.setattr('sys.argv',['runner','--submit','--output',str(out),'--receiver','00000000-0000-0000-0000-000000000001',*extra])
  def registered(root,directory,title,kind,plan,scope,**kw):
   assert directory==out and out.is_dir()
-  assert [x['id'] for x in plan]==expected
+  assert [x['id'] for x in plan]==['record','seal','copy_node_files','integrity','independent_science']
   raise RuntimeError('registered before hardware')
- monkeypatch.setattr(m,'register',registered)
- with pytest.raises(RuntimeError,match='registered before hardware'):m.main()
+ monkeypatch.setattr(current,'register',registered)
+ assert m.main()==1
 
 def display_race():
  m={'model_tag':'1','source_epoch':'25','configuration_crc32':100,'independent':{'receive_session_id':'26','time_mapping_id':'152','time_anchor_sample0':'100','time_anchor_tai_seconds':'200','time_anchor_tai_fraction_ns':'0'}}
