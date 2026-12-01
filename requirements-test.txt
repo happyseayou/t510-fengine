@@ -1,0 +1,4 @@
+# Offline Python tests, including integer recording and timing fixtures.
+pytest>=8
+numpy>=1.26
+h5py>=3.10

@@ -36,7 +36,11 @@ def test_supported_header_and_gain_identities_preserve_exact_scale(version, pack
     core = object.__new__(T510FEngine);core.regs=RegisterMap();core.ctrl=Mock()
     core.ctrl.read.side_effect=lambda address:version if address==core.regs.CORE_VERSION else 0
     core.rfdc=SimpleNamespace(adc_tiles=[SimpleNamespace(blocks=[SimpleNamespace(DSA=gains['channels'][2*t+b]['dsa']) for b in range(2)]) for t in range(4)])
-    assert len(core.read_gain_settings()['channels'])==8
+    if version == contract.CURRENT_CORE_VERSION:
+        assert len(core.read_gain_settings()['channels'])==8
+    else:
+        with pytest.raises(RuntimeError, match='GAIN_UNSUPPORTED_CORE'):
+            core.read_gain_settings()
 
 
 @pytest.mark.parametrize('version', [0,0x1003b,0x10040])
@@ -54,7 +58,18 @@ def test_controller_default_connects_new_core_and_rejects_wrong_identity():
             controller.connect(download=False)
 
 
-def test_legacy_joint_tracking_stays_fenced_to_core39():
-    from python import t510_tracking
-    assert t510_tracking.CORE_VERSION==0x10039
+def test_only_current_gain_and_correction_writes_are_supported():
+    assert contract.GAIN_CORE_VERSIONS == contract.CORRECTION_CORE_VERSIONS == (contract.CURRENT_CORE_VERSION,)
     assert t510_gain.CORE_VERSION==t510_correction.CORE_VERSION==contract.CURRENT_CORE_VERSION
+
+
+def test_packaged_internal_imports_must_be_closed(tmp_path):
+    p = tmp_path / "python"
+    p.mkdir()
+    for n in ("t510_independent_control", "t510_session", "t510_time_contract"):
+        (p / (n + ".py")).write_text("")
+    (p / "t510_hw.py").write_text("from python import t510_independent_control\n")
+    gate.validate_python_package(tmp_path)
+    (p / "t510_session.py").write_text("from .missing import FORMAT\n")
+    with pytest.raises(ValueError, match="requires missing"):
+        gate.validate_python_package(tmp_path)

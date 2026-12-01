@@ -1,51 +1,48 @@
-# current单音科学控制合同
+# current 科学控制与运维入口
 
-候选core`0x00010039`、SPEC v5/192-byte头、8192-byte IQ16载荷、16块；发布清单只描述实际已发布core38，禁止将旧bitstream重标成新身份。固定core38只用于Hub固定闭环过渡，之后仅维护current。
+current 为 core `0x0001003a`、SPEC v6／256-byte 头、8192-byte IQ16载荷、16块。
+唯一发布身份见[发布清单](../config/t510/current_release.json)，有效结论见[Stage 37b](../reports/stages/37b_00_status.md)。
 
-本轮：单FPGA／单SPARK／八路DAC→ADC，160/320MS/s，100米虚拟阵列，自然速度，220MHz主测、180/240MHz分次验证，RF中心200MHz、幅度25%、增益1、ADC DSA 6 dB（2026-11-21用户确认的新单音工作点）。共同宽带及真实天线资格pending。
+## 日常控制
 
-Hub是唯一写控制者，网页／MCP共用观测、owner generation及operation身份；X受管只读，不自行启停F。请求、排队、硬件生效、SPEC/GPU实际采用、科学合格分别显示。未知写结果先回读对账。
+使用 [Hub 干涉仪控制台](http://192.168.99.119/?tab=science)。Hub 是唯一写控制者，
+源和接收分别拥有会话、32槽模型队列及取消／复位事务；停止接收不取消源。
+受管 X 面板只读。所有64位身份和时间使用十进制字符串；未知写结果先按原 operation ID 对账。
+请求、硬件生效、数据采用和科学合格分别核对。
 
-连续补偿仍为32×2秒模型段，初始64秒，Hub每5秒检查，剩余≤32秒时追加16段；补充受数据时间截止期约束。F每谱帧按320MHz sample0推进，160/320分别8192/4096 raw ticks。源和F时间用实际映射关联；UTC展示，TAI锚定模型。模型耗尽或时间失效由硬件先撤销VALID再停止，不依赖Hub在线。
+源配置使用 `/api/v2/source/configuration`，预约使用 `/api/v2/source/prepare`；
+源与接收模型使用 `/api/v2/{source,receiver}/models/{load,commit,status,cancel,reset}`。
+接收输入和不可变时间绑定使用 `/api/v2/receiver/configuration`。
+完整接口、寄存器与生命周期见[独立控制合同](independent_control.md)。
 
-Board Agent沿用`/api/v2/correction`及`/api/v2/tracking/{load,commit,status,cancel}`。`/api/v2/source`只接受tone、中心200MHz、频点180/220/240MHz、amplitude_percent=25、接线wiring_id和expected_source_epoch；宽带／种子／旧RMS配置明确拒绝。寄存器和数值见[源合同](science_source_registers.md)。
+旧联合模型的 tracking load／commit／cancel 和 `POST /api/v2/source` 已退役，
+返回 `410 INTERFACE_RETIRED`，不会调用硬件。Hub维护仍使用的 `science/status`、
+`GET source` 和 `tracking/status` 继续提供只读状态；后者明确返回 `UNSUPPORTED`。
+`tracking/worker` 是工作进程诊断，与旧联合模型写接口无关。
 
-取消回读明确显示`CANCELLED`；确认F／DAC两个执行时钟域均停止模型、F停止输出后才释放观测owner。取消未确认则保留owner和UNKNOWN事务，禁止新观测写入。旧operation重放只返回原结果，不会取消后续观测。
+## 校时与数据
 
-Board Agent的`science.json`仅保存事务状态和操作索引。已完成操作的完整请求／结果先写入同目录`science.json.records/<SHA256>.json`并同步，再原子发布引用；重放核验长度、SHA和事务身份后返回原结果。未知事务仍保留且不重发；旧内联记录只在下一次受锁写入时迁移，不删除历史证据。归档／备份必须同时保留索引与该目录，不能单独复制索引。
+单音工作点：中心200 MHz、180／220／240 MHz可选、DAC幅度25%、数字增益1、DSA 6 dB。
+本轮完整实测结论限于220 MHz；换频、换接线或改变相关硬件配置需要重新验证。
+校时使用PRBS15相位编码单音与两次独立CH0抓取，经过marker、capture、qualify后关闭标记。
+物理DAC→ADC映射、天空时间映射和仪器相位校准分别管理；真实UTC资格尚未发布。
+参数和时间约束见[单音源合同](science_source_registers.md)。
 
-`/api/v2/diagnostics/timing/marker`开启／关闭非科学校时标记；随后经`timing`抓取、`timing/qualify`资格、关闭标记，再预约模型。所有写携带owner_id／owner_generation／observation_id／operation_id／expected_board_id；marker操作还检查expected_source_epoch。64位字段用十进制字符串。
+记录包含4096 bin／36项整数相关、有效时间区间、设置、事件和manifest。
+500 ms是产品积分间隔，原生文件按秒封存；结束后的可选合并见[单文件归档](SINGLE_FILE_RECORDING.md)。
+直接持续写单个HDF5尚未实现。旧数据格式和事务记录保留离线读取能力。
 
-校时不依赖宽带源：PRBS15相位编码单音＋两次独立CH0抓取。映射绑定固件SHA、启动身份、RFDC／采样率／IQ／频率／接线与波形身份，配置变化重新资格。仪器校准另做三个独立零几何epoch，换频点不能转移校准。
+事务索引与同目录的内容寻址记录必须一起保存。请求断连不取消已接受的硬件事务，
+UNKNOWN不会自动重发；控制等待边界见[控制恢复](CONTROL_RECOVERY.md)。
 
-X保留全部36项×4096bin整数相关、真实有效时间区间、100ms分段及同源计划内1s合并；显示CH1相对CH0，文件V01符号相反。录制保存全部科学产品、设置／回读／事件及manifest。校时和过渡排除，科学数据不静默丢弃。
+## 构建、发布与验证
 
-统一离线门禁为`scripts/t510_science_gate.py`，源短门禁为`scripts/t510_science_source_check.py`；完整GUI队列自动接续数字、真实XFFT／官方模型、综合、实现及bitstream。布局阶段保存完整层级／拥塞／时序报告并确认无宽带源实例，CLB推进预算85%；最终以合法路由和原时序门禁为准。
+- 硬件流程：[RTL到bitstream](../RTL_TO_BITSTREAM_STANDARD.md)。仅通过已attach的Vivado GUI提交完整链。
+- 板端与接收机：[发布与资格标准](../BOARD_RELEASE_QUALIFICATION_STANDARD.md)；以通用发布脚本和参考源资格入口执行。
+- 软件包：`t510_publish_board.sh --build-only`同时检查current身份和Python依赖闭包；`install-agent-software.sh`供受控维护下仅更新Agent软件，不下载固件。
+- 离线控制回归：README中的Python／Rust测试；短RTL使用`t510_independent_rtl_check.py`。
+- 独立跟踪定量复现：`t510_independent_tracking_experiment.py`，支持两种采样率与有限时长录制；不自动发布组件。
+- 长任务登记与交还控制规则：[任务页接入](TASK_MONITOR.md)及[仓库宪法](../AGENTS.md)。
 
-完整资格队列由Hub仓库`scripts/qualify_science.py`提供，--plan不访问硬件；186阶段、3122秒正式录制，包含160/320、三个频点、连续负对照、900秒及硬件模型到期故障。健康启动后交还控制；失败保留，无自动回退。人工复现和独立复读后才完成本轮。
-
-固定manual阶跃按同源epoch内显式取得的两秒原始基线评价相位/功率变化，独立仪器校准绝对残差同时保存；正确跟踪和负对照继续按独立校准验收。若仅修复X证据/复核程序，可用`scripts/t510_science_hardware_queue.py --resume-science-from <原FAIL目录> --submit --output <新目录> --config <原requested-config.json>`：核对原任务已退出及bit/TCXO证据一致，由Hub维护交接，更新X和复核程序，再从头执行全部186项；不重发固件，不补判旧FAIL，不自动降低门限。
-
-新固件上板的统一入口为`scripts/t510_science_hardware_queue.py --submit --output <新证据目录> --config <资格配置>`；`--plan`无硬件操作，`--status`读取原任务。完整链依次部署Hub维护控制、由Hub占用板卡和SPARK并静音DAC／停止X、更新current接收机、执行板载TCXO discovery40／fixed40及五种模式60秒标准资格，再停止临时TIME接收机并由Hub恢复managed X，自动进入完整单音科学队列。标准资格执行器在Hub保留资源占用期间接管硬件；不同时运行两份接收器。失败保留占用和现场，不自动切回旧组件。外部参考及人工签核仍独立pending。
-
-Hub的`maintenance_begin`／`maintenance_end`使用既有science observation actions及operation_id日志；维护中拒绝观测写操作。结束维护前必须确认新core身份、停流／静音、TIME接收服务inactive，以及managed X为idle且未prepare。科学工作区使用current/v2实读；旧采集器页的core32 discovery合同不用于新资格，也不应用其历史配置。
-
-维护失败恢复只对日志证明的`maintenance_begin`参数校验拒绝开放：统一队列可加`--resume-maintenance-from <原失败目录>`，保留原Hub占用、原观测编号及原证据，先检查原进程已退出、配置一致和两份接收服务停止，再由Hub执行只读硬件对账及`maintenance_reconcile`状态修复。未知写结果或其他失败拒绝此入口。新的维护请求使用新operation_id；DAC硬件0–360°回读先转换为写接口的−180–180°，相位字保持一致。任何恢复检查失败仍停止，不自动启动X或旧接收器。
-
-若MTS两组40次均通过而Agent安装失败，可使用`--resume-tcxo-from <失败目录>`：核对原任务退出、匹配固件SHA／core／参考与固定目标的MTS证据、保留的Hub维护占用，以及MMIO实读core39停流／DAC静音。恢复完整剩余队列，复用通过的MTS，继续五种模式60秒及科学队列。空间不足时仅备份并逐文件校验可再生成的APT元数据缓存后清理，不改实验数据与历史日志；标准资格已把板端空间检查前置，安装器保留512MiB门限并明确报告原因。
-
-已完成current Agent安装、失败于模式矩阵的任务使用`--resume-matrix-from <原目录>`，先核对原队列终态、原Hub占用、停流静音及core39零错误，再复用匹配的MTS证据重新执行完整五模式及科学队列。磁盘缓存可能被APT daily再生成，恢复前重新检查。NIC资格先用ethtool刷新硬件，再取netdev基线，NIC窗口包围应用窗口；保存刷新前／后原值及时间，不清零或扣除drop，计数缺失／重置同样失败。
-
-软件迁移与core38固定闭环通过`scripts/t510_science_software_queue.py`作为完整失败即停任务提交；该队列可按标准CONFIGURE重新装载同一已发布core38，不发布core39。`/api/v2/science/status`在一个独占helper中获取状态／补偿／模型／源，Hub维护周期内部复用本次硬件快照。
-
-单音启动先由Hub在停流、X未prepare时执行`signal_condition`，写入八路DSA 6 dB及TIME/SPEC增益1并回读；配置身份进入模型metadata与硬件gain SHA。完整CONFIGURE仍恢复硬件默认DSA0，不能跳过该步骤。两次八路纯单音抓取及官方FFT数值余量检查通过后才进入完整科学资格；历史DSA0结果不作为新工作点校准。
-
-短验证使用通用入口`qualify_science.py --profile tone_quick`：220 MHz，320/160两种采样率，各三次独立零几何校准；320同一源epoch内关闭→正确→错误→正确跟踪与一次模型到期检查，160连续60秒回归。共12项、268秒计划录制；相位／功率／相干／完整性门限及独立复读沿用完整资格。结果单独标记`quick_validation_pass`，不宣称186项完整资格或900秒稳定性通过；此前实验保留，不重用跨源epoch基线。只有在用户明确要求缩减或停止时，才有序停止原队列、确认F停流及X排空，再用新目录提交短队列。
-
-校时映射复用的计数连续性采用`T510_SOURCE_CLOCK_ANCHOR_V1`：每次DAC计数快照配对本机单调时间的调用前后边界，校时计算和硬件身份回读在配对区间之外完成。单次采集跨度不超过100 ms；连续性原有100 ms／100 ppm余量保持，保存实际配对区间及比较证据。缺少成对锚点的旧映射需重新校时，不能把旧计数和稍后电脑时间拼接比较；真实计数复位、异常速率及不确定采集继续拒绝。
-
-## 受监督的science worker
-
-Agent对science读写复用单个Python进程及已连接控制对象，逐次核对活动bitstream和core ID；硬件寄存器与事务文件仍为权威。配置和其他独占写操作会先终止worker、清除驱动缓存。空闲worker意外退出可在下一次新请求前重新创建；在途请求被取消、协议错位或超时均返回未知结果，不重发该请求，也不走旧路径回退。首次冷启动预热预算为至少30秒；正式开流前完成预热，运行中的物理模型截止时刻仍由Hub和硬件独立限制。
-
-`GET /api/v2/tracking/worker`仅读取进程诊断。`tracking/status`用于轻量队列巡检，完整RFDC/LMK状态仍由`science/status`提供。普通API、owner/generation/operation、144-word CRC和固定补偿合同不变；CONFIGURE后重建缓存。
+已结束的迁移、事故修复、三组件交付和重复资格包装队列从工作树删除。
+历史任务结果仅作为证据读取，不再提供专用恢复入口；新工作使用current标准入口和新证据目录。

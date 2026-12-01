@@ -9,17 +9,17 @@ class WorkerTests(unittest.TestCase):
  def test_reuses_controller_but_verifies_actual_identity_on_every_read(self):
   with tempfile.TemporaryDirectory() as d:
    path=Path(d)/'current.bit';path.write_bytes(b'bit')
-   ctrl=Mock();ctrl.require_core().read_status.return_value={'core_version':0x10039};factory=Mock(return_value=ctrl);verify=Mock()
+   ctrl=Mock();ctrl.require_core().read_status.return_value={'core_version':0x1003a};factory=Mock(return_value=ctrl);verify=Mock()
    with patch.object(hw,'_bitstream',lambda r:r['bitstream']),patch.object(hw,'_verify_bitstream',return_value=path),patch.object(hw,'_require_active_bitstream',verify),patch.object(hw,'_load_control'),patch.object(hw,'FEngineController',factory):
     hw._CONTROLLER_CACHE_ENABLED=True
-    request={'bitstream':{'path':str(path),'sha256':'a','core_version':'0x00010039'}}
+    request={'bitstream':{'path':str(path),'sha256':'a','core_version':'0x0001003a'}}
     self.assertIs(hw._controller(request),hw._controller(request));self.assertEqual(factory.call_count,1);self.assertEqual(verify.call_count,2)
     request['bitstream']['sha256']='b';hw._controller(request);self.assertEqual(factory.call_count,2)
     ctrl.require_core().read_status.return_value={'core_version':0x10038}
     with self.assertRaises(hw.HelperError):hw._controller(request)
     self.assertIsNone(hw._CACHED_CONTROLLER)
  def test_protocol_preserves_envelopes_and_rejects_configuration(self):
-  frames=[{'protocol':worker.PROTOCOL,'sequence':str(i),'command':cmd,'envelope':{'request':{'owner_id':'owner','operation_id':str(i)}}} for i,cmd in enumerate(('tracking-status','tracking-load','configure'))]
+  frames=[{'protocol':worker.PROTOCOL,'sequence':str(i),'command':cmd,'envelope':{'request':{'owner_id':'owner','operation_id':str(i)}}} for i,cmd in enumerate(('tracking-status','independent-receiver-load','configure'))]
   seen=[]
   def main(args):
    seen.append((args,hw._read_request()));print(json.dumps({'ok':True,'result':{'actual':True}}));return 0
@@ -27,7 +27,7 @@ class WorkerTests(unittest.TestCase):
   with patch.object(hw,'main',main):self.assertEqual(worker.serve(io.StringIO(''.join(json.dumps(r)+'\n' for r in frames)),sink),0)
   replies=[json.loads(s) for s in sink.getvalue().splitlines()];self.assertEqual([r['sequence'] for r in replies],['0','1','2']);self.assertEqual(len(seen),2);self.assertEqual(seen[1][1],frames[1]['envelope']);self.assertEqual(replies[-1]['exit_code'],2);self.assertIsNone(hw._CACHED_CONTROLLER)
  def test_truncated_frame_is_not_executed(self):
-  with patch.object(hw,'main') as main:self.assertEqual(worker.serve(io.StringIO('{"command":"tracking-load"}'),io.StringIO()),2);main.assert_not_called()
+  with patch.object(hw,'main') as main:self.assertEqual(worker.serve(io.StringIO('{"command":"independent-receiver-load"}'),io.StringIO()),2);main.assert_not_called()
 
  def test_stream_gates_share_worker_but_keep_legacy_fence_and_exact_receipts(self):
   import uuid,hashlib

@@ -55,6 +55,15 @@ TEXT_SUFFIXES = {
 }
 TEXT_FILENAMES = {".gitignore", "Cargo.lock", "Cargo.toml", "Makefile"}
 
+# Hub's versioned API is independent of the retired Board Agent API.
+# Only these Hub clients may use its documented v1 resource families.
+HUB_V1_CLIENTS = {
+    "scripts/t510_hub_client.py",
+}
+HUB_V1_ROUTE = re.compile(
+    "/api/" + r"v1/(?:auth|science|agents|collectors|processers)(?=/|[\"'?])"
+)
+
 
 def _retired_stage_pattern(*, path: bool) -> re.Pattern[str]:
     separator = r"[ _-]?" if path else r"[ _]?"
@@ -115,7 +124,10 @@ def find_violations(root: Path) -> list[str]:
             continue
         for line_number, line in enumerate(lines, start=1):
             for label, rule in CONTENT_RULES:
-                if rule.search(line):
+                checked = line
+                if label == "retired REST route" and relative_text in HUB_V1_CLIENTS:
+                    checked = HUB_V1_ROUTE.sub("HUB_RESOURCE/", checked)
+                if rule.search(checked):
                     violations.append(f"{relative_text}:{line_number}: {label}")
     return violations
 

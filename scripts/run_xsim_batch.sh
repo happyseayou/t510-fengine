@@ -33,7 +33,6 @@ rtl_files=(
   rtl/monitor_counters.sv
   rtl/adc_gain.sv
   rtl/fengine_correction.sv
-  rtl/science_model_queue.sv
   rtl/science_model_reader.sv
   rtl/science_cordic.sv
   rtl/science_spectral_coefficients.sv

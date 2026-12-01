@@ -4,6 +4,7 @@
 Import in an isolated interpreter so an already imported workspace module cannot
 hide a missing/stale module in the package that is actually being installed.
 """
+import ast
 import argparse
 import json
 from pathlib import Path
@@ -37,9 +38,32 @@ def check(root, metadata):
     return {"status": "PASS", "core_version": metadata["core_version"], "python_root": str(Path(root).resolve()), **actual}
 
 
+def validate_python_package(package):
+    folder = package / "python"
+    for path in folder.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            names = []
+            if isinstance(node, ast.ImportFrom):
+                if node.level == 1:
+                    names = [node.module.split(".")[0]] if node.module else [n.name for n in node.names]
+                elif node.module == "python":
+                    names = [n.name for n in node.names]
+                elif node.module and node.module.startswith("python."):
+                    names = [node.module.split(".")[1]]
+            elif isinstance(node, ast.Import):
+                names = [n.name.split(".")[1] for n in node.names if n.name.startswith("python.")]
+            for name in names:
+                if not (folder / (name + ".py")).is_file():
+                    raise ValueError(f"packaged dependency missing: {path.name} requires {name}")
+    for name in ("t510_independent_control", "t510_session", "t510_time_contract"):
+        if not (folder / (name + ".py")).is_file():
+            raise ValueError("independent control dependency missing: " + name)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--python-root", type=Path, required=True)
     p.add_argument("--metadata", type=Path, required=True)
     args = p.parse_args()
+    validate_python_package(args.python_root)
     print(json.dumps(check(args.python_root, json.loads(args.metadata.read_text())), indent=2))

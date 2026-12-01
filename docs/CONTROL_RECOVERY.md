@@ -17,4 +17,4 @@
 
 Board Agent使用Axum 0.7，动态URL内部路由必须为`:operation`；OpenAPI外部路径仍为`{operation}`。真实UUID URL纳入路由回归测试，不能只检查文档里是否列了接口。
 
-当前证据与完整队列见 `reports/stages/science_00_status.md`。验证保留原失败目录；不自动回退，不执行Git提交。
+当前证据与交付范围见 `reports/stages/science_00_status.md`。验证保留原失败目录；不自动回退。

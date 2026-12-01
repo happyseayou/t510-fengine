@@ -1,20 +1,20 @@
 # T510 F-engine
 
-本仓库维护 T510 的唯一 current 产品。当前源码身份为 `CORE_VERSION=0x00010038`，
-新增八路固定粗延迟、细延迟与相位补偿，以及运行中原子应用、SPEC v4 和实测相位面板。
-**新硬件构建、时序、数字验证、板载TCXO标准资格及36项自动补偿单音验收通过；面板手动验收待完成。**
-它使用 3.84 GS/s RFDC、12×抽取/插值、160/320 MS/s 复基带和 4096 通道 8-tap PFB。
-默认零补偿保留现有数字尺度。操作、数值约定和验收见[固定补偿说明](docs/CORRECTION.md)，
-增益基准见[增益说明](docs/GAIN_CONTROL.md)。
+本仓库维护 T510 的唯一 current 产品：core `0x0001003a`、SPEC v6（256-byte 头）。
+支持独立虚拟单音源、独立接收模型与时间绑定、八路粗细延迟和相位补偿，以及可对账的控制事务。
+硬件使用 3.84 GS/s RFDC、12×抽取/插值、160/320 MS/s 复基带和 4096 通道 8-tap PFB。
+
+日常操作使用 [Hub 干涉仪控制台](http://192.168.99.119/?tab=science)，
+[SPARK 面板](http://192.168.100.162:8080/)提供受管数据预览。
+控制与恢复见[科学控制入口](docs/science_control.md)、[独立控制合同](docs/independent_control.md)
+和[控制恢复](docs/CONTROL_RECOVERY.md)。固定补偿与尺度仍见[补偿说明](docs/CORRECTION.md)
+及[增益说明](docs/GAIN_CONTROL.md)。
 
 current 身份的唯一机器可读来源是
-[`config/t510/current_release.json`](config/t510/current_release.json)。catalog 只有
-`fengine-current`，已填入实际 bitstream SHA；板载TCXO的MTS两组40/40已通过，
-五种合法模式的60秒收包门禁及320/160自动补偿单音验收全部通过；外部参考资格pending，面板手动验收待完成。
-
-网页首页和 `/correction` 提供固定补偿实验工作台，`/preview` 提供频谱、波形等预览。
-工作台将参数填入、实际应用及两秒测量对比分开，支持单路调参和展开的八路原子设置。
-历史实测只保留在 reports 中。
+[`config/t510/current_release.json`](config/t510/current_release.json)，catalog 只有 `fengine-current`。
+Stage 37b 基本完成：160／320 生命周期、220 MHz 五状态定量验证与320模式八小时录制／整数复读已通过。
+资格范围、原数据删除边界及剩余工作见[Stage 37b 状态](reports/stages/37b_00_status.md)。
+当前源码完成收尾精简；本次不重新构建 FPGA 或部署软件，已有实机结论绑定精简前的交付基线。
 
 ## 稳定入口
 
@@ -48,7 +48,9 @@ Stage 专属脚本只放在 `scripts/stage-<编号>/`。Stage 报告中长期保
 ## 验证
 
 ```bash
-python3 -m unittest discover -s tests -p 'test_*.py'
+python3 -m venv build/test-venv
+build/test-venv/bin/python -m pip install -r requirements-test.txt
+build/test-venv/bin/python -m pytest -q tests
 cargo test --manifest-path rust/t510_board_agent/Cargo.toml
 cargo test --manifest-path rust/t510_time_rx/Cargo.toml
 python3 scripts/check_repository_hygiene.py

@@ -174,23 +174,23 @@ DSA 改变后重新测量噪声，不按衰减倍数直接推算接收链底噪�
 <p>完整 CONFIGURE 恢复零补偿，普通 STOP/START 保留补偿。调参不改变 RFDC、LMK、MTS 和 DAC 相位。
 本接口只接受固定参数及下一有效边界应用，不接受变化率或预约生效。状态或事务记录无法对账时需重新 CONFIGURE。</p></section>
 <section><h2>科学观测控制</h2>
-<p>current core39 的模型时间与身份为十进制字符串。状态回读与源/模型生效分别核对。</p>
+<p>current core3a 的模型时间与身份为十进制字符串。状态回读与源/模型生效分别核对。</p>
 <table><thead><tr><th>方法</th><th>路径</th><th>用途</th></tr></thead><tbody>
-<tr><td>GET</td><td><code>/api/v2/science/status</code></td><td>单次独占helper回读硬件、固定补偿、连续模型与单音源状态；core38明确报告连续能力不支持。</td></tr>
+<tr><td>GET</td><td><code>/api/v2/science/status</code></td><td>单次独占helper回读硬件、固定补偿、单音源状态；旧联合队列明确报告UNSUPPORTED。</td></tr>
 <tr><td>GET</td><td><code>/api/v2/tracking/worker</code></td><td>查看受监督worker的进程与请求计数；不触发硬件操作，不自动重放未知请求。</td></tr>
-<tr><td>GET</td><td><code>/api/v2/tracking/status</code></td><td>读取模型队列、硬件使用的段身份和时间有效性。</td></tr>
-<tr><td>POST</td><td><code>/api/v2/tracking/load</code></td><td>校验并装载共同源和八路补偿的连续模型段；装载不会自动提交。</td></tr>
-<tr><td>POST</td><td><code>/api/v2/tracking/commit</code></td><td>预约下一共同有效帧边界，并返回实际时间原点。</td></tr>
-<tr><td>POST</td><td><code>/api/v2/tracking/cancel</code></td><td>撤销本次动态跟踪有效性；不同于同源观测内预约关闭补偿。</td></tr>
-<tr><td>GET / POST</td><td><code>/api/v2/source</code></td><td>读取源实际状态，或在停流后配置新源 epoch。</td></tr>
+<tr><td>GET</td><td><code>/api/v2/tracking/status</code></td><td>只读旧联合队列状态，返回UNSUPPORTED；独立队列使用下列models/status。</td></tr>
+<tr><td>POST</td><td><code>/api/v2/tracking/load</code></td><td>已退役，返回410 INTERFACE_RETIRED，不执行硬件操作。</td></tr>
+<tr><td>POST</td><td><code>/api/v2/tracking/commit</code></td><td>已退役，返回410 INTERFACE_RETIRED，不执行硬件操作。</td></tr>
+<tr><td>POST</td><td><code>/api/v2/tracking/cancel</code></td><td>已退役，返回410 INTERFACE_RETIRED，不执行硬件操作。</td></tr>
+<tr><td>GET / POST</td><td><code>/api/v2/source</code></td><td>GET读取源实际状态；POST已退役，返回410；配置使用source/configuration。</td></tr>
 <tr><td>GET / POST</td><td><code>/api/v2/diagnostics/timing</code></td><td>读取诊断证据或捕获带独立时间标签的 DAC/ADC 样本。</td></tr>
 <tr><td>POST</td><td><code>/api/v2/diagnostics/timing/marker</code></td><td>在未预约／未执行观测时启停PRBS15非科学校时标记，核对expected_source_epoch；保持载频epoch。</td></tr>
 <tr><td>POST</td><td><code>/api/v2/diagnostics/timing/qualify</code></td><td>用PRBS15相位编码单音的两次独立CH0捕获资格DAC/ADC时间映射。</td></tr>
 <tr><td>POST</td><td><code>/api/v2/diagnostics/timing/reuse</code></td><td>核对硬件链、启动身份和计数器连续性后，显式复用合格时间映射。</td></tr>
 </tbody></table>
 <p>受管写请求携带四个 X-Science-Owner、X-Science-Generation、X-Science-Observation、X-Science-Operation 头；旧 v2 JSON body 保持兼容。拥有者不匹配的写被拒绝。未知结果不能盲重试；停止先撤销跟踪有效性，再释放拥有者。当前源仅180/220/240 MHz单音（中心200 MHz、幅度25%）。通过diagnostics/timing/marker开启／关闭PRBS15校时标记；两次独立CH0捕获资格时间映射。正式窗口纯单音，时间映射不能当成RF仪器相位校准。</p>
-</section><section><h2>独立虚拟源与接收控制（候选）</h2>
-<p>以下接口为core3a候选能力；已发布core39报告不支持。虚拟源和接收分别拥有模型队列、会话编号、提交和取消事务；停止接收不取消源。接收输入可选外部信号或明确绑定DAC环回，运行中不能更换输入类型。所有64位时间和身份使用十进制字符串。</p>
+</section><section><h2>独立虚拟源与接收控制</h2>
+<p>以下接口为current core3a能力；其他硬件身份拒绝写入。虚拟源和接收分别拥有模型队列、会话编号、提交和取消事务；停止接收不取消源。接收输入可选外部信号或明确绑定DAC环回，运行中不能更换输入类型。所有64位时间和身份使用十进制字符串。</p>
 <table><thead><tr><th>方法</th><th>路径</th><th>用途</th></tr></thead><tbody><tr><td>GET</td><td><code>/api/v2/interferometer/capabilities</code></td><td>Independent source/receiver queue capabilities</td></tr>
 <tr><td>GET</td><td><code>/api/v2/receiver/models/status</code></td><td>Independent receiver models status</td></tr>
 <tr><td>POST</td><td><code>/api/v2/receiver/models/load</code></td><td>Independent receiver models load</td></tr>

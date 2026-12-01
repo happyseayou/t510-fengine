@@ -12,7 +12,6 @@ set rtl_files [list \
     [file join $repo_root rtl monitor_counters.sv] \
     [file join $repo_root rtl adc_gain.sv] \
     [file join $repo_root rtl fengine_correction.sv] \
-    [file join $repo_root rtl science_model_queue.sv] \
     [file join $repo_root rtl science_model_reader.sv] \
     [file join $repo_root rtl science_cordic.sv] \
     [file join $repo_root rtl science_spectral_coefficients.sv] \

@@ -21,7 +21,6 @@ set rtl_files [list \
     [file join $repo_root rtl science_rate_selector.sv] \
     [file join $repo_root rtl adc_gain.sv] \
     [file join $repo_root rtl fengine_correction.sv] \
-    [file join $repo_root rtl science_model_queue.sv] \
     [file join $repo_root rtl independent_model_queue.sv] \
     [file join $repo_root rtl independent_control_plane.sv] \
     [file join $repo_root rtl independent_time_context.sv] \

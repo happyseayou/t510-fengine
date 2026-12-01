@@ -5,9 +5,10 @@ Stage 00–33 已移入 [`archive/00-33/`](archive/00-33/)，Stage 34 已移入
 [`archive/34/`](archive/34/)，Stage 35 的 09–11 与原总研究计划已移入
 [`archive/35/`](archive/35/)。`reports/arch/` 是硬件架构资料，不属于 Stage 报告归档。
 
-当前工作为 **Stage 37b：单FPGA、单SPARK八路F–X联测**，见[当前状态](37b_00_status.md)，已完成设计审查与只读就绪检查，尚未开始本阶段采集。
-current硬件身份为 `0x00010038`，构建、板载TCXO资格及36项自动补偿验收已通过；37a用户已确认人工核对，完整手动矩阵留存证据仍在[原状态报告](37a_00_status.md)跟踪。按用户新增路线，37b先于Stage38冷热源标定。
-Stage 37 的 `0x00010037` 发布和验收保留为历史证据，不作为新版本资格证明。
+当前工作为 **Stage 37b：单FPGA、单SPARK八路F–X联测收尾**，见[当前状态](37b_00_status.md)。
+current硬件为 `0x0001003a`、SPEC v6；160／320生命周期、220 MHz定量验证及320模式八小时录制／整数复读已通过。
+交付证据和限制见[三组件收尾清单](science_01_closeout.md)。其他工作点与全部科学资格仍单独待办。
+Stage 37和37a报告保留历史结论及原有缺口，不替代current资格。
 
 ## Stage 35
 

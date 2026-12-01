@@ -850,14 +850,14 @@ async fn independent_source_load(State(s):State<AppState>,p:Result<Json<Value>,J
 async fn independent_source_commit(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-commit",p).await}
 async fn independent_source_cancel(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-cancel",p).await}
 async fn independent_source_reset(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-reset",p).await}
+async fn retired_science_write(State(s):State<AppState>)->Result<Json<Value>,ApiError>{
+    Err(ApiError::new(&s,StatusCode::GONE,"INTERFACE_RETIRED",
+        "Use independent source/receiver configuration and model endpoints",None))
+}
 async fn tracking_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"tracking-status").await}
-async fn tracking_load(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-load",p).await}
-async fn tracking_commit(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-commit",p).await}
-async fn tracking_cancel(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"tracking-cancel",p).await}
 async fn source_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"source-status").await}
 async fn science_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"science-status").await}
 async fn worker_status(State(s):State<AppState>)->Json<Value>{success(&s,s.worker.diagnostics().await)}
-async fn source_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"source-configure",p).await}
 async fn timing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"timing-status").await}
 async fn timing_reuse(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-reuse",p).await}
 async fn timing_qualify(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"timing-qualify",p).await}
@@ -1430,11 +1430,11 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/source/models/reset",post(independent_source_reset))
         .route("/api/v2/tracking/status",get(tracking_status))
         .route("/api/v2/tracking/worker",get(worker_status))
-        .route("/api/v2/tracking/load",post(tracking_load))
-        .route("/api/v2/tracking/commit",post(tracking_commit))
-        .route("/api/v2/tracking/cancel",post(tracking_cancel))
+        .route("/api/v2/tracking/load",post(retired_science_write))
+        .route("/api/v2/tracking/commit",post(retired_science_write))
+        .route("/api/v2/tracking/cancel",post(retired_science_write))
         .route("/api/v2/science/status",get(science_status))
-        .route("/api/v2/source",get(source_status).post(source_configure))
+        .route("/api/v2/source",get(source_status).post(retired_science_write))
         .route("/api/v2/diagnostics/timing",get(timing_status).post(timing_capture))
         .route("/api/v2/diagnostics/timing/marker",post(timing_marker))
         .route("/api/v2/diagnostics/timing/qualify",post(timing_qualify))
@@ -1528,6 +1528,21 @@ mod tests {
         for (k,v) in [("X-Science-Generation","1"),("X-Science-Observation","a"),("X-Science-Operation","op")] {h.insert(k,HeaderValue::from_static(v));}
         assert_eq!(science_headers(&h).unwrap().unwrap()["owner_generation"],"1");
         h.insert("X-Science-Generation",HeaderValue::from_static("01"));assert!(science_headers(&h).is_err());
+    }
+
+    #[tokio::test]
+    async fn retired_joint_writes_return_gone_without_starting_hardware() {
+        let (dir,state)=fixture("#!/bin/sh\ntouch \"$0.entered\"\nexit 1\n",2);
+        for path in ["/api/v2/tracking/load", "/api/v2/tracking/commit",
+                     "/api/v2/tracking/cancel", "/api/v2/source"] {
+            let response=app(state.clone()).oneshot(axum::http::Request::builder()
+                .method("POST").uri(path).header("content-type","application/json")
+                .body(Body::from("{}")).unwrap()).await.unwrap();
+            assert_eq!(response.status(),StatusCode::GONE);
+            let bytes=response.into_body().collect().await.unwrap().to_bytes();
+            assert!(String::from_utf8_lossy(&bytes).contains("INTERFACE_RETIRED"));
+            assert!(!dir.path().join("helper.sh.entered").exists());
+        }
     }
 
     #[tokio::test]
@@ -2107,6 +2122,10 @@ mod tests {
             ("GET","/api/v2/source/configuration","source-status"),
             ("POST","/api/v2/source/configuration","independent-source-configure"),
             ("POST","/api/v2/source/prepare","independent-source-prepare"),
+            ("POST","/api/v2/diagnostics/timing/marker","timing-marker"),
+            ("POST","/api/v2/diagnostics/timing","timing-capture"),
+            ("POST","/api/v2/diagnostics/timing/qualify","timing-qualify"),
+            ("POST","/api/v2/diagnostics/timing/reuse","timing-reuse"),
         ] {
             let response=app(state.clone()).oneshot(axum::http::Request::builder().method(method).uri(path)
                 .header("content-type","application/json")

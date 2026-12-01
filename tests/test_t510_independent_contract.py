@@ -33,6 +33,25 @@ def test_kind_session_and_time_mapping_are_crc_bound():
     for kind,session,time in [('source','5','7'),('receiver','6','7'),('receiver','5','8')]:
         assert encode(segment(0),kind,session,time,320,42)['crc32']!=a['crc32']
 
+@pytest.mark.parametrize('kind', ['source', 'receiver'])
+def test_wire_signed_endpoints_and_crc(kind):
+    import struct
+    import zlib
+    row = segment(0, revision=str((1 << 64) - 1))
+    row['channels'][0]['phase_rate_i64'] = str(-(1 << 63))
+    row['channels'][7]['phase_u64'] = str((1 << 64) - 1)
+    encoded = encode(row, kind, '5', '7', 320, 0xffffffff)
+    words = encoded['words']
+    assert len(words) == encoded['word_count'] == 80
+    assert words[2:4] == [0xffffffff, 0xffffffff]
+    assert words[22:24] == [0, 0x80000000]
+    assert words[76:78] == [0xffffffff, 0xffffffff]
+    assert encoded['crc32'] == zlib.crc32(struct.pack('<80I', *words)) & 0xffffffff
+    duplicate = copy.deepcopy(row)
+    duplicate['channels'][2]['adc'] = 1
+    with pytest.raises(ValueError):
+        encode(duplicate, kind, '5', '7', 320, 0xffffffff)
+
 def test_data_time_precision_above_javascript_integer_limit():
     t=TimeMapping('1','boot',2**63,1790000000000000123,'tai',50)
     assert t.at(2**63+1)==Fraction(1790000000000000123)+Fraction(25,8)

@@ -8,7 +8,7 @@ import argparse,json,os,sys,time,uuid,subprocess,hashlib
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];HUB=ROOT.parent/'Center-HUB'
 sys.path.insert(0,str(ROOT));sys.path.insert(0,str(HUB/'science'))
-from scripts.t510_science_hardware_queue import HubClient
+from scripts.t510_hub_client import HubClient
 from python.t510_task_status import register,atomic_json
 
 STAGES=['correct_initial','off','correct_return','wrong_target','correct_final']

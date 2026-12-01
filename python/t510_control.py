@@ -337,6 +337,8 @@ class FEngineController:
         self.bitfile = str(Path(bitfile))
         self.core = core
         self.expected_core_version = int(expected_core_version)
+        if self.expected_core_version != EXPECTED_CORE_VERSION:
+            raise ValueError("only the current core is supported for hardware control")
         self.config: FEngineConfig | None = None
 
     def connect(self, *, download: bool = False) -> dict[str, Any]:

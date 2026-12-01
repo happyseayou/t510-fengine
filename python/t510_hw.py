@@ -3877,43 +3877,12 @@ def _reset(request: dict[str, Any]) -> dict[str, Any]:
     return {"reset": True, "snapshot": _status_snapshot(controller)}
 
 
-def _science_stop_cancel_required(core):
-    from python import t510_science_control as science
-    from python import t510_tracking as tracking
-    state = tracking.status(core)
-    source = science.source_status(core)
-    return state['state'] in ('QUEUED','ACTIVE','EXPIRED','TIME_INVALID') or bool(source['status'] & (2 | 4))
-
-
-def _prepare_legacy_dac(core):
-    """Explicit source selection clears a stopped dynamic queue, never on STOP itself."""
-    from python import t510_science_control as science
-    from python import t510_tracking as tracking
-    source=science.source_status(core);state=tracking.status(core)
-    reset=state['state']!='EMPTY';selected=bool(source['flags']&1)
-    if reset or selected:
-        status=core.read_status()
-        if status.get('streaming') or status.get('armed') or core.read_scheduled_sync_status().get('armed') or source['status']&(2|4):
-            raise HelperError('SCIENCE_SOURCE_ACTIVE','stop tracking before selecting legacy DAC',exit_code=EXIT_STATE_CONFLICT)
-        if selected:science.source_command(core,2)
-        if reset:
-            core.ctrl.write(tracking.COMMAND,16)
-            deadline=time.monotonic()+1
-            while tracking.status(core)['state']!='EMPTY':
-                if time.monotonic()>deadline:raise HelperError('SCIENCE_QUEUE_RESET_FAILED','stopped queue did not acknowledge explicit legacy source selection',exit_code=EXIT_STATE_CONFLICT)
-                time.sleep(.001)
-    return selected,reset
-
-
 def _set_dac(request: dict[str, Any]) -> dict[str, Any]:
     body = _body(request)
     controller = _controller(request)
     _expected_board(controller, body)
     previous_science_source_disabled = False
     science_queue_reset = False
-    core = controller.require_core()
-    if int(core.read_status().get('core_version',0)) == 0x00010039:
-        previous_science_source_disabled,science_queue_reset = _prepare_legacy_dac(core)
     assert DacChannelConfig is not None
     channels = tuple(
         DacChannelConfig(
@@ -3946,6 +3915,8 @@ def _science_path():
 
 
 def _science_operation(request, action):
+    if action in {'tracking-load', 'tracking-commit', 'tracking-cancel', 'source-configure'}:
+        raise HelperError('INTERFACE_RETIRED', 'use independent source/receiver endpoints', exit_code=EXIT_STATE_CONFLICT)
     from python import t510_science_control as science
     controller = _controller(request)
     core = controller.require_core()
@@ -4054,11 +4025,6 @@ def _science_dispatch(command, request):
     journal.update(owner=owner,state='MUTATING',last_operation=context['operation_id'])
     science.save(_science_path(),journal)
     try:
-        if command=='stop':
-            core=_controller(request).require_core()
-            if int(core.ctrl.read(0))==0x00010039 and _science_stop_cancel_required(core):
-                cancel={**context,'operation_id':context['operation_id']+':cancel','expected_board_id':int(core.ctrl.read(core.regs.BOARD_ID)),'plan_tag':str(journal.get('plan_tag','0'))}
-                science.execute(core,_science_path(),'tracking-cancel',cancel)
         result=COMMANDS[command](request)
         journal=science.load(_science_path())
         record=journal['legacy_operations'][context['operation_id']]

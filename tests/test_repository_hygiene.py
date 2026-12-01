@@ -58,7 +58,7 @@ class RepositoryHygieneTests(unittest.TestCase):
         }
         self.assertTrue(active_reports)
         self.assertTrue(
-            all(re.match(r"(?:35|36|37)", name) for name in active_reports),
+            all(re.match(r"(?:35|36|37|science_)", name) for name in active_reports),
             active_reports,
         )
         archived_reports = list((ROOT / "reports" / "stages" / "archive" / "00-33").glob("*.md"))
@@ -100,6 +100,15 @@ class RepositoryHygieneTests(unittest.TestCase):
             violations,
         )
         self.assertTrue(all(not item.startswith("reports/") for item in violations))
+
+    def test_hub_resources_do_not_allow_retired_board_routes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            client = root / "scripts/t510_hub_client.py"
+            prefix = "/api/" + "v1/"
+            client.write_text(f"a='{prefix}auth/login'\nb='{prefix}science/observations'\nc='{prefix}status'\n")
+            self.assertEqual(find_violations(root), ["scripts/t510_hub_client.py:3: retired REST route"])
 
 
 if __name__ == "__main__":
