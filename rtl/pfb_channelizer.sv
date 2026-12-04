@@ -1,3 +1,44 @@
+// Separate the output FIFO's Gray-decode/subtract/elastic-stage count from
+// frame reservation arithmetic. The sampled level adds one clock of age;
+// the unchanged 64-beat headroom covers that single-beat uncertainty plus
+// the existing decision register. Withdrawing capacity on a reservation
+// also prevents a second frame from consuming a stale admission decision.
+// Payloads, frame timestamps, FIFO depth and frame size are unchanged.
+module feng_output_reservation #(
+    parameter integer FIFO_DEPTH=4096,FRAME_BEATS=1024,HEADROOM=64,
+    parameter integer COUNT_W=$clog2(FIFO_DEPTH)+1
+)(
+    input wire clk,rst_n,clear,reserve_frame,retire_beat,
+    input wire [COUNT_W-1:0] fifo_words,
+    output logic [COUNT_W-1:0] reserved_beats,
+    output logic capacity_available
+);
+    localparam [COUNT_W:0] LIMIT=FIFO_DEPTH-FRAME_BEATS-HEADROOM;
+    logic [COUNT_W-1:0] fifo_words_sampled;
+    wire [COUNT_W:0] occupied={1'b0,fifo_words_sampled}+{1'b0,reserved_beats};
+    always_ff @(posedge clk or negedge rst_n)begin
+        if(!rst_n)begin fifo_words_sampled<=0;reserved_beats<=0;capacity_available<=0;end
+        else if(clear)begin fifo_words_sampled<=0;reserved_beats<=0;capacity_available<=0;end
+        else begin
+            fifo_words_sampled<=fifo_words;
+            capacity_available<=!reserve_frame && occupied<=LIMIT;
+            case({reserve_frame,retire_beat})
+                2'b10:reserved_beats<=reserved_beats+FRAME_BEATS;
+                2'b01:if(reserved_beats!=0)reserved_beats<=reserved_beats-1'b1;
+                2'b11:reserved_beats<=reserved_beats+FRAME_BEATS-1'b1;
+                default:begin end
+            endcase
+        end
+    end
+`ifndef SYNTHESIS
+    always @(posedge clk)if(rst_n && !clear)begin
+        if(reserve_frame && !capacity_available)$fatal(1,"PFB frame reserved without admission");
+        if(retire_beat && reserved_beats==0)$fatal(1,"PFB output without reserved frame credit");
+        if(reserved_beats>FIFO_DEPTH)$fatal(1,"PFB reserved more than physical output capacity");
+    end
+`endif
+endmodule
+
 // Reserve one queue slot when a RAM read is issued, not when its arithmetic
 // result arrives. In-flight pipeline cells therefore cannot overrun storage
 // if FFT READY stops. Arithmetic runs every clock and carries explicit bubbles.
@@ -726,6 +767,9 @@ module feng_channelizer_4096_streaming #(
     output logic [31:0]         coeff_error_count,
     input wire [EXTRA_W-1:0] s_axis_extra,
     output wire [EXTRA_W-1:0] m_axis_extra,
+    input wire integrity_new_observation,
+    input wire [15:0] integrity_frame_stride,
+    output wire [511:0] integrity_fft_record,integrity_pack_record,
     input wire correction_cfg_clk, correction_coeff_write, correction_coeff_bank,
     input wire [15:0] correction_coeff_index,
     input wire [17:0] correction_coeff_data,
@@ -893,8 +937,8 @@ module feng_channelizer_4096_streaming #(
     logic [29:0]       pfb_s5_magnitude [0:PFB_COMPONENTS-1];
     logic              pfb_s5_negative [0:PFB_COMPONENTS-1];
     logic [CELL_W-1:0] pfb_s6_cell;
-    logic [12:0]       reserved_output_beats;
-    logic              output_capacity_available;
+    wire [12:0]       reserved_output_beats;
+    wire              output_capacity_available;
 
     wire [CELL_W-1:0] fill_cell = fill_word[fill_subidx*CELL_W +: CELL_W];
     wire input_word_fire = s_axis_tvalid && s_axis_tready;
@@ -1089,6 +1133,31 @@ module feng_channelizer_4096_streaming #(
     wire [63:0] current_output_frame_sample0 =
         !frame_fifo_empty ? frame_metadata_read[63:0] : feed_sample0;
     wire [EXTRA_W-1:0] current_output_frame_extra = !frame_fifo_empty ? frame_metadata_read[META_W-1:64] : feed_extra;
+    wire fft_integrity_invalid,fft_integrity_fault,pack_integrity_invalid,pack_integrity_fault;
+    wire [63:0] fft_receive_session,pack_receive_session;
+    generate if(EXTRA_W>=1408)begin: integrity_sessions
+        assign fft_receive_session=current_output_frame_extra[1344+:64];
+        assign pack_receive_session=rotated_side[1408+:64];
+    end else begin: legacy_integrity_sessions
+        assign fft_receive_session=64'd0;assign pack_receive_session=64'd0;
+    end endgenerate
+    feng_fft_integrity #(.STAGE(4)) u_fft_integrity(
+        .clk(clk),.rst_n(rst_n),.clear(clear),.new_observation(integrity_new_observation),
+        .enable(enable),.valid(xfft_raw_valid),.last(xfft_raw_last),.metadata_present(!frame_fifo_empty),
+        .bin_index(xfft_raw_user[11:0]),.frame_stride(integrity_frame_stride),.sample0(current_output_frame_sample0),
+        .model_id(current_output_frame_extra[63:0]),.receive_session_id(fft_receive_session),
+        .sync_generation(64'd0),.invalid(fft_integrity_invalid),.fault(fft_integrity_fault),
+        .record(integrity_fft_record));
+    feng_fft_integrity #(.STAGE(5)) u_pack_integrity(
+        .clk(clk),.rst_n(rst_n),.clear(clear),.new_observation(integrity_new_observation),
+        .enable(enable),.valid(xfft_m_axis_tvalid),.last(xfft_m_axis_tlast),.metadata_present(1'b1),
+        .bin_index(xfft_bin),.frame_stride(integrity_frame_stride),.sample0(rotated_side[63:0]),.model_id(rotated_side[127:64]),
+        .receive_session_id(pack_receive_session),.sync_generation(64'd0),
+        .invalid(pack_integrity_invalid),.fault(pack_integrity_fault),.record(integrity_pack_record));
+    wire [EXTRA_W-1:0] guarded_output_frame_extra={current_output_frame_extra[EXTRA_W-1:256],
+        fft_integrity_invalid ? ((current_output_frame_extra[255:224]&~32'd1)|32'd64) :
+            current_output_frame_extra[255:224],current_output_frame_extra[223:0]};
+
 
     wire feng_busy =
         fill_word_valid ||
@@ -1563,7 +1632,7 @@ module feng_channelizer_4096_streaming #(
     science_spectral_coefficients #(.SIDE_W(META_W)) u_science_coefficients (
         .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
         .s_data(xfft_raw_data),.s_bin(xfft_raw_user[11:0]),
-        .s_side({current_output_frame_extra,current_output_frame_sample0}),
+        .s_side({guarded_output_frame_extra,current_output_frame_sample0}),
         .s_valid(xfft_raw_valid),.s_last(xfft_raw_last),
         .m_data(coefficient_data),.m_bin(coefficient_bin),.m_side(coefficient_side),
         .m_valid(coefficient_valid),.m_last(coefficient_last),
@@ -1582,8 +1651,11 @@ module feng_channelizer_4096_streaming #(
         .m_valid(xfft_m_axis_tvalid), .m_last(xfft_m_axis_tlast)
     );
 
-    wire [13:0] output_occupancy_reserved =
-        {1'b0, output_fifo_level[12:0]} + {1'b0, reserved_output_beats};
+    feng_output_reservation #(.FIFO_DEPTH(OUTPUT_FIFO_DEPTH),
+        .FRAME_BEATS(OUTPUT_BEATS_PER_FRAME),.HEADROOM(OUTPUT_FIFO_HEADROOM)) u_output_reservation(
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable || !config_valid),
+        .reserve_frame(start_feed),.retire_beat(output_fire),.fifo_words(output_fifo_level[12:0]),
+        .reserved_beats(reserved_output_beats),.capacity_available(output_capacity_available));
 
 
     feng_ingress_frame_metadata #(.WORDS(OUTPUT_BEATS_PER_FRAME),.SIDE_W(META_W)) u_ingress_frame_metadata (
@@ -1668,31 +1740,11 @@ module feng_channelizer_4096_streaming #(
                 output_word<=pack_word_next;
                 output_sample0<=rotated_side[63:0];
                 output_extra<=rotated_side[META_W-1:64];
-                output_extra[255:224]<=pack_correction_flags | rotated_side[319:288];
+                output_extra[255:224]<=pack_integrity_invalid || fft_integrity_fault ||
+                    pack_correction_flags[6] || rotated_side[294] ?
+                    ((pack_correction_flags | rotated_side[319:288])&~32'd1)|32'd64 :
+                    pack_correction_flags | rotated_side[319:288];
             end
-        end
-    end
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            reserved_output_beats <= 13'd0;
-            output_capacity_available <= 1'b0;
-        end else if (clear || !enable || !config_valid) begin
-            reserved_output_beats <= 13'd0;
-            output_capacity_available <= 1'b0;
-        end else begin
-            output_capacity_available <=
-                (output_occupancy_reserved <= OUTPUT_RESERVATION_LIMIT);
-            unique case ({start_feed, output_fire})
-                2'b10: reserved_output_beats <=
-                    reserved_output_beats + OUTPUT_BEATS_PER_FRAME;
-                2'b01: if (reserved_output_beats != 13'd0) begin
-                    reserved_output_beats <= reserved_output_beats - 13'd1;
-                end
-                2'b11: reserved_output_beats <=
-                    reserved_output_beats + OUTPUT_BEATS_PER_FRAME - 13'd1;
-                default: reserved_output_beats <= reserved_output_beats;
-            endcase
         end
     end
 
@@ -2137,6 +2189,9 @@ module pfb_channelizer #(
     output wire [31:0]          coeff_error_count,
     input wire [EXTRA_W-1:0] s_axis_extra,
     output wire [EXTRA_W-1:0] m_axis_extra,
+    input wire integrity_new_observation,
+    input wire [15:0] integrity_frame_stride,
+    output wire [511:0] integrity_fft_record,integrity_pack_record,
     input wire correction_cfg_clk, correction_coeff_write, correction_coeff_bank,
     input wire [15:0] correction_coeff_index,
     input wire [17:0] correction_coeff_data,
@@ -2205,6 +2260,9 @@ module pfb_channelizer #(
         .coeff_active_checksum(coeff_active_checksum),
         .coeff_error_count(coeff_error_count),
         .s_axis_extra(s_axis_extra), .m_axis_extra(m_axis_extra),
+        .integrity_new_observation(integrity_new_observation),
+        .integrity_frame_stride(integrity_frame_stride),
+        .integrity_fft_record(integrity_fft_record),.integrity_pack_record(integrity_pack_record),
         .correction_cfg_clk(correction_cfg_clk), .correction_coeff_write(correction_coeff_write),
         .correction_coeff_bank(correction_coeff_bank), .correction_coeff_index(correction_coeff_index),
         .correction_coeff_data(correction_coeff_data), .correction_request(correction_request),

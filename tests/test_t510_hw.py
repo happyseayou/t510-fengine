@@ -38,6 +38,7 @@ class ClockDiagnosticProfileClassificationTest(unittest.TestCase):
 
 
 class FakeHardwareCore:
+    RFDC_CLOCK_RECOVERY_SETTLE_SECONDS = 0
     def __init__(self, board_id: int = 1) -> None:
         self.board_id = board_id
         self.reset_called = False
@@ -46,6 +47,28 @@ class FakeHardwareCore:
         self.ocb1_override = False
         self.clock_ref = "external_10mhz"
         self.clock_profile = "160m_10m_cont_manual_clkin2"
+        self.events = []
+        self.clock = SimpleNamespace(set_sysref=lambda on:self.events.append(('sysref',on)))
+
+    def stop(self):
+        self.events.append('stop')
+
+    def set_dac_enable_mask(self,mask):
+        self.events.append(('mute',mask))
+
+    def shutdown_all_rfdc_tiles(self):
+        self.events.append('shutdown')
+        return [{'kind':kind,'tile':tile} for kind in ('adc','dac') for tile in range(4)]
+
+    def configure_clock(self,*,ref,profile):
+        self.clock_ref=ref;self.clock_profile=profile;self.events.append('clock')
+        return self.read_lmk_status()
+
+    def reset_all_rfdc_tiles(self):
+        # A clock interruption must be followed by a PL reload, not just Reset.
+        assert self.events.index('clock')<len(self.events)-1-self.events[::-1].index('download')
+        self.events.append('reset_tiles')
+        return [{'kind':kind,'tile':tile} for kind in ('adc','dac') for tile in range(4)]
 
     def read_status(self):
         return {
@@ -254,6 +277,7 @@ class FakeController:
 
     def connect(self, *, download=False):
         self.download = download
+        if download:self.core.events.append('download')
         return self.core.read_status()
 
     def require_core(self):
@@ -283,6 +307,7 @@ class FakeController:
         self.core.clock_ref = clock_ref
         self.core.clock_profile = clock_profile
         self.core.board_id = config.board_id
+        self.core.events.append('prepare')
         return {
             "status": self.core.read_status(),
             "source_identity": {
@@ -578,6 +603,11 @@ class T510HelperTests(unittest.TestCase):
         self.assertEqual(len(result["endpoints"]), 24)
         self.assertFalse(result["streaming"])
         record_active_bitstream_state.assert_called_once_with(self.bitstream)
+        self.assertEqual(controller.core.events,['download','stop',('mute',0),'shutdown','clock',
+            'download','stop',('mute',0),'reset_tiles','prepare'])
+        self.assertFalse(controller.prepare_options['force_clock_reconfigure'])
+        self.assertTrue(controller.prepare_options['require_clock_preserved'])
+        self.assertTrue(result['full_clock_handoff']['pl_reloaded_after_clock'])
 
     @mock.patch.object(t510_hw, "_record_active_bitstream_state")
     @mock.patch.object(t510_hw, "FEngineController", FakeController)

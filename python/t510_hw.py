@@ -1708,8 +1708,16 @@ def _apply_clock_profile(
     center_mhz: float,
     mts_adc_target_latency: int | None = None,
     mts_dac_target_latency: int | None = None,
+    record_phase: Any = None,
 ) -> dict[str, Any]:
     profile_meta = CLOCK_DIAGNOSTIC_PROFILES[profile_id]
+    def checkpoint(stage, **evidence):
+        if record_phase is not None:
+            record_phase(stage, **evidence)
+    old_core = controller.require_core()
+    old_core.stop()
+    old_core.set_dac_enable_mask(0)
+    checkpoint("SHUTDOWN_RFDC")
     # Shut the RFDC restart state machines down while the currently selected
     # LMK profile is still supplying their clocks.  Reprogramming the LMK first
     # can strand XRFdc_Reset at state 6 even though both PLL lock bits recover.
@@ -1724,26 +1732,32 @@ def _apply_clock_profile(
         mts_dac_target_latency=mts_dac_target_latency,
     )
     # Program LMK while the old RFDC tiles are shut down, then re-load the
-    # catalog-selected image only after the requested clock is stable. During
-    # 34c-2R this is the isolated v35 /run candidate, not the v34 production
-    # directory.
+    # catalog-selected image only after the requested clock is stable.
     # Rewriting LMK after the overlay is loaded strands XRFdc_Reset at restart
     # state 6 on this board.  The image identity is unchanged.
     old_core = controller.require_core()
+    checkpoint("PROGRAM_CLOCK", shutdown_calls=pre_clock_tile_shutdown_calls)
     pre_overlay_clock = old_core.configure_clock(
         ref=profile_meta[0], profile=profile_id
     )
+    if not pre_overlay_clock.get("configured"):
+        raise RuntimeError("CLOCK_HANDOFF_LOCK_FAILED: clock did not lock before PL reload")
     time.sleep(float(old_core.RFDC_CLOCK_RECOVERY_SETTLE_SECONDS))
     pre_overlay_sysref = None
     if str(pre_overlay_clock.get("sysref_policy")) == "mts_only":
         pre_overlay_sysref = old_core.clock.set_sysref(True)
+    checkpoint("DOWNLOAD_AFTER_CLOCK", clock=pre_overlay_clock)
     controller.connect(download=True)
+    controller.require_core().stop()
+    controller.require_core().set_dac_enable_mask(0)
     running_capture = (
         _read_sysref_capture_evidence(controller.require_core())
         if str(pre_overlay_clock.get("sysref_policy")) == "mts_only"
         else None
     )
+    checkpoint("RESET_RFDC_AFTER_PL")
     post_overlay_tile_reset_calls = controller.require_core().reset_all_rfdc_tiles()
+    checkpoint("MTS", reset_calls=post_overlay_tile_reset_calls)
     applied = controller.prepare(
         config,
         fresh_download=False,
@@ -1751,7 +1765,9 @@ def _apply_clock_profile(
         clock_ref=profile_meta[0],
         clock_profile=profile_id,
         force_clock_reconfigure=False,
+        require_clock_preserved=True,
     )
+    checkpoint("MTS_VALID")
     core = controller.require_core()
     core_status = core.read_status()
     core_version = f"0x{int(core_status.get('core_version', 0)):08x}"
@@ -1947,6 +1963,13 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
     )
     _write_json_atomic(GAIN_STATE_PATH, dict(state='CONFIGURING'))
     started = time.monotonic()
+    full_handoff = None
+    full_progress = None
+    def record_full_phase(stage, **evidence):
+        nonlocal full_progress
+        full_progress = {**(full_progress or {}), 'state':'RUNNING', 'stage':stage,
+            'bitstream_sha256':bitstream['sha256'], 'updated_at_unix_ms':time.time_ns()//1_000_000, **evidence}
+        _write_json_atomic(LAST_CONFIGURE_REQUEST_PATH.with_name('t510-configure-progress.json'),full_progress)
     try:
         if hot_update:
             applied = controller.prepare_clock_preserving_hot_update(
@@ -1956,14 +1979,26 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
                 clock_profile=clock_selection["profile_id"],
             )
         else:
-            applied = controller.prepare(
-                config,
-                fresh_download=True,
-                program_dac=False,
-                clock_ref=clock_selection["driver_ref"],
-                clock_profile=clock_selection["profile_id"],
+            # Bootstrap the current register map, including an unconfigured PL.
+            # The shared handoff reloads PL again *after* programming the LMK;
+            # Reset alone cannot recover converters stranded by clock loss.
+            record_full_phase('BOOTSTRAP_PL')
+            controller.connect(download=True)
+            handoff = _apply_clock_profile(
+                controller, request, profile_id=clock_selection['profile_id'],
+                sample_rate_msps=config.sample_rate_msps, center_mhz=config.center_mhz,
+                mts_adc_target_latency=config.mts_adc_target_latency,
+                mts_dac_target_latency=config.mts_dac_target_latency,
+                record_phase=record_full_phase,
             )
+            applied = handoff['applied']
+            full_handoff = {key:handoff[key] for key in ('pre_clock_tile_shutdown_calls',
+                'pre_overlay_clock','post_overlay_tile_reset_calls')}
+            full_handoff['pl_reloaded_after_clock'] = True
     except Exception as exc:
+        if full_progress is not None:
+            full_progress.update(state='FAILED',error=f'{type(exc).__name__}:{exc}')
+            _write_json_atomic(LAST_CONFIGURE_REQUEST_PATH.with_name('t510-configure-progress.json'),full_progress)
         if hot_update and hot_update_state is not None:
             _persist_hot_update_state(
                 {
@@ -2027,6 +2062,9 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
                 correction_id=correction['correction_id'], model_tag=correction['model_tag'],
                 identity=correction['identity'], effective_sample0=correction['effective_sample0']))
     status = _status_snapshot(controller)
+    if full_progress is not None:
+        full_progress.update(state='DONE',stage='CONFIGURED',board_id=int(applied['status'].get('board_id',0)))
+        _write_json_atomic(LAST_CONFIGURE_REQUEST_PATH.with_name('t510-configure-progress.json'),full_progress)
     if hot_update and hot_update_state is not None:
         hot_update_state = _persist_hot_update_state(
             {
@@ -2051,6 +2089,7 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
         "source_identity": applied["source_identity"],
         "clock_reference": clock_selection["api_reference"],
         "update_mode": update_mode,
+        "full_clock_handoff": full_handoff,
         "hot_update": (
             {
                 "transaction_id": hot_update_transaction_id,
@@ -3970,6 +4009,11 @@ def _time_evidence(request):
     return independent.time_evidence(_controller(request).require_core())
 
 
+def _integrity_snapshot(request):
+    from python import t510_integrity
+    return t510_integrity.snapshot(_controller(request).require_core())
+
+
 def _science_operation_status(request):
     """Read the unique exact receipt across current journals, without replay."""
     import uuid
@@ -3999,7 +4043,7 @@ def _science_operation_status(request):
     return receipt
 
 
-_SCIENCE_READS = {'routing-status', 'time-evidence', 'science-operation-status', 'status', 'correction-status', 'gain-status', 'calibration-status',
+_SCIENCE_READS = {'integrity-status', 'routing-status', 'time-evidence', 'science-operation-status', 'status', 'correction-status', 'gain-status', 'calibration-status',
     'ocb1-status', 'clock-diagnostic-status', 'output-load-status', 'rfdc-power-status',
     'sync-status', 'science-status', 'tracking-status', 'source-status', 'timing-status'} | _INDEPENDENT_READS
 _SCIENCE_WRITES = {'tracking-load', 'tracking-commit', 'tracking-cancel',
@@ -4085,6 +4129,7 @@ def _science_dispatch(command, request):
 
 
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    'integrity-status': lambda request: _integrity_snapshot(request),
     'routing-status': lambda request: _routing_operation(request, False),
     'routing-configure': lambda request: _routing_operation(request, True),
     'time-evidence': lambda request: _time_evidence(request),

@@ -51,6 +51,8 @@ module tb_t510_fengine_top_smoke;
     integer       data_pipeline_reset_count = 0;
     integer       cmac_pipeline_reset_count = 0;
     logic bulk_pfb_write=0;
+    logic integrity_inject_gap=0;
+    logic [63:0] integrity_injected_time=0;
     logic [14:0] bulk_pfb_index=0;
     logic check_production_context=0;
 
@@ -209,7 +211,7 @@ module tb_t510_fengine_top_smoke;
                 adc_beat_idx <= adc_beat_idx + 1;
                 s_axis_adc_tdata <= make_sample(adc_beat_idx + 1);
                 s_axis_adc_tuser <= s_axis_adc_tuser + 32'd1;
-                s_axis_adc_sample0 <= s_axis_adc_sample0 + 64'd4;
+                s_axis_adc_sample0 <= s_axis_adc_sample0 + (integrity_inject_gap ? 64'd8 : 64'd4);
             end
         end
     end
@@ -788,7 +790,76 @@ module tb_t510_fengine_top_smoke;
         end
     endtask
 
+    // Control integration only: no coefficient-table load or FFT numerical
+    // claim. The complete numbered PFB/CDC path has its own focused bench.
+    task automatic check_integrity_control;
+        reg [511:0] first_record;
+        reg [63:0] expected_time;
+        reg [31:0] rd;
+        integer polls;
+        begin
+            reset_dut();
+            axi_write(16'h0020,32'd2);axi_write(16'h0008,32'd0);
+            axi_write(16'hb000,32'h16);axi_write(16'hd008,32'd2);axi_write(16'hd00c,32'd2);
+            axi_write(16'h000c,32'd1);wait_for_state(4'd6);
+            @(negedge clk);s_axis_adc_tvalid=1;
+            repeat(80)@(negedge clk);
+            `TB_CHECK(!dut.integrity_adc_record[0],"continuous physical ADC input has no integrity fault")
+            expected_time=s_axis_adc_sample0+4;integrity_inject_gap=1;
+            @(negedge clk);integrity_inject_gap=0;
+            repeat(3)@(negedge clk);
+            `TB_CHECK(dut.integrity_adc_record[0],"top ADC missing beat sets first fault")
+            `TB_CHECK_EQ(dut.integrity_adc_record[191:128],expected_time,"top ADC exact expected physical time")
+            `TB_CHECK_EQ(dut.integrity_adc_record[255:192],expected_time+4,"top ADC exact actual physical time")
+            first_record=dut.integrity_adc_record;
+            repeat(160)@(negedge clk);
+            `TB_CHECK(!dut.streaming,"integrity fault must keep observation stopped")
+            `TB_CHECK_EQ({dut.integrity_adc_record[511:64],dut.integrity_adc_record[31:0]},
+                {first_record[511:64],first_record[31:0]},"fault must not auto-rearm and erase first evidence")
+            axi_write(16'h000c,32'd4);repeat(20)@(negedge clk);
+            `TB_CHECK_EQ(dut.integrity_adc_record[255:128],first_record[255:128],"explicit STOP preserves first times")
+            axi_read(16'hed10,rd);`TB_CHECK_EQ(rd,32'h494e5431,"top diagnostic magic")
+            axi_write(16'hed04,32'd1);polls=0;rd=0;
+            while(rd!=2 && polls<50)begin axi_read(16'hed00,rd);polls=polls+1;end
+            `TB_CHECK_EQ(rd,32'd2,"top coherent diagnostic snapshot acknowledges both domains")
+            axi_read(16'hee10,rd);`TB_CHECK_EQ(rd,expected_time[31:0],"snapshot expected low32")
+            axi_read(16'hee14,rd);`TB_CHECK_EQ(rd,expected_time[63:32],"snapshot expected high32")
+            axi_read(16'hee18,rd);`TB_CHECK_EQ(rd,(expected_time+4)&64'hffffffff,"snapshot actual low32")
+            @(negedge clk);s_axis_adc_tvalid=0;
+            axi_write(16'h000c,32'd8);repeat(32)@(negedge clk);
+            `TB_CHECK(!dut.integrity_adc_record[0] && !dut.integrity_coarse_record[0] &&
+                !dut.integrity_cdc_record[0] && !dut.integrity_fft_record[0] &&
+                !dut.integrity_pack_record[0] && !dut.integrity_packet_record[0],"explicit reset clears all fault domains")
+            axi_write(16'h000c,32'd1);wait_for_state(4'd6);
+            // Inject a post-CDC discontinuity directly at that boundary. This
+            // proves the fault CDC/stop connection without loading a PFB table.
+            @(negedge cmac_clk);integrity_injected_time=64'h0000000100010000;
+            force dut.spec_feng_cmac_tvalid=1'b1;force dut.spec_feng_cmac_tready=1'b1;
+            force dut.spec_feng_cmac_extra=dut.static_extra;
+            force dut.spec_feng_cmac_sample0=integrity_injected_time;
+            @(negedge cmac_clk);integrity_injected_time=integrity_injected_time+40964;
+            @(negedge cmac_clk);force dut.spec_feng_cmac_tvalid=1'b0;
+            repeat(2)@(negedge cmac_clk);
+            release dut.spec_feng_cmac_tvalid;release dut.spec_feng_cmac_tready;release dut.spec_feng_cmac_sample0;
+            release dut.spec_feng_cmac_extra;
+            repeat(12)@(negedge clk);
+            `TB_CHECK(dut.integrity_cdc_record[0],"post-CDC whole-frame time jump sets first fault")
+            `TB_CHECK(dut.science_stop_sync[1],"CMAC first fault crosses to observation controller")
+            `TB_CHECK(dut.u_station_sync_scheduler.stop_pulse,"common-PPS scheduler receives the same integrity stop")
+            `TB_CHECK(!dut.streaming,"post-CDC fault stops active observation")
+            axi_write(16'heb10,32'd19);axi_write(16'heb04,32'd1);
+            repeat(32)@(negedge clk);
+            `TB_CHECK_EQ(dut.receiver_context[63:0],64'd19,"new receiver identity actually applies")
+            `TB_CHECK(!dut.integrity_adc_record[0] && !dut.integrity_cdc_record[0],"new receiver identity clears old fault records")
+            `TB_CHECK(!dut.streaming,"new receiver configuration alone must not restart an errored observation")
+        end
+    endtask
+
     initial begin
+        if($test$plusargs("INTEGRITY_CONTROL_ONLY"))begin
+            check_integrity_control();
+            `TB_PASS("tb_t510_fengine_top_integrity_control")
+        end
         if($test$plusargs("TIME_CONTEXT_ONLY"))begin
             reset_dut();
             check_stop_and_abort_flush_both_domains();
@@ -820,7 +891,9 @@ module tb_t510_fengine_top_smoke;
     end
 
     initial begin
-        if($test$plusargs("TIME_CONTEXT_ONLY"))begin
+        if($test$plusargs("INTEGRITY_CONTROL_ONLY"))begin
+            #80000;$fatal(1,"top integrity control timeout");
+        end else if($test$plusargs("TIME_CONTEXT_ONLY"))begin
             #10000;$fatal(1,"top time-context check timeout");
         end else if($test$plusargs("COARSE_CONTEXT_ONLY"))begin
             #60000;$fatal(1,"top coarse/context check timeout");

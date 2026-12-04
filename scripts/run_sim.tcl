@@ -11,6 +11,7 @@ set rtl_files [list \
     [file join $repo_root rtl requantizer.sv] \
     [file join $repo_root rtl monitor_counters.sv] \
     [file join $repo_root rtl adc_gain.sv] \
+    [file join $repo_root rtl fengine_integrity.sv] \
     [file join $repo_root rtl fengine_correction.sv] \
     [file join $repo_root rtl science_model_reader.sv] \
     [file join $repo_root rtl science_cordic.sv] \

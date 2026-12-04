@@ -218,6 +218,8 @@ endmodule
 // read/write collisions even when the relative delay is -4095 samples.
 module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PREPARED_REFERENCE=0, parameter integer STATIC_METADATA=0) (
     input wire clk, rst_n, clear,
+    input wire integrity_new_observation,
+    output wire [511:0] integrity_record,
     input wire request,
     input wire dynamic_selected, dynamic_valid,
     input wire [EXTRA_W-1:0] dynamic_extra,
@@ -268,6 +270,21 @@ module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PRE
     (* max_fanout=64 *) wire advance=!aligned_valid || aligned_ready;
     assign s_ready=advance;
     wire fire=s_valid && s_ready;
+    wire integrity_invalid,integrity_fault;
+    wire [63:0] integrity_session;
+    generate if(EXTRA_W>=1408)begin: integrity_identity
+        assign integrity_session=STATIC_METADATA ? static_extra[1344+:64] : 64'd0;
+    end else begin: legacy_integrity_identity
+        assign integrity_session=64'd0;
+    end endgenerate
+    feng_time_integrity #(.STAGE(1)) u_time_integrity (
+        .clk(clk),.rst_n(rst_n),.clear(clear),.new_observation(integrity_new_observation),
+        .enable(1'b1),.accept(fire),.sample0(s_sample0),
+        .stride(sample_rate_mode==1 ? 16'd8 : 16'd4),.external_fault(1'b0),
+        .detail({18'd0,sample_rate_mode,write_word}),
+        .model_id(dynamic_selected===1'b1 ? dynamic_extra[63:0] : cfg_id),
+        .receive_session_id(integrity_session),
+        .sync_generation(64'd0),.invalid(integrity_invalid),.fault(integrity_fault),.record(integrity_record));
     wire issue=fire && primed;
     wire first_output=warm_samples == WAIT_SAMPLES;
     // WAIT is four modulo 4096. Configuration selection is independent of
@@ -420,6 +437,12 @@ module feng_coarse_delay #(parameter integer EXTRA_W=1344, parameter integer PRE
             if(use_dynamic) begin
                 extra0<=selected_dynamic_extra;
             end
+            // The accepted-word ring cannot represent a missing physical
+            // interval. Preserve the raw tag, but never label its compressed
+            // history as science. A new observation is required to recover.
+            if(integrity_invalid)
+                extra0[255:224]<=((use_dynamic ? selected_dynamic_extra[255:224] :
+                    STATIC_METADATA ? static_extra[255:224] : 32'd1)&~32'd1)|32'd64;
         end
         if(valid0) begin
             sample0_1<={time_hi0-{31'd0,time_borrow0},time_lo0};

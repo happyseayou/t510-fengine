@@ -100,6 +100,18 @@ def test_manifest_is_immutable_and_unregistered_directories_are_not_public(tmp_p
     with pytest.raises(KeyError): store.directory('unregistered')
 
 
+def test_task_id_cannot_move_to_a_directory_without_its_manifest(tmp_path, monkeypatch):
+    store, path = fixture(tmp_path, monkeypatch)
+    original = (path / 'task.json').read_bytes()
+    manifest = json.loads(original)
+    target = store.root / 'build' / 'other-parent' / path.name
+    with pytest.raises(ValueError, match='differently'):
+        status.register(store.root, target, manifest['title'], manifest['kind'],
+                        manifest['plan'], manifest['scope'])
+    assert not target.exists()
+    assert (path / 'task.json').read_bytes() == original
+
+
 def test_real_http_endpoints_are_read_only_and_do_not_serve_configuration(tmp_path, monkeypatch):
     store, path = fixture(tmp_path, monkeypatch)
     (path / 'compile.log').write_text('actual log line')

@@ -51,6 +51,8 @@ def atomic_json(path: Path, value: dict) -> None:
 class QualificationQueue:
     def __init__(self, args: argparse.Namespace):
         self.args = args
+        self.commissioning = getattr(args, "commissioning", False)
+        self.mts_cycles = 6 if self.commissioning else 40
         self.evidence = args.evidence.resolve()
         self.package = args.package.resolve()
         self.board_host = getattr(args, "board_ssh", "xilinx@192.168.100.117")
@@ -65,10 +67,12 @@ class QualificationQueue:
         self.args.reference = getattr(args, "reference", "onboard_tcxo")
         self.args.agent_base = getattr(args, "agent_base", "http://192.168.100.117:8010")
         self.clock_ref = "tcxo_10mhz" if self.args.reference == "onboard_tcxo" else "external_10mhz"
-        phases = ["preflight", "mts_discovery_40", "mts_fixed_40", "catalog_install",
+        phases = ["preflight", f"mts_discovery_{self.mts_cycles}", f"mts_fixed_{self.mts_cycles}", "catalog_install",
                   "matrix_160_time_only", "matrix_160_spec_only", "matrix_160_time_spec",
                   "matrix_320_time_only", "matrix_320_spec_only"]
-        if self.args.reference == "external_10mhz":
+        if getattr(args, "mts_only", False):
+            phases = phases[:4]
+        elif self.args.reference == "external_10mhz":
             phases.append("scheduled_pps")
         self.state = {
             "schema_version": 1, "queue_id": args.queue_id, "reference": self.args.reference,
@@ -244,7 +248,9 @@ class QualificationQueue:
             {"phase": "catalog_install", "reference": self.args.reference},
             *({"phase": f"matrix_{rate}_{mode}", "seconds": 60} for rate, mode in MODES),
         ]
-        if self.args.reference == "external_10mhz":
+        if getattr(self.args, "mts_only", False):
+            commands = commands[:4]
+        elif self.args.reference == "external_10mhz":
             commands.append({"phase": "scheduled_pps", "mode": "160_time_spec",
                              "lead_pps": SCHEDULED_PPS_LEAD, "seconds": 10})
         return {"status": "DRY_RUN_PASS", "reference": self.args.reference,
@@ -420,13 +426,15 @@ class QualificationQueue:
                     phases = ()
 
                 for phase in phases:
-                    label = f"mts_{phase}_40"; self.save(phase=label)
+                    label = f"mts_{phase}_{self.mts_cycles}"; self.save(phase=label)
                     remote_output = f"{self.remote_evidence}/mts_{phase}.json"
                     argv = ["env", "XILINX_XRT=/usr", "PYTHONDONTWRITEBYTECODE=1", BOARD_PYTHON,
                             f"{self.remote_package}/scripts/pynq_t510_mts_campaign.py",
                             "--phase", phase, "--bitfile", f"{self.remote_package}/overlay/t510_fengine.bit",
                             "--center-mhz", "200", "--clock-ref", self.clock_ref,
                             "--lmk-settle-seconds", "3", "--output", remote_output]
+                    if self.commissioning:
+                        argv += ["--rfdc-resets", "2", "--overlay-reloads", "2", "--lmk-reloads", "2"]
                     if phase == "discovery" and self.args.reference == "external_10mhz":
                         argv.append("--initialize-clock")
                     if phase == "fixed":
@@ -435,9 +443,14 @@ class QualificationQueue:
                     self.command(f"copy_{label}", ["scp", f"{self.board_host}:{remote_output}",
                                                    str(self.evidence / f"mts_{phase}.json")])
                     report = json.loads((self.evidence / f"mts_{phase}.json").read_text())
-                    if not report.get("ok") or int(report.get("completed_cycles", 0)) != 40:
-                        raise RuntimeError(f"{label} did not pass all 40 cycles")
+                    if not report.get("ok") or int(report.get("completed_cycles", 0)) != self.mts_cycles:
+                        raise RuntimeError(f"{label} did not pass all {self.mts_cycles} cycles")
                     self.state["completed"].append(label); self.save()
+
+                if getattr(self.args, "mts_check_only", False):
+                    self.save(status="CHECK_PASS", phase="complete", finished_unix_s=time.time(),
+                              scope="quick MTS check only; no catalog installation or full qualification")
+                    return
 
                 self.save(phase="catalog_install")
                 self.command("catalog_finalize", [sys.executable,
@@ -453,6 +466,11 @@ class QualificationQueue:
                 self.remote("install", ["bash", f"{self.remote_package}/deploy/install-on-board.sh",
                             self.remote_package], sudo=True, timeout=300)
                 self.state["completed"].append("catalog_install"); self.save()
+
+                if getattr(self.args, "mts_only", False):
+                    self.save(status="PASS", phase="complete", finished_unix_s=time.time(),
+                              scope="MTS discovery/fixed qualification only; stream transport, common PPS and science remain unqualified")
+                    return
 
                 template = json.loads((self.package / "config/qualification-template.json").read_text())
                 if reused_matrix is not None:
@@ -543,7 +561,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--reconcile-stopped-from", type=Path,
                         help="recover a failed delegated MTS campaign using inactive daemons and fresh stopped/muted MMIO readback")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--mts-only", action="store_true",
+                        help="complete discovery/fixed MTS and catalog installation only; does not qualify transport, PPS or science")
+    parser.add_argument("--commissioning", action="store_true", help="quick MTS: two cycles of each restart kind, requires --mts-check-only")
+    parser.add_argument("--mts-check-only", action="store_true", help="stop before catalog installation and retain hardware ownership evidence")
     args = parser.parse_args()
+    if args.commissioning and not args.mts_check_only:
+        parser.error("commissioning requires --mts-check-only")
+    if args.mts_check_only:
+        args.mts_only = True
+    if args.commissioning and (args.reuse_discovery or args.reuse_fixed or args.reuse_matrix_dir):
+        parser.error("commissioning cannot reuse full qualification phases")
     args.queue_id = args.queue_id() if callable(args.queue_id) else args.queue_id
     if not all(character.isalnum() or character in "-_" for character in args.queue_id):
         parser.error("queue id may contain only letters, digits, dash, and underscore")

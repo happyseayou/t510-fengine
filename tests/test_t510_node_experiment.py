@@ -126,7 +126,8 @@ def test_complete_local_recording_seals_and_stops_before_opening_science_files(t
     monkeypatch.setitem(sys.modules,'node_store',SimpleNamespace(NodeObservation=open_file))
     def integrity(paths,output):
         assert client.stopped=={receiver,source} and paths==[original];events.append('integrity');return {'cluster_complete':True,'acquisition_result':'PASS'}
-    def science(paths,evidence,calibration,output):
+    def science(paths,evidence,calibration,output,validity_policy):
+        assert validity_policy=='strict_zero_flags'
         assert evidence['receiver']['state']=='OBSERVING' and evidence['source']['state']=='OBSERVING'
         events.append('science');return {'status':'PASS'}
     monkeypatch.setitem(sys.modules,'independent_review',SimpleNamespace(review_node_observations=integrity))

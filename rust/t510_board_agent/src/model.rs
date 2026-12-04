@@ -75,6 +75,9 @@ pub struct Endpoint {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigureRequest {
+    /// Explicit opt-in to short MTS commissioning evidence, never full qualification.
+    #[serde(default)]
+    pub allow_mts_commissioning: bool,
     pub bitstream_id: String,
     pub board_id: u16,
     #[serde(default)]

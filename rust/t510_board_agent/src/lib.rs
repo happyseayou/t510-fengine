@@ -442,6 +442,8 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
     features["data_origin"] = json!("hardware");
     features["component_contracts_sha256"] = json!(contracts_sha256);
     features["operations"]["common_time"] = common_time;
+    features["operations"]["integrity_diagnostics"] = json!({"path":"/api/v2/diagnostics/integrity","schema":"t510.integrity.v1","hardware_support":"read_magic_version_capability","science_qualified":false});
+    features["diagnostic_only"] = json!(state.runtime.config.diagnostic_only);
     success(&state, features)
 }
 
@@ -457,6 +459,7 @@ async fn bitstreams(State(state): State<AppState>) -> Json<Value> {
         &state,
         json!({
             "default_bitstream_id": state.runtime.config.default_bitstream_id,
+            "diagnostic_only": state.runtime.config.diagnostic_only,
             "bitstreams": items
         }),
     )
@@ -836,6 +839,7 @@ async fn independent_receiver_configuration(State(s):State<AppState>)->Result<Js
 async fn independent_receiver_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-receiver-configure",p).await}
 async fn independent_pps_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-pps-status").await}
 async fn time_evidence(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"time-evidence").await}
+async fn integrity_snapshot(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"integrity-status").await}
 async fn routing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"routing-status").await}
 async fn routing_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{
     if SCIENCE_CONTEXT.try_with(Clone::clone).ok().flatten().is_none() {
@@ -1252,7 +1256,9 @@ async fn configure(
         .mts_qualifications
         .get(reference)
         .expect("catalog references were validated");
-    if qualification.status != "qualified" {
+    if qualification.status != "qualified"
+        && !(qualification.status == "commissioning" && request.allow_mts_commissioning)
+    {
         return Err(ApiError::new(
             &state,
             StatusCode::CONFLICT,
@@ -1433,6 +1439,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/source/prepare",post(independent_source_prepare))
         .route("/api/v2/time/pps",get(independent_pps_status))
         .route("/api/v2/time/evidence",get(time_evidence))
+        .route("/api/v2/diagnostics/integrity",get(integrity_snapshot))
         .route("/api/v2/routing",get(routing_status).post(routing_configure))
         .route("/api/v2/receiver/models/status",get(independent_receiver_status))
         .route("/api/v2/receiver/models/load",post(independent_receiver_load))
@@ -1611,6 +1618,7 @@ mod tests {
 
     fn configure_request(mode: ProfileMode) -> ConfigureRequest {
         ConfigureRequest {
+            allow_mts_commissioning: false,
             bitstream_id: "fengine-current".into(),
             board_id: 1,
             clock_reference: ClockReference::External10Mhz,
@@ -1687,6 +1695,7 @@ mod tests {
                 helper_path: helper,
                 helper_pythonpath: temp.path().to_path_buf(),
                 default_bitstream_id: "fengine-current".into(),
+                diagnostic_only: false,
                 science_worker: false,
                 configure_timeout_seconds: operation_timeout_seconds,
                 operation_timeout_seconds,
@@ -1825,6 +1834,47 @@ mod tests {
             .validate()
             .unwrap_err()
             .contains("not a frozen"));
+    }
+
+    #[test]
+    fn diagnostic_catalog_requires_fresh_external_commissioning_without_inheriting_onboard() {
+        let (_temp, state) = fixture("#!/bin/sh\nread input\nprintf '{\"ok\":true,\"result\":{}}\\n'\n", 2);
+        let mut cfg = state.runtime.config.clone();
+        cfg.diagnostic_only = true;
+        let onboard = cfg.bitstreams[0].mts_qualifications.get_mut("onboard_tcxo").unwrap();
+        onboard.status = "pending".into();
+        onboard.mts_adc_target_latency = None;
+        onboard.mts_dac_target_latency = None;
+        onboard.campaign = None;
+        let external = cfg.bitstreams[0].mts_qualifications.get_mut("external_10mhz").unwrap();
+        external.status = "commissioning".into();
+        let proof = external.campaign.as_mut().unwrap();
+        for counts in [&mut proof.discovery, &mut proof.fixed] {
+            counts.rfdc_reset=2; counts.overlay_reload=2; counts.lmk_reload=2; counts.passed=6;
+        }
+        assert!(RuntimeConfig::validate(Path::new("/x").into(), cfg.clone(), false).is_ok());
+        let mut production = cfg.clone(); production.diagnostic_only=false;
+        assert!(RuntimeConfig::validate(Path::new("/x").into(), production, false).is_err());
+        cfg.bitstreams[0].mts_qualifications.get_mut("external_10mhz").unwrap().status="pending".into();
+        assert!(RuntimeConfig::validate(Path::new("/x").into(), cfg, false).is_err());
+    }
+
+    #[test]
+    fn short_mts_proof_requires_explicit_commissioning_scope() {
+        let (_temp, state) = fixture("#!/bin/sh\nread input\nprintf '{\"ok\":true,\"result\":{}}\\n'\n", 2);
+        let mut cfg = state.runtime.config.clone();
+        let q = cfg.bitstreams[0].mts_qualifications.get_mut("external_10mhz").unwrap();
+        *q = qualified_mts();
+        let proof = q.campaign.as_mut().unwrap();
+        for cycles in [&mut proof.discovery, &mut proof.fixed] {
+            cycles.rfdc_reset=2; cycles.overlay_reload=2; cycles.lmk_reload=2; cycles.passed=6;
+        }
+        assert!(RuntimeConfig::validate(Path::new("/x").into(), cfg.clone(), false).is_err());
+        cfg.bitstreams[0].mts_qualifications.get_mut("external_10mhz").unwrap().status="commissioning".into();
+        assert!(RuntimeConfig::validate(Path::new("/x").into(), cfg, false).is_ok());
+        let mut body=serde_json::to_value(configure_request(ProfileMode::SpecOnly)).unwrap();
+        body.as_object_mut().unwrap().remove("allow_mts_commissioning");
+        assert!(!serde_json::from_value::<ConfigureRequest>(body).unwrap().allow_mts_commissioning);
     }
 
     #[test]
@@ -2133,6 +2183,7 @@ mod tests {
             ("POST","/api/v2/receiver/configuration","independent-receiver-configure"),
             ("GET","/api/v2/time/pps","independent-pps-status"),
             ("GET","/api/v2/time/evidence","time-evidence"),
+            ("GET","/api/v2/diagnostics/integrity","integrity-status"),
             ("GET","/api/v2/routing","routing-status"),
             ("GET","/api/v2/operations/00000000-0000-0000-0000-000000000001","science-operation-status"),
             ("GET","/api/v2/receiver/models/status?operation_id=00000000-0000-0000-0000-000000000001","independent-receiver-status"),

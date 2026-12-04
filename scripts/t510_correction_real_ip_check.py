@@ -23,13 +23,14 @@ sys.path.insert(0, str(ROOT))
 from scripts.t510_xfft_gain_verify import GENERICS, verify
 
 PROOF_CHECKS = {'tb_fengine_correction', 'tb_fengine_rotate_vectors',
-                'top-time-context','top-coarse-context',
+                'top-time-context','top-coarse-context','top-integrity-control',
                 'tb_fengine_correction_registers', 'tb_spec_udp_cmac512', 'tb_time_udp_cmac512',
                 'tb_feng_ctrl_axi', 'tb_axi4_to_axil_bridge', 'tb_pfb_channelizer',
                 'pfb-live-correction', 'tb_t510_fengine_top_smoke', 'tb_fengine_correction_startup',
                 'tb_science_aa_dsp','tb_science_aa_exact','tb_science_rate_selector',
                 'tb_axis_sideband_async_fifo_banked','tb_axis_spec_descriptor_fifo',
-                'tb_cmac_reset_tree','tb_coarse_metadata_pipeline','tb_axis_correction_descriptor_fifo','tb_receive_domain_crossing'}
+                'tb_cmac_reset_tree','tb_coarse_metadata_pipeline','tb_axis_correction_descriptor_fifo','tb_receive_domain_crossing',
+                'tb_feng_integrity','tb_feng_output_reservation','tb_coarse_data_time_gap','tb_spec_packet_integrity','tb_spec_timing_integrity'}
 IP = ROOT/'demo-ant.gen/sources_1/ip/t510_fengine_xfft_4096_lane/sim/t510_fengine_xfft_4096_lane.vhd'
 IP_CONFIG = ROOT/'demo-ant.srcs/sources_1/ip/t510_fengine_xfft_4096_lane/t510_fengine_xfft_4096_lane.xci'
 LIBRARIES = ('xil_defaultlib', 'xbip_utils_v3_0_10', 'axi_utils_v2_0_6',
@@ -40,6 +41,7 @@ LIBRARIES = ('xil_defaultlib', 'xbip_utils_v3_0_10', 'axi_utils_v2_0_6',
              'xfft_v9_1_8', 'unisims_ver', 'unimacro_ver', 'secureip', 'xpm')
 BUILD_SCRIPTS = ('setup_project.tcl', 't510_correction_real_ip_check.py',
                  't510_correction_verified_build.tcl', 't510_xfft_gain_verify.py',
+                 't510_integrity_diagnostic_check.py', 't510_timing_integrity_check.py', 't510_gui_task_status.py',
                  't510_timing_closure.tcl', 't510_synth_netlist_gate.tcl', 't510_pre_bitstream_gate.tcl', 't510_post_route_gate.tcl', 't510_placed_resource_gate.tcl', 't510_receive_partition_gate.tcl',
                  't510_timing_gate_common.tcl', 'vivado_msg_policy.tcl', 't510_correction_rtl_check.py',
                  't510_correction_sim_benchmark.py', 't510_science_gate.py', 't510_science_source_check.py')
@@ -170,7 +172,7 @@ def sha(path):
 def fingerprint():
     files = [p for folder in ('rtl', 'sim', 'xdc') for p in (ROOT/folder).iterdir() if p.is_file()]
     files += [ROOT/'scripts'/name for name in BUILD_SCRIPTS]
-    files += [IP, IP_CONFIG, ROOT/'config/t510/current_release.json']
+    files += [IP, IP_CONFIG, ROOT/'config/t510/current_release.json', ROOT/'python/t510_task_status.py']
     result={str(p.relative_to(ROOT)):sha(p) for p in sorted(files)}
     if (ROOT/'config/t510/current_build.json').exists():
         from scripts.t510_science_gate import fingerprint as science_fingerprint
@@ -286,7 +288,7 @@ def clock_check(vivado, output):
     save()
     try:
         subprocess.run(['localedef','-i','en_US','-f','UTF-8',str(output/'en_US.UTF-8')],check=True)
-        files=[ROOT/'rtl/adc_gain.sv',ROOT/'rtl/axis512_register_slice.sv',ROOT/'rtl/fengine_correction.sv',ROOT/'rtl/science_cordic.sv',ROOT/'rtl/science_spectral_coefficients.sv',
+        files=[ROOT/'rtl/adc_gain.sv',ROOT/'rtl/axis512_register_slice.sv',ROOT/'rtl/fengine_integrity.sv',ROOT/'rtl/fengine_correction.sv',ROOT/'rtl/science_cordic.sv',ROOT/'rtl/science_spectral_coefficients.sv',
                ROOT/'rtl/pfb_channelizer.sv',ROOT/'sim/tb_xfft_reset_clock.sv',ROOT/'sim/tb_pfb_channelizer.sv',
                vivado/'data/verilog/src/glbl.v']
         execute('compile-verilog',['xvlog','--sv','-d','T510_SIM_FAST_IP_CLOCK','--work','xil_defaultlib',
@@ -365,7 +367,7 @@ def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clo
         env['LD_LIBRARY_PATH']=':'.join(str(vivado/p) for p in ('lib/lnx64.o/SuSE','lib/lnx64.o'))
         env['LOCPATH']=str(output)
         subprocess.run(['localedef','-i','en_US','-f','UTF-8',str(output/'en_US.UTF-8')],check=True)
-        files=[ROOT/'rtl/adc_gain.sv',ROOT/'rtl/axis512_register_slice.sv',ROOT/'rtl/fengine_correction.sv',ROOT/'rtl/science_cordic.sv',ROOT/'rtl/science_spectral_coefficients.sv',ROOT/'rtl/pfb_channelizer.sv',
+        files=[ROOT/'rtl/adc_gain.sv',ROOT/'rtl/axis512_register_slice.sv',ROOT/'rtl/fengine_integrity.sv',ROOT/'rtl/fengine_correction.sv',ROOT/'rtl/science_cordic.sv',ROOT/'rtl/science_spectral_coefficients.sv',ROOT/'rtl/pfb_channelizer.sv',
                ROOT/'sim/tb_pfb_channelizer.sv',vivado/'data/verilog/src/glbl.v']
         # The real-IP macro branch differs from the digital FFT model branch.
         # Compile it before the digital queue so syntax errors fail promptly.

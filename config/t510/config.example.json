@@ -11,62 +11,11 @@
     {
       "id": "fengine-current",
       "path": "/opt/t510-agent/current/overlay/t510_fengine.bit",
-      "sha256": "7ef66a016641d4f9f3e02147f3956287dcb2870d5b3f79ac1032eff30c4c2bee",
+      "sha256": "90a1521af19a9f6b0d64c913a5980f1a47d0abb63b02d0e4bf708cdcee3ccb4e",
       "core_version": "0x0001003a",
       "mts_qualifications": {
         "onboard_tcxo": {
-          "status": "qualified",
-          "mts_adc_target_latency": 492,
-          "mts_dac_target_latency": -1,
-          "campaign": {
-            "discovery": {
-              "rfdc_reset": 20,
-              "overlay_reload": 10,
-              "lmk_reload": 10,
-              "passed": 40
-            },
-            "fixed": {
-              "rfdc_reset": 20,
-              "overlay_reload": 10,
-              "lmk_reload": 10,
-              "passed": 40
-            },
-            "observed_adc_max": 456,
-            "observed_dac_max": 768,
-            "adc_margin": 20,
-            "dac_margin": 16,
-            "dac_nominal_target": 400,
-            "dac_period_branch_ceiling": 392,
-            "dac_alignment_mode": "single_device_relative",
-            "dac_deterministic_target_feasible": false,
-            "dac_deterministic_infeasible_witness": [
-              32,
-              384,
-              416
-            ],
-            "lmk_settle_seconds": {
-              "discovery": 3.0,
-              "fixed": 3.0
-            },
-            "latency_quantum": 12,
-            "strict_headroom_quanta": 1,
-            "dac_sysref_t1_period": 720,
-            "frozen_evidence_bounds": {
-              "adc": {
-                "min": 360,
-                "max": 456
-              },
-              "dac": {
-                "min": 32,
-                "max": 416
-              }
-            },
-            "frozen_fixed_targets": {
-              "adc": 492,
-              "dac": -1
-            },
-            "evidence_sha256": "2bf37ec745e7fe6bac44ef02b5312cb88e0384758ca19ec85a0cb30b1766a4d0"
-          }
+          "status": "pending"
         },
         "external_10mhz": {
           "status": "pending"
@@ -95,5 +44,6 @@
       "fft_shift": "0x0556",
       "required_qmc_gain": 1.9998779296875
     }
-  ]
+  ],
+  "diagnostic_only": true
 }

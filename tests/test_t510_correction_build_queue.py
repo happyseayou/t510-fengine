@@ -326,6 +326,10 @@ proc ::t510_correction_build::python {args} {
     if {[lindex $args 0] eq "--status"} {return $::mock_worker_status}
     return READY
 }
+proc ::t510_correction_build::diagnostic_python {args} {
+    if {[lindex $args 0] eq "--status"} {return $::mock_worker_status}
+    return READY
+}
 rename exec native_exec
 proc exec {args} {
     if {[lsearch -exact $args --fingerprint]>=0} {return $::mock_fingerprint}
@@ -334,7 +338,7 @@ proc exec {args} {
         set ::spawned $args
         set d [lindex $args [expr {[lsearch -exact $args --output]+1}]]
         file mkdir $d
-        set f [open [file join $d queue-state.json] w];puts $f {};close $f
+        foreach name {queue-state.json result.json} {set f [open [file join $d $name] w];puts $f {};close $f}
         return 424242
     }
     if {[lindex $args 0] eq "kill"} {
@@ -393,6 +397,46 @@ check $prewarm_checked "mapped source guard not checked"
 check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "FAILED"}] "mapped source fault must stop queue"
 check [expr {[llength $launches]==1}] "failed mapped guard started implementation"
 ''')
+
+    def test_diagnostic_profile_uses_fast_gates_and_keeps_the_complete_physical_chain(self):
+        self.run_tcl(r'''
+check [expr {[string first t510_timing_integrity_check.py $spawned]>=0}] "diagnostic profile did not select fast checker"
+check [expr {[string first t510_correction_real_ip_check.py $spawned]<0}] "diagnostic profile started the cancelled full numeric queue"
+check [expr {[string first diagnostic-only $::t510_correction_build::plan]>=0}] "diagnostic scope missing"
+::t510_correction_build::poll
+check [expr {[llength $launches]==0}] "synth started before fast gates completed"
+set mock_worker_status PASS
+::t510_correction_build::poll
+check [expr {[lindex $launches 0] eq {synth_1 -jobs 8}}] "diagnostic synth continuation missing"
+set run_status(synth_1) {synth_design Complete!}
+::t510_correction_build::poll
+check $prewarm_checked "diagnostic mode bypassed mapped source gates"
+check [expr {[lindex $launches 1] eq {impl_1 -to_step write_bitstream -jobs 8}}] "diagnostic implementation/bitstream continuation missing"
+set run_status(impl_1) {write_bitstream Complete!}
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "BUILT_PENDING_REVIEW"}] "diagnostic build did not stop before review"
+''',run_digital=1,profile='diagnostic')
+
+    def test_diagnostic_failure_does_not_reset_or_launch_synthesis(self):
+        self.run_tcl(r'''
+set mock_worker_status FAIL
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "FAILED"}] "diagnostic failure not terminal"
+check [expr {[llength $launches]==0 && [llength $resets]==0}] "diagnostic failure changed old runs"
+set f [open [file join $::t510_correction_build::out state.txt] r];set failure [read $f];close $f
+check [expr {[string first quick/result.json $failure]>=0 && [string first quick-driver.log $failure]>=0}] "diagnostic failure points at unrelated numeric logs"
+''',run_digital=1,profile='diagnostic')
+
+    def test_diagnostic_worker_missing_terminal_result_points_to_startup_log(self):
+        self.run_tcl(r'''
+set mock_dead 1
+file delete [file join $::t510_correction_build::out quick result.json]
+::t510_correction_build::poll
+check [expr {!$::t510_correction_build::armed && $::t510_correction_build::phase eq "FAILED"}] "worker exit without result did not stop"
+check [expr {[llength $launches]==0 && [llength $resets]==0}] "failed startup modified physical runs"
+set f [open [file join $::t510_correction_build::out state.txt] r];set failure [read $f];close $f
+check [expr {[string first quick-driver.log $failure]>=0}] "startup failure does not identify the actual worker log"
+''',run_digital=1,profile='diagnostic')
 
     def test_fresh_digital_gate_is_part_of_the_same_armed_queue(self):
         self.run_tcl(r'''

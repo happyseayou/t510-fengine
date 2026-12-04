@@ -15,6 +15,8 @@ module spec_udp_cmac512 #(
     input  wire                         s_clk,
     input  wire                         s_rst_n,
     input  wire                         s_clear,
+    input wire integrity_new_observation,
+    output wire [511:0] integrity_record,
     input  wire                         enable,
     input  wire                         drop_on_route_miss,
     input  wire [15:0]                  board_id,
@@ -180,6 +182,7 @@ module spec_udp_cmac512 #(
     logic [31:0] packet_chan_end_comb;
     logic [31:0] route_chan_end_comb;
     logic [511:0] packet_correction;
+    logic [511:0] packet_independent;
     logic [47:0] selected_dst_mac_comb;
     logic [31:0] selected_dst_ip_comb;
     logic [15:0] selected_src_port_comb;
@@ -200,6 +203,25 @@ module spec_udp_cmac512 #(
     wire         route_miss_comb = !route_found_comb;
     wire         route_error_comb = route_found_comb && !route_endpoint_enabled_comb;
     wire         route_stage_ready;
+
+    wire packet_time_mismatch=s_axis_sample0!=packet_sample0;
+    wire packet_identity_mismatch=
+        {correction_extra[511:256],correction_extra[223:0]}!=
+            {packet_correction[511:256],packet_correction[223:0]} ||
+        (HEADER_VERSION==6 && independent_extra!=packet_independent);
+    wire packet_channel_mismatch=spec_chan0!=packet_chan0 ||
+        spec_chan_count!=packet_chan_count || spec_time_count!=packet_time_count;
+    wire packet_integrity_event=s_fire && !s_clear && enable && s_state==S_CAPTURE &&
+        (packet_time_mismatch || packet_identity_mismatch || packet_channel_mismatch);
+    wire packet_integrity_fault;
+    feng_integrity_latch #(.STAGE(2)) u_packet_integrity(
+        .clk(s_clk),.rst_n(s_rst_n),.new_observation(integrity_new_observation),
+        .event_valid(packet_integrity_event),
+        .cause(packet_time_mismatch ? 8'd1 : packet_identity_mismatch ? 8'd6 : 8'd7),
+        .previous_time(packet_sample0),.expected_time(packet_sample0),.actual_time(s_axis_sample0),
+        .detail({packet_chan0[15:0],capture_idx}),.model_id(packet_correction[63:0]),
+        .receive_session_id(HEADER_VERSION==6 ? packet_independent[63:0] : 64'd0),
+        .sync_generation(sync_generation),.fault(packet_integrity_fault),.record(integrity_record));
 
     wire         fifo_rst;
     wire wr_permission,rd_permission;
@@ -222,7 +244,6 @@ module spec_udp_cmac512 #(
     wire [TOKEN_COUNT_W-1:0] token_rd_data_count;
     wire [TOKEN_W-1:0] token_fifo_dout;
     logic [2111:0] token_din;
-    logic [511:0] packet_independent;
     logic        token_wr_en;
     logic        token_rd_en;
     wire         token_fifo_full;
@@ -382,7 +403,9 @@ module spec_udp_cmac512 #(
         token_din = {TOKEN_W{1'b0}};
         token_din[1088+:512] = packet_correction;
         token_din[1600+:512] = packet_independent;
-        token_din[1312+:32] = packet_correction[255:224] | correction_extra[255:224];
+        token_din[1312+:32] = packet_integrity_fault || packet_integrity_event ?
+            ((packet_correction[255:224] | correction_extra[255:224])&~32'd1)|32'd64 :
+            packet_correction[255:224] | correction_extra[255:224];
         token_din[TOK_SAMPLE0_LSB +: 64] = packet_sample0;
         token_din[TOK_UNIX_LSB +: 64] = unix_seconds;
         token_din[TOK_PPS_LSB +: 64] = pps_count;

@@ -125,6 +125,9 @@ class T510CatalogFinalizerTests(unittest.TestCase):
     @staticmethod
     def _run(bitstream: Path, discovery: Path, fixed: Path, catalog: Path) -> subprocess.CompletedProcess[str]:
         metadata = json.loads((ROOT / "config/t510/current_release.json").read_text())
+        # This fixture models a fully qualified production release independent
+        # of whether the workstation currently holds a diagnostic candidate.
+        metadata.pop('publication_scope', None)
         metadata["bitstream_sha256"] = hashlib.sha256(bitstream.read_bytes()).hexdigest()
         metadata_path = bitstream.parent / "current_release.json"
         metadata_path.write_text(json.dumps(metadata))
@@ -147,6 +150,19 @@ class T510CatalogFinalizerTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_short_campaign_is_only_admitted_as_commissioning(self):
+        from scripts.t510_finalize_catalog import _validate_campaign
+        report = _report(phase="fixed", bitstream_sha256="0"*64)
+        report["required_cycles"] = {k:2 for k in EXPECTED_ACTIONS}
+        report["cycles"] = [row for action in EXPECTED_ACTIONS for row in [r for r in report["cycles"] if r["action"]==action][:2]]
+        kwargs = dict(phase="fixed", core_version=f"0x{CURRENT_CORE_VERSION:08x}", reference="onboard_tcxo")
+        with self.assertRaises(ValueError):
+            _validate_campaign(report, **kwargs)
+        _validate_campaign(report, commissioning=True, **kwargs)
+        report["cycles"][0]["ok"] = False
+        with self.assertRaises(ValueError):
+            _validate_campaign(report, commissioning=True, **kwargs)
 
     def test_finalizer_binds_campaigns_and_targets_to_candidate(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

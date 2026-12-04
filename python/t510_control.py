@@ -589,6 +589,9 @@ class FEngineController:
             self.connect(download=True)
         core = self.require_core()
         core.stop()
+        # A newly downloaded PL can have DAC enables set. Mute before any
+        # clock/RFDC operation so an initialization failure also leaves it off.
+        core.set_dac_enable_mask(0)
         observation = core.apply_mts_locked_observation_config(
             observe_center_hz=config.center_mhz * 1_000_000.0,
             dac_signal_hz=config.center_mhz * 1_000_000.0,

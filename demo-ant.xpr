@@ -3,7 +3,7 @@
 <!--                                                         -->
 <!-- Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.   -->
 
-<Project Version="7" Minor="61" Path="/home/astrolab/demo-ant/demo-ant.xpr">
+<Project Version="7" Minor="61" Path="/home/astrolab/F-engine/demo-ant.xpr">
   <DefaultLaunch Dir="$PRUNDIR"/>
   <Configuration>
     <Option Name="Id" Val="592ff28d0f18430b9f7b4e91f3eb0d8b"/>
@@ -101,9 +101,6 @@
           <Attr Name="UsedIn" Val="implementation"/>
           <Attr Name="UsedIn" Val="simulation"/>
         </FileInfo>
-        <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_xbar_0/t510_rfdc_bd_xbar_0.xci">
-          <Proxy FileSetName="t510_rfdc_bd_xbar_0"/>
-        </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_usp_rf_data_converter_0_0/t510_rfdc_bd_usp_rf_data_converter_0_0.xci">
           <Proxy FileSetName="t510_rfdc_bd_usp_rf_data_converter_0_0"/>
         </CompFileExtendedInfo>
@@ -115,6 +112,9 @@
         </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_auto_pc_0/t510_rfdc_bd_auto_pc_0.xci">
           <Proxy FileSetName="t510_rfdc_bd_auto_pc_0"/>
+        </CompFileExtendedInfo>
+        <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_xbar_0/t510_rfdc_bd_xbar_0.xci">
+          <Proxy FileSetName="t510_rfdc_bd_xbar_0"/>
         </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_rst_ps8_0_100M_0/t510_rfdc_bd_rst_ps8_0_100M_0.xci">
           <Proxy FileSetName="t510_rfdc_bd_rst_ps8_0_100M_0"/>
@@ -180,6 +180,13 @@
         </FileInfo>
       </File>
       <File Path="$PPRDIR/rtl/fengine_correction.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/fengine_integrity.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
           <Attr Name="UsedIn" Val="implementation"/>
@@ -622,6 +629,9 @@
           <Attr Name="UsedIn" Val="synthesis"/>
           <Attr Name="UsedIn" Val="implementation"/>
           <Attr Name="UsedIn" Val="simulation"/>
+          <Attr Name="UsedInSteps" Val="science_ring_integrity-diagnostic-gui-20261203-01_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_integrity-diagnostic-gui-20261203-02_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_integrity-diagnostic-gui-20261203-03_synth_1;SYNTH_DESIGN;TCL.PRE"/>
           <Attr Name="UsedInSteps" Val="synth_1;SYNTH_DESIGN;TCL.PRE"/>
         </FileInfo>
       </File>
@@ -632,7 +642,6 @@
     <FileSet Name="t510_cmac_usplus_0" Type="BlockSrcs" RelSrcDir="$PSRCDIR/t510_cmac_usplus_0" RelGenDir="$PGENDIR/t510_cmac_usplus_0">
       <File Path="$PSRCDIR/sources_1/ip/t510_cmac_usplus_0/t510_cmac_usplus_0.xci">
         <FileInfo>
-          <Attr Name="AutoDisabled" Val="1"/>
           <Attr Name="UsedIn" Val="synthesis"/>
           <Attr Name="UsedIn" Val="implementation"/>
           <Attr Name="UsedIn" Val="simulation"/>
@@ -646,7 +655,6 @@
     <FileSet Name="t510_fengine_xfft_4096_lane" Type="BlockSrcs" RelSrcDir="$PSRCDIR/t510_fengine_xfft_4096_lane" RelGenDir="$PGENDIR/t510_fengine_xfft_4096_lane">
       <File Path="$PSRCDIR/sources_1/ip/t510_fengine_xfft_4096_lane/t510_fengine_xfft_4096_lane.xci">
         <FileInfo>
-          <Attr Name="AutoDisabled" Val="1"/>
           <Attr Name="UsedIn" Val="synthesis"/>
           <Attr Name="UsedIn" Val="implementation"/>
           <Attr Name="UsedIn" Val="simulation"/>
@@ -699,6 +707,81 @@
         <Option Name="UseBlackboxStub" Val="1"/>
       </Config>
     </FileSet>
+    <FileSet Name="science_ring_integrity-diagnostic-gui-20261203-01" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_integrity-diagnostic-gui-20261203-01" RelGenDir="$PGENDIR/science_ring_integrity-diagnostic-gui-20261203-01">
+      <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_integrity-diagnostic-gui-20261203-01_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_integrity-diagnostic-gui-20261203-01_constraints" RelGenDir="$PGENDIR/science_ring_integrity-diagnostic-gui-20261203-01_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_integrity-diagnostic-gui-20261203-02" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_integrity-diagnostic-gui-20261203-02" RelGenDir="$PGENDIR/science_ring_integrity-diagnostic-gui-20261203-02">
+      <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_integrity-diagnostic-gui-20261203-02_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_integrity-diagnostic-gui-20261203-02_constraints" RelGenDir="$PGENDIR/science_ring_integrity-diagnostic-gui-20261203-02_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_integrity-diagnostic-gui-20261203-03" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_integrity-diagnostic-gui-20261203-03" RelGenDir="$PGENDIR/science_ring_integrity-diagnostic-gui-20261203-03">
+      <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_integrity-diagnostic-gui-20261203-03_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_integrity-diagnostic-gui-20261203-03_constraints" RelGenDir="$PGENDIR/science_ring_integrity-diagnostic-gui-20261203-03_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
   </FileSets>
   <Simulators>
     <Simulator Name="XSim">
@@ -726,12 +809,12 @@
       <Strategy Version="1" Minor="2">
         <StratHandle Name="Flow_PerfOptimized_high" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_synth_netlist_gate.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="FsmExtraction">1</Option>
+          <Option Id="KeepEquivalentRegisters">1</Option>
+          <Option Id="ResourceSharing">2</Option>
+          <Option Id="Directive">8</Option>
           <Option Id="NoCombineLuts">1</Option>
           <Option Id="ShregMinSize">5</Option>
-          <Option Id="KeepEquivalentRegisters">1</Option>
-          <Option Id="FsmExtraction">1</Option>
-          <Option Id="Directive">8</Option>
-          <Option Id="ResourceSharing">2</Option>
         </Step>
       </Strategy>
       <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
@@ -823,6 +906,48 @@
       <Strategy Version="1" Minor="2">
         <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design"/>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_integrity-diagnostic-gui-20261203-01_synth_1" Type="Ft3:Synth" SrcSet="science_ring_integrity-diagnostic-gui-20261203-01" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_integrity-diagnostic-gui-20261203-01_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/integrity-diagnostic-gui-20261203-01/memory-synth/science_ring_integrity-diagnostic-gui-20261203-01_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-01_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-01_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_integrity-diagnostic-gui-20261203-02_synth_1" Type="Ft3:Synth" SrcSet="science_ring_integrity-diagnostic-gui-20261203-02" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_integrity-diagnostic-gui-20261203-02_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/integrity-diagnostic-gui-20261203-02/memory-synth/science_ring_integrity-diagnostic-gui-20261203-02_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-02_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-02_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_integrity-diagnostic-gui-20261203-03_synth_1" Type="Ft3:Synth" SrcSet="science_ring_integrity-diagnostic-gui-20261203-03" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_integrity-diagnostic-gui-20261203-03_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/integrity-diagnostic-gui-20261203-03/memory-synth/science_ring_integrity-diagnostic-gui-20261203-03_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-03_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-03_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
+          <Desc>Vivado Synthesis Defaults</Desc>
+        </StratHandle>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
       </Strategy>
       <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
       <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>

@@ -41,8 +41,10 @@ def _active_values(config: dict[str, Any], field: str) -> list[int]:
 
 
 def _validate_campaign(
-    value: dict[str, Any], *, phase: str, core_version: str, reference: str
+    value: dict[str, Any], *, phase: str, core_version: str, reference: str, commissioning: bool = False
 ) -> None:
+    expected_actions = {k: 2 for k in EXPECTED_ACTIONS} if commissioning else EXPECTED_ACTIONS
+    expected_count = sum(expected_actions.values())
     expected_clock_ref = "tcxo_10mhz" if reference == "onboard_tcxo" else "external_10mhz"
     if value.get("phase") != phase or value.get("core_version") != core_version:
         raise ValueError(f"{phase} report has the wrong phase or core version")
@@ -52,11 +54,11 @@ def _validate_campaign(
         raise ValueError(f"{phase} report is not passing")
     if float(value.get("lmk_settle_seconds", 0.0)) < 3.0:
         raise ValueError(f"{phase} report did not use the qualified 3 s LMK settle")
-    if value.get("required_cycles") != EXPECTED_ACTIONS:
+    if value.get("required_cycles") != expected_actions:
         raise ValueError(f"{phase} report does not use the complete 40-cycle matrix")
     cycles = value.get("cycles")
-    if not isinstance(cycles, list) or len(cycles) != 40:
-        raise ValueError(f"{phase} report must contain exactly 40 cycles")
+    if not isinstance(cycles, list) or len(cycles) != expected_count:
+        raise ValueError(f"{phase} report must contain exactly {expected_count} cycles")
     observed = {name: 0 for name in EXPECTED_ACTIONS}
     for row in cycles:
         if not isinstance(row, dict) or row.get("ok") is not True or row.get("errors"):
@@ -72,8 +74,8 @@ def _validate_campaign(
         if action not in observed:
             raise ValueError(f"{phase} report contains unknown action {action!r}")
         observed[action] += 1
-    if observed != EXPECTED_ACTIONS:
-        raise ValueError(f"{phase} action counts are {observed}, expected {EXPECTED_ACTIONS}")
+    if observed != expected_actions:
+        raise ValueError(f"{phase} action counts are {observed}, expected {expected_actions}")
     if phase != "fixed":
         return
     if value.get("latency_quanta") != EXPECTED_LATENCY_QUANTA:
@@ -111,7 +113,7 @@ def _target_policy(reference: str, observed: dict[str, Any]) -> dict[str, Any]:
 
 def finalize(
     *, bitstream: Path, metadata_path: Path, discovery_path: Path,
-    fixed_path: Path, catalog_path: Path, reference: str,
+    fixed_path: Path, catalog_path: Path, reference: str, commissioning: bool = False,
 ) -> dict[str, Any]:
     metadata = load_object(metadata_path)
     core_version = str(metadata["core_version"])
@@ -120,8 +122,8 @@ def finalize(
         raise ValueError("candidate bitstream does not match current release metadata")
     discovery, discovery_raw = _load_with_bytes(discovery_path)
     fixed, fixed_raw = _load_with_bytes(fixed_path)
-    _validate_campaign(discovery, phase="discovery", core_version=core_version, reference=reference)
-    _validate_campaign(fixed, phase="fixed", core_version=core_version, reference=reference)
+    _validate_campaign(discovery, phase="discovery", core_version=core_version, reference=reference, commissioning=commissioning)
+    _validate_campaign(fixed, phase="fixed", core_version=core_version, reference=reference, commissioning=commissioning)
     for phase, report in (("discovery", discovery), ("fixed", fixed)):
         if report.get("bitstream_sha256") != digest:
             raise ValueError(f"{phase} report has the wrong bitstream SHA256")
@@ -147,9 +149,10 @@ def finalize(
 
     derivation = policy["derivation"]
     evidence_digest = hashlib.sha256(discovery_raw + fixed_raw).hexdigest()
+    actions = {k: 2 for k in EXPECTED_ACTIONS} if commissioning else EXPECTED_ACTIONS
     campaign = {
-        "discovery": {**EXPECTED_ACTIONS, "passed": 40},
-        "fixed": {**EXPECTED_ACTIONS, "passed": 40},
+        "discovery": {**actions, "passed": sum(actions.values())},
+        "fixed": {**actions, "passed": sum(actions.values())},
         "observed_adc_max": int(observed["adc_max"]),
         "observed_dac_max": int(observed["dac_max"]),
         "adc_margin": 20,
@@ -172,7 +175,7 @@ def finalize(
     }
     entry["sha256"] = digest
     entry["mts_qualifications"][reference] = {
-        "status": "qualified",
+        "status": "commissioning" if commissioning else "qualified",
         "mts_adc_target_latency": targets["adc"],
         "mts_dac_target_latency": targets["dac"],
         "campaign": campaign,
@@ -181,7 +184,7 @@ def finalize(
     temporary.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
     temporary.replace(catalog_path)
     return {
-        "status": "PASS", "catalog": str(catalog_path), "bitstream_id": CURRENT_ID,
+        "status": "COMMISSIONING_PASS" if commissioning else "PASS", "catalog": str(catalog_path), "bitstream_id": CURRENT_ID,
         "reference": reference, "core_version": core_version,
         "bitstream_sha256": digest, "targets": targets,
         "evidence_sha256": evidence_digest,
@@ -196,11 +199,12 @@ def main() -> int:
     parser.add_argument("--discovery-json", type=Path, required=True)
     parser.add_argument("--fixed-json", type=Path, required=True)
     parser.add_argument("--catalog", type=Path, default=ROOT / "config/t510/config.example.json")
+    parser.add_argument("--commissioning", action="store_true", help="record six-cycle commissioning proof; does not grant full qualification")
     args = parser.parse_args()
     result = finalize(
         bitstream=args.bitstream.resolve(), metadata_path=args.metadata.resolve(),
         discovery_path=args.discovery_json.resolve(), fixed_path=args.fixed_json.resolve(),
-        catalog_path=args.catalog.resolve(), reference=args.reference,
+        catalog_path=args.catalog.resolve(), reference=args.reference, commissioning=args.commissioning,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

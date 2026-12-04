@@ -47,6 +47,7 @@ def validate_current_release(
     *,
     require_reference: str | None = None,
     require_deployable: bool = True,
+    diagnostic_review: Path | None = None,
 ) -> dict[str, Any]:
     metadata = load_object(metadata_path)
     catalog = load_object(catalog_path)
@@ -78,7 +79,7 @@ def validate_current_release(
     if not isinstance(qualifications, dict) or set(qualifications) != set(REFERENCES):
         raise ValueError("catalog must declare both reference qualifications")
     for name, value in qualifications.items():
-        if not isinstance(value, dict) or value.get("status") not in ("pending", "qualified"):
+        if not isinstance(value, dict) or value.get("status") not in ("pending", "qualified", "commissioning"):
             raise ValueError(f"reference {name} has invalid qualification status")
         if value["status"] == "pending" and any(
             value.get(key) is not None
@@ -86,18 +87,52 @@ def validate_current_release(
         ):
             raise ValueError(f"reference {name} is pending but contains qualification results")
     onboard = qualifications["onboard_tcxo"]
-    if require_deployable and onboard.get("status") != "qualified":
+    diagnostic = diagnostic_review is not None
+    if diagnostic:
+        review = load_object(diagnostic_review)
+        if (metadata.get('publication_scope') != 'diagnostic_only'
+                or catalog.get('diagnostic_only') is not True
+                or review.get('status') != 'PHYSICAL_REVIEW_PASS'
+                or review.get('physical_sources_match_submission') is not True
+                or review.get('bitstream_sha256') != digest
+                or review.get('structural_checks') != 11
+                or any(review.get(key) is not False for key in
+                       ('numeric_qualified', 'science_qualified', 'release_qualified'))):
+            raise ValueError('diagnostic installation requires the exact reviewed physical build and explicit unqualified scope')
+        if onboard.get('status') != 'pending' or qualifications['external_10mhz'].get('status') != 'commissioning':
+            raise ValueError('diagnostic installation requires fresh external commissioning and pending onboard qualification')
+        external = qualifications['external_10mhz']
+        campaign = external.get('campaign', {})
+        cycles = {'rfdc_reset': 2, 'overlay_reload': 2, 'lmk_reload': 2, 'passed': 6}
+        proof_hash = campaign.get('evidence_sha256', '')
+        if (campaign.get('discovery') != cycles or campaign.get('fixed') != cycles
+                or campaign.get('frozen_fixed_targets') != {
+                    'adc': external.get('mts_adc_target_latency'), 'dac': external.get('mts_dac_target_latency')}
+                or not isinstance(external.get('mts_adc_target_latency'), int)
+                or external['mts_adc_target_latency'] < 0
+                or not isinstance(external.get('mts_dac_target_latency'), int)
+                or external['mts_dac_target_latency'] < -1
+                or len(proof_hash) != 64 or set(proof_hash) <= {'0'}
+                or any(c not in '0123456789abcdef' for c in proof_hash)):
+            raise ValueError('diagnostic external commissioning proof is incomplete or inconsistent')
+        if require_reference not in (None, 'external_10mhz'):
+            raise ValueError('diagnostic installation only supports commissioned external_10mhz')
+    if require_deployable and not diagnostic and (
+            metadata.get('publication_scope') == 'diagnostic_only' or catalog.get('diagnostic_only') is True):
+        raise ValueError('diagnostic artifacts cannot be installed as a qualified release')
+    if require_deployable and not diagnostic and onboard.get("status") != "qualified":
         raise ValueError("onboard_tcxo must be qualified in every deployable release")
     if require_reference is not None:
         if require_reference not in REFERENCES:
             raise ValueError(f"unknown reference {require_reference}")
-        if qualifications[require_reference].get("status") != "qualified":
+        if not diagnostic and qualifications[require_reference].get("status") != "qualified":
             raise ValueError(f"reference {require_reference} is not qualified")
     return {
         "status": "PASS",
         "bitstream_id": CURRENT_ID,
         "core_version": metadata["core_version"],
         "bitstream_sha256": digest,
+        "diagnostic_only": diagnostic or catalog.get('diagnostic_only') is True,
         "qualifications": {
             name: value.get("status") for name, value in qualifications.items()
         },
@@ -117,6 +152,8 @@ def main() -> int:
     )
     parser.add_argument("--require-reference", choices=REFERENCES)
     parser.add_argument("--allow-unqualified", action="store_true")
+    parser.add_argument("--diagnostic-review", type=Path,
+                        help="explicit diagnostic installation: reviewed physical SHA and fresh external commissioning")
     parser.add_argument("--source-build", type=Path,
                         help="require the source candidate to match the published artifact")
     args = parser.parse_args()
@@ -128,6 +165,7 @@ def main() -> int:
         args.bitstream,
         require_reference=args.require_reference,
         require_deployable=not args.allow_unqualified,
+        diagnostic_review=args.diagnostic_review,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

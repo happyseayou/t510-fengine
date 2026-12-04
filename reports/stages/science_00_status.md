@@ -1,5 +1,14 @@
 # 独立虚拟源与干涉仪控制台：当前状态
 
+2026-12-03 新板 `192.168.100.130` 已部署与 117 字节一致的 current Agent、Python 与
+bit/HWH，根文件系统扩至约 29 GiB，管理 MAC 固定为 `b2:6e:21:6b:d4:1f`，DHCP
+绑定与两次系统重启检查通过。板号 130；板载 TCXO、160 MS/s、200 MHz 的 bootstrap →
+clock-preserving CONFIGURE 路径通过，四 ADC MTS latency 均为 492，重启后四 DAC
+均为 32（首次为 72，catalog DAC target=-1，不代表跨启动确定延迟）。当前停流、DAC
+关闭、watchdog 健康。full CONFIGURE 重写 LMK 后的 DAC 0 state 6 复位超时仍待修复；
+断电冷启动、外部参考、多板同步及新板数据面未验收。启动方法见
+[部署手册](../../docs/t510_pynq_deployment.md)，[验收证据](../../build/board/latest/evidence/board-130-setup/result.json)。
+
 2026-12-01：current为core `0x0001003a`、SPEC v6；固件SHA `7ef66a016641d4f9f3e02147f3956287dcb2870d5b3f79ac1032eff30c4c2bee`。Hub两块式控制台、独立DAC源及F／X生命周期已上线。部署基线已保存为`cc7520c`；本轮整理demo-ant源码、旧工具及文档，不更换运行服务或固件。
 
 已通过：160／320生命周期、500 ms录制及整数复读；220 MHz五状态定量验证，最坏相位误差分别0.3235°／0.3594°，最低相干幅度>0.99997；320人工现象核验完成。控制恢复发布后，实板请求断连、120秒录制中控制代理暂停12秒及短测单文件封存通过。

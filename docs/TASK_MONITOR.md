@@ -11,6 +11,10 @@
 不查询或接管GUI、不启动／停止／重试任务。常驻服务只读取登记的状态文件和进程身份，
 不改变长任务健康启动后交还控制、等待用户通知再检查终态的规则。
 
+`diagnostic` GUI构建单独显示“快速完整性与顶层停流验证”，自动接续完整综合、实现和bitstream。
+其范围明确标为未执行真实XFFT、数值/科学/正式发布资格未通过；物理时序、资源及DRC检查不变。
+生成结果为`BUILT_PENDING_REVIEW`，不自动导出、发布或上板。
+
 ## 服务
 
 用户systemd服务`t510-task-monitor.service`，入口`/usr/bin/python3 scripts/t510_task_monitor.py serve`。
@@ -23,6 +27,12 @@ curl http://127.0.0.1:8090/api/tasks
 ```
 
 ## 新任务登记
+
+多板完整性修复的完整离线入口为
+`build/test-venv/bin/python scripts/t510_integrity_validation.py --output build/<唯一证据目录>`。
+它登记一次完整队列：正式逐字AXI数字RTL（含首错/缺拍/打包/逐样本回归）→三仓软件→独立RTL
+→两组真实XFFT及官方位精确模型；失败即停。`--plan`只做预检。该入口不操作板卡、不启动Vivado
+构建或接收器，数字PASS不等于硬件同步/相位资格。任务页显示父队列和子验证日志；源文件提交后冻结。
 
 `t510_independent_rtl_check.py`已自动登记完整计划、提交进程身份，并原子更新进度和终态。
 后续同入口提交的新RTL队列会自动出现在页面。任意新队列在提交时使用同一通用合同登记：
@@ -48,6 +58,9 @@ atomic_json(evidence_directory / 'result.json', {
 
 注册目录必须位于本仓库`build/`内；同一任务ID不可改绑。登记表为
 `build/task-monitor/registry.json`，目录内`task.json`为展示计划。
+嵌套任务如每轮的`quick/`须按完整证据路径生成唯一ID，不能只用末级目录名跨轮复用。
+快速检查入口在任务登记、环境准备或源码冻结阶段失败也写入`FAIL`结果及具体阶段；
+GUI给出对应`quick/result.json`和`quick-driver.log`入口，原失败目录保留不覆盖。
 仅允许读取登记步骤对应的`.log`、队列日志和明确选择的result／progress／review JSON。
 不提供任意路径浏览，不暴露未登记配置文件；日志尾部限制为64 KiB。
 

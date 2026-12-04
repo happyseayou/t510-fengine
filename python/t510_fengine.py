@@ -3178,6 +3178,7 @@ class T510FEngine:
         clock_recovery: dict[str, Any] = {
             "clock_reconfigured": False,
             "settle_seconds": 0.0,
+            "tile_shutdown_calls": [],
             "tile_reset_calls": [],
         }
         if initialize:
@@ -3207,6 +3208,11 @@ class T510FEngine:
                     f"errors={preserve_errors}; live={clock}"
                 )
             if bool(force_clock_reconfigure) or not bool(clock.get("configured", False)) or status_ref != str(clock_ref):
+                # Match the MTS campaign handoff: quiesce the converters while
+                # their old clocks are still present. Reset after an LMK
+                # interruption alone can leave the DAC restart FSM at state 6.
+                # A failed shutdown must stop here before changing the LMK.
+                clock_recovery["tile_shutdown_calls"] = self.shutdown_all_rfdc_tiles()
                 clock = self.configure_clock(
                     ref=str(clock_ref), profile=str(clock_profile)
                 )

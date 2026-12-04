@@ -815,6 +815,13 @@ module tb_feng_ctrl_axi;
         `TB_CHECK_EQ(independent_last_write,{16'he904,4'hf,32'd1},"PPS address/strobes/data")
         axi_write(16'hea00,32'd0);
         `TB_CHECK_EQ(independent_writes,3,"receiver input configuration routed once")
+        axi_read(16'hed10,rd);
+        `TB_CHECK_EQ(rd,32'h9900_ed10,"integrity magic read uses registered continuous bank")
+        axi_read(32'h8004_ef7c,rd);
+        `TB_CHECK_EQ(rd,32'h9900_ef7c,"integrity final record word read uses absolute address")
+        axi_write_split(32'h8004_ed04,32'd1);
+        `TB_CHECK_EQ(independent_writes,4,"integrity snapshot request routed exactly once")
+        `TB_CHECK_EQ(independent_last_write,{16'hed04,4'hf,32'd1},"integrity snapshot address/strobes/data")
         axi_write(16'he608,32'h1122_3344);
         axi_write_split(16'he714,32'h5566_7788);
         axi_write(32'h8004_e81c,32'h99aa_bbcc,4'h5);

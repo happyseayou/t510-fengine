@@ -25,6 +25,8 @@ pub struct AgentConfig {
     pub helper_path: PathBuf,
     pub helper_pythonpath: PathBuf,
     pub default_bitstream_id: String,
+    #[serde(default)]
+    pub diagnostic_only: bool,
     #[serde(default = "worker_enabled")]
     pub science_worker: bool,
     #[serde(default = "default_configure_timeout")]
@@ -200,7 +202,7 @@ fn validate_mts_qualification(
             }
             Ok(())
         }
-        "qualified" => {
+        "qualified" | "commissioning" => {
             let adc = qualification.mts_adc_target_latency.ok_or_else(|| {
                 format!("bitstream {bitstream_id} reference {reference} has no ADC MTS target")
             })?;
@@ -219,13 +221,14 @@ fn validate_mts_qualification(
                 ("discovery", &campaign.discovery),
                 ("fixed", &campaign.fixed),
             ] {
-                if cycles.rfdc_reset != 20
-                    || cycles.overlay_reload != 10
-                    || cycles.lmk_reload != 10
-                    || cycles.passed != 40
-                {
+                let counts = if qualification.status == "commissioning" {
+                    (2, 2, 2, 6)
+                } else {
+                    (20, 10, 10, 40)
+                };
+                if (cycles.rfdc_reset, cycles.overlay_reload, cycles.lmk_reload, cycles.passed) != counts {
                     return Err(format!(
-                        "bitstream {bitstream_id} reference {reference} {name} campaign must pass the complete 40-cycle matrix"
+                        "bitstream {bitstream_id} reference {reference} {name} campaign counts do not match its explicit qualification scope"
                     ));
                 }
             }
@@ -345,7 +348,13 @@ impl RuntimeConfig {
             for (reference, qualification) in &item.mts_qualifications {
                 validate_mts_qualification(&item.id, reference, qualification)?;
             }
-            if item
+            if config.diagnostic_only {
+                if item.mts_qualifications["onboard_tcxo"].status != "pending"
+                    || item.mts_qualifications["external_10mhz"].status != "commissioning"
+                {
+                    return Err("diagnostic catalog requires pending onboard and fresh external commissioning proof".into());
+                }
+            } else if item
                 .mts_qualifications
                 .get("onboard_tcxo")
                 .is_none_or(|qualification| qualification.status != "qualified")

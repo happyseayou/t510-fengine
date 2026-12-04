@@ -6,9 +6,12 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-SOURCE="${1:?usage: install-on-board.sh STAGED_CURRENT}"
-if [[ "$#" -ne 1 ]]; then
-  echo "usage: install-on-board.sh STAGED_CURRENT" >&2
+SOURCE="${1:?usage: install-on-board.sh STAGED_CURRENT [--diagnostic]}"
+DIAGNOSTIC=false
+if [[ "$#" -eq 2 && "$2" == "--diagnostic" ]]; then
+  DIAGNOSTIC=true
+elif [[ "$#" -ne 1 ]]; then
+  echo "usage: install-on-board.sh STAGED_CURRENT [--diagnostic]" >&2
   exit 2
 fi
 
@@ -39,9 +42,13 @@ test -f "${SOURCE}/deploy/t510-ref-watchdog.service"
 test -f "${SOURCE}/deploy/t510-agent.service.d/center-hub.conf"
 EXPECTED_SHA="$(/usr/local/share/pynq-venv/bin/python3 -c \
   'import json,sys; print(json.load(open(sys.argv[1]))["bitstream_sha256"])' "${METADATA}")"
+VERIFY_SCOPE=(--require-reference onboard_tcxo)
+if [[ "${DIAGNOSTIC}" == true ]]; then
+  VERIFY_SCOPE=(--diagnostic-review "${SOURCE}/config/diagnostic-review.json")
+fi
 /usr/local/share/pynq-venv/bin/python3 "${SOURCE}/scripts/t510_current_release.py" \
   --metadata "${METADATA}" --catalog "${CATALOG}" \
-  --bitstream "${SOURCE}/overlay/t510_fengine.bit" --require-reference onboard_tcxo >/dev/null
+  --bitstream "${SOURCE}/overlay/t510_fengine.bit" "${VERIFY_SCOPE[@]}" >/dev/null
 /usr/local/share/pynq-venv/bin/python3 -c 'import pynq, sys; assert sys.version_info[:2] == (3, 10)'
 free_kib="$(df -Pk /opt | awk 'NR==2 {print $4}')"
 if [[ "${free_kib}" -le 524288 ]]; then
@@ -176,8 +183,13 @@ result = json.load(sys.stdin)["result"]
 entries = result.get("bitstreams", [])
 assert result.get("default_bitstream_id") == "fengine-current"
 assert len(entries) == 1 and entries[0].get("id") == "fengine-current"
-assert entries[0].get("mts_qualifications", {}).get("onboard_tcxo", {}).get("status") == "qualified"
-'
+if sys.argv[1] == "true":
+    assert result.get("diagnostic_only") is True
+    assert entries[0]["mts_qualifications"]["onboard_tcxo"]["status"] == "pending"
+    assert entries[0]["mts_qualifications"]["external_10mhz"]["status"] == "commissioning"
+else:
+    assert entries[0].get("mts_qualifications", {}).get("onboard_tcxo", {}).get("status") == "qualified"
+' "${DIAGNOSTIC}"
 
 trap - ERR
 rm -rf -- "${INSTALL_ROOT}/.current.previous" "${INSTALL_ROOT}/releases"

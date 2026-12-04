@@ -23,7 +23,7 @@ proc ::t510_correction_build::state {new_phase detail} {
     publish $detail
 }
 proc ::t510_correction_build::publish {{detail {}}} {
-    variable root;variable out;variable phase
+    variable root;variable out;variable phase;variable verification_profile
     # Tcl unit peers are not a live GUI. The monitor consumes only these JSON
     # files; it never invokes a tool or becomes another build controller.
     if {![llength [info commands version]]} {return}
@@ -32,12 +32,17 @@ proc ::t510_correction_build::publish {{detail {}}} {
     if {$detail eq {}} {set detail "$phase; synth=$synth_status; impl=$impl_status"}
     exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH /usr/bin/python3 \
         [file join $root scripts t510_gui_task_status.py] --directory $out --phase $phase \
-        --detail $detail --pid [pid] --impl-status $impl_status --synth-status $synth_status
+        --detail $detail --pid [pid] --impl-status $impl_status --synth-status $synth_status --verification-profile $verification_profile
 }
 proc ::t510_correction_build::python {args} {
     variable root
     return [exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH \
         /usr/bin/python3 [file join $root scripts t510_correction_real_ip_check.py] {*}$args]
+}
+proc ::t510_correction_build::diagnostic_python {args} {
+    variable root
+    return [exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH \
+        /usr/bin/python3 [file join $root scripts t510_integrity_diagnostic_check.py] {*}$args]
 }
 proc ::t510_correction_build::unchanged {} {
     variable fingerprint
@@ -150,7 +155,7 @@ proc ::t510_correction_build::prepare_project {} {
     }
 }
 proc ::t510_correction_build::begin_synth {} {
-    variable jobs; variable out
+    variable jobs; variable out; variable verification_profile
     unchanged
     set digital_result [file join $out real-ip digital results.json]
     if {[file exists $digital_result]} {file copy $digital_result [file join $out digital-results.json]}
@@ -164,22 +169,37 @@ proc ::t510_correction_build::begin_synth {} {
         file copy -force $table [file join $init_dir [file tail $table]]
     }
     launch_runs synth_1 -jobs $jobs
-    state synth {real-IP gates PASS; automatic impl_1 through write_bitstream is armed}
+    if {$verification_profile eq "diagnostic"} {
+        state synth {targeted structural gates PASS; numeric qualification pending; automatic impl_1 through write_bitstream is armed}
+    } else {
+        state synth {real-IP gates PASS; automatic impl_1 through write_bitstream is armed}
+    }
 }
 proc ::t510_correction_build::worker_state {} {
     variable out; variable worker_pids; variable verification_profile
     set directory [file join $out real-ip]
     set status_path [file join $directory queue-state.json]
+    if {$verification_profile eq "diagnostic"} {
+        set directory [file join $out quick]
+        set status_path [file join $directory result.json]
+    }
     set status RUNNING
-    if {[file exists $status_path]} {set status [string trim [python --status $directory --profile $verification_profile]]}
+    if {[file exists $status_path]} {
+        if {$verification_profile eq "diagnostic"} {set status [string trim [diagnostic_python --status $directory]]} \
+        else {set status [string trim [python --status $directory --profile $verification_profile]]}
+    }
     if {$status in {PASS FAIL}} {return $status}
     foreach worker $worker_pids {
         if {[catch {exec kill -0 $worker}]} {
             # Re-read after observing process exit: it may have published PASS
             # between the first status read and the liveness check.
             if {[file exists $status_path]} {
-                set status [string trim [python --status $directory --profile $verification_profile]]
+                if {$verification_profile eq "diagnostic"} {set status [string trim [diagnostic_python --status $directory]]} \
+                else {set status [string trim [python --status $directory --profile $verification_profile]]}
                 if {$status in {PASS FAIL}} {return $status}
+            }
+            if {$verification_profile eq "diagnostic"} {
+                error "diagnostic worker exited without a terminal PASS/FAIL state; see quick-driver.log"
             }
             error "real-IP worker exited without a terminal PASS/FAIL state"
         }
@@ -230,7 +250,12 @@ proc ::t510_correction_build::poll {} {
                 set status [worker_state]
                 switch -- $status {
                     PASS {begin_synth}
-                    FAIL {error "validation worker failed; see real-ip/queue-state.json for the failing phase and real-ip-driver.log"}
+                    FAIL {
+                        if {$verification_profile eq "diagnostic"} {
+                            error "diagnostic worker failed; see quick/result.json and quick-driver.log"
+                        }
+                        error "validation worker failed; see real-ip/queue-state.json for the failing phase and real-ip-driver.log"
+                    }
                     RUNNING {}
                     default {error "unexpected real-IP worker state: $status"}
                 }
@@ -268,7 +293,15 @@ proc ::t510_correction_build::poll {} {
 }
 proc ::t510_correction_build::start_validation_worker {} {
     variable root; variable out; variable worker_pids; variable helper_options; variable jobs; variable plan
+    variable verification_profile
     unchanged
+    if {$verification_profile eq "diagnostic"} {
+        set worker_pids [exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH \
+            /usr/bin/python3 -u [file join $root scripts t510_timing_integrity_check.py] \
+            --output [file join $out quick] >[file join $out quick-driver.log] 2>@1 &]
+        state real_ip "diagnostic structural verification; numeric qualification pending; worker=$worker_pids; complete continuation armed; $plan"
+        return
+    }
     set worker_pids [exec /usr/bin/env -u PYTHONHOME -u PYTHONPATH -u LD_LIBRARY_PATH \
         /usr/bin/python3 -u [file join $root scripts t510_correction_real_ip_check.py] \
         {*}$helper_options --output [file join $out real-ip] \
@@ -310,7 +343,7 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
     }
     if {![string is integer -strict $jobs_arg] || $jobs_arg<1} {error "jobs must be positive"}
     if {![string is boolean -strict $run_digital]} {error "run_digital must be boolean"}
-    if {$profile ni {iteration qualification}} {error "profile must be iteration or qualification"}
+    if {$profile ni {iteration qualification diagnostic}} {error "profile must be iteration, qualification or diagnostic"}
     if {$reset_clock ni {paused continuous}} {error "reset_clock must be paused or continuous"}
     if {$reuse_verified ne {} && $run_digital} {error "fresh digital and reused validation are mutually exclusive"}
     set out [file normalize $output]
@@ -321,12 +354,20 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
     set helper_options [list --vivado $vivado_dir --profile $profile --reset-clock $reset_clock]
     if {$run_digital} {lappend helper_options --run-digital} else {lappend helper_options --proof $proof_dir}
     if {$reuse_verified ne {}} {lappend helper_options --reuse-verified [file normalize $reuse_verified]}
-    set ready [python --preflight {*}$helper_options]
+    if {$profile eq "diagnostic"} {
+        if {$run_digital} {set ready [diagnostic_python --preflight --fresh]} \
+        else {set ready [diagnostic_python --preflight --proof $proof_dir]}
+    } else {
+        set ready [python --preflight {*}$helper_options]
+    }
     set fingerprint [python --fingerprint]
     file mkdir $out
     set f [open [file join $out sources.json] w]; puts $f $fingerprint; close $f
     set f [open [file join $out preflight.json] w]; puts $f $ready; close $f
-    if {!$run_digital} {file copy [file join $proof_dir results.json] [file join $out digital-results.json]}
+    if {!$run_digital} {
+        if {$profile eq "diagnostic"} {file copy [file join $proof_dir result.json] [file join $out quick-results.json]} \
+        else {file copy [file join $proof_dir results.json] [file join $out digital-results.json]}
+    }
     set jobs $jobs_arg
     variable queue_started
     set queue_started [clock seconds]
@@ -347,6 +388,9 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
         set plan {re-audit-unchanged-complete-numeric-evidence+fresh-official-model -> synth_1+coefficient/FIFO-RAM+mapped-source-prewarm+phase -> impl_1(area-opt/place/phys_opt/route,unwaived-resource/timing/CASC-31-gates) -> write_bitstream}
     }
     if {[file exists [file join $root config t510 current_build.json]]} {set plan "source-memory-inference -> $plan"}
+    if {$profile eq "diagnostic"} {
+        set plan {source-memory-inference -> targeted-integrity+top-stop/clear-structural-gates -> synth_1+memory/source/resource-gates -> impl_1(opt/place/phys_opt/route,timing/DRC) -> write_bitstream; diagnostic-only; numeric/science qualification pending; no automatic deployment}
+    }
     state prepare "GUI source preparation queued; complete continuation armed; $plan"
     after 1000 [namespace code prepare_and_launch]
 }

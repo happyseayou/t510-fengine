@@ -101,8 +101,10 @@ def register(root, directory, title, kind, plan, scope, *, task_id=None,
         relative = str(directory.relative_to(root))
         prior = next((r for r in registry["tasks"] if r["id"] == task_id), None)
         if prior is not None:
+            if prior['directory'] != relative:
+                raise ValueError("task identity already registered differently")
             existing = read_json(directory / "task.json")
-            if prior["directory"] != relative or any(existing.get(k) != manifest[k]
+            if any(existing.get(k) != manifest[k]
                     for k in ("id", "title", "kind", "scope", "plan")):
                 raise ValueError("task identity already registered differently")
             return existing

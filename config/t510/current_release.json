@@ -2,7 +2,7 @@
   "schema_version": 1,
   "bitstream_id": "fengine-current",
   "core_version": "0x0001003a",
-  "bitstream_sha256": "7ef66a016641d4f9f3e02147f3956287dcb2870d5b3f79ac1032eff30c4c2bee",
+  "bitstream_sha256": "90a1521af19a9f6b0d64c913a5980f1a47d0abb63b02d0e4bf708cdcee3ccb4e",
   "scaling_profile": "qmc16383of8192-pfb16-fft0556-gainq12",
   "pfb_output_shift": 16,
   "coefficient_fraction_bits": 17,
@@ -12,5 +12,10 @@
   "spec_header_version": 6,
   "spec_header_bytes": 256,
   "tracking_format": "T510_MODEL_V2",
-  "source_format": "T510_TONE_SOURCE_V1"
+  "source_format": "T510_TONE_SOURCE_V1",
+  "publication_scope": "diagnostic_only",
+  "verification_profile": "diagnostic",
+  "numeric_qualified": false,
+  "science_qualified": false,
+  "release_qualified": false
 }

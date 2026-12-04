@@ -322,7 +322,10 @@ def _fixed_repeatability(
     *,
     adc_target: int,
     dac_target: int,
+    expected_cycles: int = 40,
 ) -> dict[str, Any]:
+    if expected_cycles <= 0:
+        raise ValueError("expected_cycles must be positive")
     observations: dict[str, list[dict[str, list[int]]]] = {"adc": [], "dac": []}
     errors: list[str] = []
     for row in cycles:
@@ -342,7 +345,7 @@ def _fixed_repeatability(
     targets = {"adc": int(adc_target), "dac": int(dac_target)}
     summary: dict[str, Any] = {}
     for kind, values in observations.items():
-        if len(values) != 40:
+        if len(values) != expected_cycles:
             errors.append(f"{kind.upper()}_REPEATABILITY_CYCLE_COUNT_{len(values)}")
         target = targets[kind]
         quantum = LATENCY_QUANTA[kind]
@@ -649,6 +652,7 @@ def main() -> int:
             result["cycles"],
             adc_target=adc_target,
             dac_target=dac_target,
+            expected_cycles=len(actions),
         )
         if not result["fixed_repeatability"]["ok"]:
             result["errors"].append(

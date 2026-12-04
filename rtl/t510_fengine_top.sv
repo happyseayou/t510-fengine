@@ -164,6 +164,7 @@ module t510_fengine_top (
     wire [1:0]  ctrl_sync_mode;
     wire [1:0]  ctrl_clock_ref;
     wire [31:0] ctrl_sample_rate_hz;
+    wire [1:0] ctrl_science_sample_rate_mode_cfg;
     wire [15:0] ctrl_quant_mode;
     wire [15:0] ctrl_scale_mode;
     wire [31:0] ctrl_scale_id;
@@ -481,6 +482,7 @@ module t510_fengine_top (
     wire independent_wr_en;
     wire [15:0] independent_wr_addr,independent_rd_addr;
     wire [31:0] independent_wr_data;
+    wire [31:0] integrity_rd_data,independent_read_data;
     wire [3:0] independent_wr_strb;
     wire [5:0] receiver_published_gray;
     wire receiver_arm_toggle,receiver_cancel_toggle,receiver_reset_toggle;
@@ -512,6 +514,50 @@ module t510_fengine_top (
     wire [CORRECTION_EXTRA_W-1:0] delayed_spec_extra, corrected_spec_extra;
     wire [CORRECTION_EXTRA_W-1:0] qualified_delayed_extra,source_qualified_extra,guarded_source_extra;
     logic correction_receive_fault;
+    wire [511:0] integrity_adc_record,integrity_coarse_record,integrity_packet_record;
+    wire [511:0] integrity_cdc_record,integrity_fft_record,integrity_pack_record;
+    wire integrity_adc_invalid,integrity_adc_fault,integrity_cdc_invalid,integrity_cdc_fault;
+    wire [CORRECTION_EXTRA_W-1:0] integrity_cmac_extra;
+    logic integrity_epoch_toggle;
+    logic [63:0] integrity_receive_session_seen;
+    (* ASYNC_REG="TRUE" *) logic [2:0] integrity_epoch_sync;
+    logic integrity_epoch_seen;
+    (* ASYNC_REG="TRUE" *) logic [1:0] integrity_rate_meta,integrity_rate_cmac;
+    (* ASYNC_REG="TRUE" *) logic [1:0] integrity_fault_sync,integrity_ack_sync;
+    wire integrity_new_receiver=receiver_context_valid &&
+        receiver_context[63:0]!=integrity_receive_session_seen;
+    wire integrity_new_observation=epoch_reset_pulse || soft_reset_pulse || integrity_new_receiver;
+    wire integrity_new_observation_cmac=integrity_epoch_sync[2]!=integrity_epoch_seen;
+    wire integrity_cmac_current=integrity_ack_sync[1]==integrity_epoch_toggle;
+    always_ff @(posedge clk or negedge rst_n)begin
+        if(!rst_n)begin integrity_epoch_toggle<=0;integrity_fault_sync<=0;integrity_ack_sync<=0;integrity_receive_session_seen<=0;end
+        else begin
+            if(integrity_new_observation)integrity_epoch_toggle<=!integrity_epoch_toggle;
+            if(receiver_context_valid)integrity_receive_session_seen<=receiver_context[63:0];
+            integrity_fault_sync<={integrity_fault_sync[0],integrity_cdc_record[0] ||
+                integrity_fft_record[0] || integrity_pack_record[0]};
+            integrity_ack_sync<={integrity_ack_sync[0],integrity_epoch_seen};
+        end
+    end
+    always_ff @(posedge cmac_tx_clk or negedge cmac_tx_rst_n)begin
+        if(!cmac_tx_rst_n)begin integrity_epoch_sync<=0;integrity_epoch_seen<=0;integrity_rate_meta<=1;integrity_rate_cmac<=1;end
+        else begin
+            integrity_epoch_sync<={integrity_epoch_sync[1:0],integrity_epoch_toggle};
+            integrity_epoch_seen<=integrity_epoch_sync[2];
+            integrity_rate_meta<=ctrl_science_sample_rate_mode_cfg;
+            integrity_rate_cmac<=integrity_rate_meta;
+        end
+    end
+    assign independent_read_data=independent_rd_addr[15:8]>=8'hed &&
+        independent_rd_addr[15:8]<=8'hef ? integrity_rd_data : tracking_rd_data;
+    feng_integrity_registers u_integrity_registers(
+        .ctrl_clk(ctrl_clk),.ctrl_rst_n(ctrl_rst_n),
+        .wr_en(independent_wr_en),.wr_addr(independent_wr_addr),.rd_addr(independent_rd_addr),
+        .wr_data(independent_wr_data),.wr_strb(independent_wr_strb),.rd_data(integrity_rd_data),
+        .adc_clk(clk),.adc_rst_n(rst_n),.cmac_clk(cmac_tx_clk),.cmac_rst_n(cmac_tx_rst_n),
+        .adc_records({integrity_packet_record,integrity_coarse_record,integrity_adc_record}),
+        .cmac_records({integrity_pack_record,integrity_fft_record,integrity_cdc_record}));
+
     logic [31:0] correction_drop_previous;
     wire [CORRECTION_EXTRA_W-1:0] spec_feng_cdc_extra,spec_feng_cmac_extra;
     wire delayed_spec_valid, delayed_spec_ready;
@@ -542,7 +588,9 @@ module t510_fengine_top (
     logic [63:0] source_invalid_start_meta, source_invalid_start_sync, source_invalid_until_meta, source_invalid_until_sync;
     logic [63:0] source_epoch_meta, source_epoch_sync;
     wire binding_fault=tracking_ready && (tracking_source_epoch!=receiver_context[0+:64] || tracking_source_id!=receiver_context[64+:64]);
-    wire science_stop=correction_receive_fault || tracking_expired || tracking_time_invalid || binding_fault ||
+    wire science_stop=correction_receive_fault || integrity_adc_fault || integrity_coarse_record[0] ||
+        integrity_packet_record[0] || (integrity_cmac_current && integrity_fault_sync[1]) ||
+        tracking_expired || tracking_time_invalid || binding_fault ||
         (spec_enable && !context_binding_valid) ||
         (receiver_loopback && (tracking_armed || tracking_active || spec_enable) &&
             (!source_status_fresh || source_fault_sync[0] || source_fault_sync[1] || source_applied_status[196]));
@@ -711,7 +759,6 @@ module t510_fengine_top (
     wire [15:0] pfb_fft_shift_data;
     wire [31:0] pfb_status_data;
     wire [31:0] spec_product_status_flags;
-    wire [1:0] ctrl_science_sample_rate_mode_cfg;
     wire [2:0] ctrl_science_output_mode_cfg;
     wire [31:0] ctrl_time_live_interval_beats;
     (* ASYNC_REG = "TRUE" *) logic        time_multiflow_enable_meta;
@@ -2326,14 +2373,16 @@ module t510_fengine_top (
         .clk(clk),
         .rst_n(rst_n),
         .arm_req(arm_latched),
-        .stop_req(stop_pulse || science_stop_sync[1]),
+        .stop_req(stop_pulse),
         .soft_epoch_req(soft_epoch_pulse),
         .soft_reset_req(soft_reset_pulse),
         .sync_mode(sync_mode),
         .ref_locked(ref_lock_in),
         .rfdc_ready(rfdc_ready_in),
         .pps_in(pps_sync[1]),
-        .sync_error(1'b0),
+        // A terminal science fault must enter ERROR, not STOPPING: ARM may
+        // still be latched and would otherwise start another epoch by itself.
+        .sync_error(science_stop_sync[1]),
         .state(direct_fsm_state),
         .armed(direct_armed),
         .streaming(direct_streaming),
@@ -2350,7 +2399,7 @@ module t510_fengine_top (
         .arm_pulse(scheduled_sync_arm_pulse),
         .abort_pulse(scheduled_sync_abort_pulse),
         .clear_status_pulse(scheduled_sync_clear_status_pulse),
-        .stop_pulse(stop_pulse),
+        .stop_pulse(stop_pulse || science_stop_sync[1]),
         .soft_reset_pulse(soft_reset_pulse),
         .schedule_generation(scheduled_sync_generation),
         .schedule_target_pps_count(scheduled_sync_target_pps_count),
@@ -2543,6 +2592,16 @@ module t510_fengine_top (
         .dropped_monitor_count()
     );
 
+    feng_time_integrity #(.STAGE(0)) u_adc_integrity(
+        .clk(clk),.rst_n(rst_n),.clear(packet_stream_reset_pulse || pfb_clear_pulse),
+        .new_observation(integrity_new_observation),.enable(spec_enable && spec_live_requested_data),
+        .accept(s_axis_adc_tvalid && s_axis_adc_tready),.sample0(s_axis_adc_sample0),.stride(16'd4),
+        .external_fault((s_axis_adc_tvalid && !s_axis_adc_tready) ||
+            science_dropped_beat_count!=correction_drop_previous),
+        .detail({rfdc_active_port_mask,rfdc_current_valid_mask}),.model_id(tracking_id),
+        .receive_session_id(receiver_context[0+:64]),.sync_generation(scheduled_sync_active_generation),
+        .invalid(integrity_adc_invalid),.fault(integrity_adc_fault),.record(integrity_adc_record));
+
     // ADC backpressure or rate-selector loss is terminal, including
     // fixed correction mode. Preserve the fault through STOP until a new epoch.
     always_ff @(posedge clk or negedge rst_n)
@@ -2556,7 +2615,8 @@ module t510_fengine_top (
                 correction_receive_fault<=1;
         end
     assign qualified_delayed_extra={provenance_extra[CORRECTION_EXTRA_W-1:256],
-        correction_receive_fault ? ((provenance_extra[255:224]&~32'd1)|32'd64) : provenance_extra[255:224],
+        correction_receive_fault || integrity_adc_invalid ?
+            ((provenance_extra[255:224]&~32'd1)|32'd64) : provenance_extra[255:224],
         provenance_extra[223:0]};
 
     requantizer #(
@@ -2631,6 +2691,19 @@ module t510_fengine_top (
         .m_axis_tready(spec_feng_cmac_tready)
     );
     assign spec_tready = spec_live_requested_data ? spec_feng_input_cdc_ready : 1'b1;
+    feng_time_integrity #(.STAGE(3)) u_cdc_integrity(
+        .clk(cmac_tx_clk),.rst_n(cmac_tx_rst_n),
+        .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
+        .new_observation(integrity_new_observation_cmac),.enable(spec_enable_cmac),
+        .accept(spec_feng_cmac_tvalid && spec_feng_cmac_tready),.sample0(spec_feng_cmac_sample0),
+        .stride(integrity_rate_cmac==1 ? 16'd8 : 16'd4),.external_fault(1'b0),
+        .detail(spec_feng_cmac_rd_level_words),.model_id(spec_feng_cmac_extra[63:0]),
+        .receive_session_id(spec_feng_cmac_extra[1344+:64]),.sync_generation(64'd0),
+        .invalid(integrity_cdc_invalid),.fault(integrity_cdc_fault),.record(integrity_cdc_record));
+    assign integrity_cmac_extra={spec_feng_cmac_extra[CORRECTION_EXTRA_W-1:256],
+        integrity_cdc_invalid ? ((spec_feng_cmac_extra[255:224]&~32'd1)|32'd64) :
+            spec_feng_cmac_extra[255:224],spec_feng_cmac_extra[223:0]};
+
 
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin correction_rate_meta<=1; correction_rate_mode<=1; end
@@ -2718,6 +2791,7 @@ module t510_fengine_top (
         .m_valid(aligned_ingress_valid),.m_ready(aligned_ingress_ready)
     );
     feng_coarse_delay #(.PREPARED_REFERENCE(1),.EXTRA_W(CORRECTION_EXTRA_W),.STATIC_METADATA(1)) u_correction_delay (
+        .integrity_new_observation(integrity_new_observation),.integrity_record(integrity_coarse_record),
         .clk(clk), .rst_n(rst_n),
         .clear(correction_stream_clear),
         .dynamic_selected(tracking_selected),.dynamic_valid(tracking_ready),.dynamic_extra(tracking_extra),.static_extra(static_extra),
@@ -2760,7 +2834,10 @@ module t510_fengine_top (
         .coeff_active_id(pfb_coeff_active_id),
         .coeff_active_checksum(pfb_coeff_active_checksum),
         .coeff_error_count(pfb_coeff_error_count),
-        .s_axis_extra(spec_feng_cmac_extra), .m_axis_extra(corrected_spec_extra),
+        .s_axis_extra(integrity_cmac_extra), .m_axis_extra(corrected_spec_extra),
+        .integrity_new_observation(integrity_new_observation_cmac),
+        .integrity_frame_stride(integrity_rate_cmac==1 ? 16'd8192 : 16'd4096),
+        .integrity_fft_record(integrity_fft_record),.integrity_pack_record(integrity_pack_record),
         .correction_cfg_clk(ctrl_clk), .correction_coeff_write(correction_coeff_write),
         .correction_coeff_bank(correction_coeff_bank), .correction_coeff_index(correction_coeff_index),
         .correction_coeff_data(correction_coeff_data), .correction_request(correction_request),
@@ -2845,6 +2922,7 @@ module t510_fengine_top (
         .TOKEN_FIFO_DEPTH(64),
         .TOKEN_COUNT_W(7)
     ) u_spec_udp_cmac512 (
+        .integrity_new_observation(integrity_new_observation),.integrity_record(integrity_packet_record),
         .correction_extra(pfb_spec_sideband[192+:512]),.independent_extra(pfb_spec_sideband[704+:512]),
         .s_clk(clk),
         .s_rst_n(rst_n),
@@ -3138,7 +3216,7 @@ module t510_fengine_top (
         .tracking_wr_strb(tracking_wr_strb), .tracking_rd_addr(tracking_rd_addr), .tracking_rd_data(tracking_rd_data),
         .independent_wr_en(independent_wr_en),.independent_wr_addr(independent_wr_addr),
         .independent_wr_data(independent_wr_data),.independent_wr_strb(independent_wr_strb),
-        .independent_rd_addr(independent_rd_addr),.independent_rd_data(tracking_rd_data),
+        .independent_rd_addr(independent_rd_addr),.independent_rd_data(independent_read_data),
         .source_wr_en(source_wr_en), .source_wr_addr(source_wr_addr), .source_wr_data(source_wr_data),
         .source_wr_strb(source_wr_strb), .source_rd_addr(source_rd_addr), .source_rd_data(source_rd_data),
         .capture_wr_en(capture_wr_en), .capture_wr_addr(capture_wr_addr), .capture_wr_data(capture_wr_data),

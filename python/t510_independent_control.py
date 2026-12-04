@@ -29,9 +29,11 @@ def receipt(path,operation_id):
 
 def capability(core):
     from pathlib import Path
+    from .t510_integrity import capability as integrity_capability
     contracts_sha256=hashlib.sha256((Path(__file__).resolve().parents[1]/'config/contracts/current.json').read_bytes()).hexdigest()
     return {'supported':int(core.ctrl.read(0))==CORE,'data_origin':'hardware','component_contracts_sha256':contracts_sha256,'format':FORMAT,'queue_capacity':32,'segment_ticks':'640000000','descriptor_words':80,'independent_consumers':True,'operation_receipts':True,'lifecycle_receipts':True,'http_disconnect_preserves_execution':True,
         'protocol_version':6,'header_bytes':256,'time_kinds':['relative','simulated'],'real_utc_qualified':False,
+        'integrity_diagnostics':integrity_capability(core),
         'common_time':{'schema':'t510.time-evidence.v1','path':'/api/v2/time/evidence','real_multiboard_qualified':False,'qualification_state':'UNQUALIFIED','tai_mapping_write_supported':False},
         'routing':{'path':'/api/v2/routing','schema':'t510.routing.v1','all_spec_blocks_required':True,'frequency_selection':'receiver_only'},
         'actual_output_identity':{'transport':'SPEC_V6','effective_sample0_available_before_output':False,'register_context_is_output_proof':False,

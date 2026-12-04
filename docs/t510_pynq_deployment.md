@@ -231,6 +231,39 @@ curl -fsS http://127.0.0.1:8010/api/v2/bitstreams | python3 -m json.tool
 
 ## 9. 每块板首次CONFIGURE
 
+### 192.168.100.130 的板级启动配置
+
+2026-12-03 部署的第二块板使用与 117 相同的 current。管理口 `eth0` 的
+`hwaddress ether b2:6e:21:6b:d4:1f` 已写入 interfaces.d，IP 由 DHCP 保留为
+`192.168.100.130`。根分区 `/dev/mmcblk1p2` 已扩至设备末尾，文件系统约 29 GiB。
+板号为 130，科学数据源 IP/MAC 为 `10.0.1.130` / `02:00:00:00:00:82`；这些是板内
+初始化身份，尚未完成多板接收端分配。不得直接与 117 同时向示例接收端口打流。
+
+该板 full CONFIGURE 在重写 LMK 后出现 DAC tile 0 restart state 6 超时；当前采用
+已有的时钟 bootstrap 与 `clock_preserving` CONFIGURE 路径，不修改固定 MTS target。
+板端保存的 `/home/xilinx/t510-configure.json` 使用板载 TCXO、160 MS/s、200 MHz、
+`time_only`，并设置 `update_mode=clock_preserving`、`receiver_stream_accepting=false`。
+每次系统重启后，在确认该板停流、没有其他控制者操作时执行以下板端命令：
+
+```bash
+sudo systemctl stop t510-agent t510-ref-watchdog
+sudo env XILINX_XRT=/usr PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/t510-agent/current \
+  /usr/local/share/pynq-venv/bin/python3 \
+  /opt/t510-agent/current/scripts/t510_clock_bootstrap.py \
+  --output /home/xilinx/t510-clock-bootstrap.json
+# 上一步必须成功且输出 status=PASS；失败时保留服务停止状态并检查现场。
+sudo systemctl start t510-ref-watchdog t510-agent
+curl --fail-with-body --max-time 190 -H 'Content-Type: application/json' \
+  --data-binary @/home/xilinx/t510-configure.json \
+  http://127.0.0.1:8010/api/v2/configure
+```
+
+服务自启不等于 FPGA 自动初始化。该步骤保持 science 停流、DAC 输出关闭；
+full CONFIGURE 的复位问题仍待独立修复，断电冷启动及多板科学资格不由本次验收覆盖。
+本次证据保存在 `build/board/latest/evidence/board-130-setup/`。
+
+### 通用 CONFIGURE 参数与检查
+
 以 `config/t510/configure_160_time_only.example.json` 为模板，为每块板设置：
 
 - 唯一 `board_id`；

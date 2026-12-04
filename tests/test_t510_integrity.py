@@ -1,0 +1,91 @@
+import unittest
+from types import SimpleNamespace
+from python import t510_integrity as integrity
+
+
+class Registers:
+    def __init__(self):
+        self.values = {integrity.BASE: 2, integrity.BASE+8: 0,
+                       integrity.BASE+12: 0, integrity.BASE+16: integrity.MAGIC,
+                       integrity.BASE+20: 1, integrity.BASE+24: 6,
+                       integrity.BASE+28: 64, integrity.BASE+32: 7}
+        self.writes = []
+        self.acknowledge = True
+
+    def read(self, address):
+        return self.values.get(address, 0)
+
+    def write(self, address, value):
+        self.writes.append((address, value))
+        self.values[integrity.BASE+8] += 1
+        self.values[integrity.BASE] = 2 if self.acknowledge else 1
+
+
+class IntegrityTests(unittest.TestCase):
+    def test_first_fault_has_exact_uint64_identity_and_no_science_approval(self):
+        c = Registers()
+        value = 2**63+12345
+        words = [1 | (1 << 8) | (3 << 16), 17, 4, 0,
+                 value & 0xffffffff, value >> 32,
+                 (value+40960) & 0xffffffff, (value+40960) >> 32,
+                 3, 0x89abcdef, 0x12345678, 9, 0, 15, 0, 0]
+        for w, word in enumerate(words):
+            c.values[integrity.RECORD_BASE+3*64+w*4] = word
+        result = integrity.snapshot(SimpleNamespace(ctrl=c))
+        self.assertEqual(result["state"], "FAULT")
+        self.assertFalse(result["science_qualified"])
+        record = result["records"][3]
+        self.assertEqual(record["expected_sample0"], str(value))
+        self.assertEqual(record["actual_sample0"], str(value+40960))
+        self.assertEqual(record["model_id"], str(0x1234567889abcdef))
+        self.assertEqual(c.writes, [(integrity.BASE+4, 1)])
+
+    def test_unsupported_firmware_does_not_write(self):
+        c = Registers(); c.values[integrity.BASE+16] = 0
+        result = integrity.snapshot(SimpleNamespace(ctrl=c))
+        self.assertEqual(result["state"], "UNSUPPORTED")
+        self.assertEqual(c.writes, [])
+
+    def test_wrong_version_or_geometry_rejected_before_request(self):
+        for offset in (20, 24, 28, 32):
+            c = Registers(); c.values[integrity.BASE+offset] = 99
+            with self.assertRaisesRegex(RuntimeError, "contract mismatch"):
+                integrity.snapshot(SimpleNamespace(ctrl=c))
+            self.assertEqual(c.writes, [])
+
+    def test_timeout_retains_request_and_next_read_does_not_resubmit(self):
+        c = Registers(); c.acknowledge = False
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "request retained"):
+                integrity.snapshot(SimpleNamespace(ctrl=c), timeout=0)
+        self.assertEqual(c.writes, [(integrity.BASE+4, 1)])
+        c.values[integrity.BASE] = 1
+        original_read = c.read
+        polls = 0
+
+        def completing_read(address):
+            nonlocal polls
+            if address == integrity.BASE:
+                polls += 1
+                if polls >= 2:
+                    c.values[integrity.BASE] = 2
+            return original_read(address)
+
+        c.read = completing_read
+        result = integrity.snapshot(SimpleNamespace(ctrl=c))
+        self.assertTrue(result["reconciled_pending_request"])
+        self.assertEqual(result["snapshot_sequence"], "1")
+        self.assertEqual(c.writes, [(integrity.BASE+4, 1)])
+
+    def test_unknown_cause_stage_and_overflow_are_rejected(self):
+        for status in (1 | (99 << 8), 1 | (1 << 8) | (5 << 16)):
+            with self.assertRaises(ValueError):
+                integrity.decode_record([status]+[0]*15, 0)
+        c = Registers(); c.values[integrity.BASE+8] = 0xffffffff
+        with self.assertRaisesRegex(RuntimeError, "sequence exhausted"):
+            integrity.snapshot(SimpleNamespace(ctrl=c))
+        self.assertEqual(c.writes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

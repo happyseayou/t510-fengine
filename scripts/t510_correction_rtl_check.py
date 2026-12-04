@@ -20,7 +20,8 @@ BENCHES = ['tb_axi4_to_axil_bridge', 'tb_t510_fengine_top_smoke',
            'tb_feng_ctrl_axi', 'tb_pfb_channelizer', 'tb_fengine_correction_startup',
            'tb_science_aa_dsp','tb_science_aa_exact','tb_science_rate_selector',
            'tb_axis_sideband_async_fifo_banked','tb_axis_spec_descriptor_fifo',
-                'tb_cmac_reset_tree','tb_coarse_metadata_pipeline','tb_axis_correction_descriptor_fifo','tb_receive_domain_crossing']
+                'tb_cmac_reset_tree','tb_coarse_metadata_pipeline','tb_axis_correction_descriptor_fifo','tb_receive_domain_crossing',
+                'tb_feng_integrity','tb_feng_output_reservation','tb_coarse_data_time_gap','tb_spec_packet_integrity','tb_spec_timing_integrity']
 
 
 def run(vivado, output, selected=None, top_load='bus'):
@@ -77,6 +78,7 @@ def run(vivado, output, selected=None, top_load='bus'):
         if bench=='tb_t510_fengine_top_smoke':
             for name,argument,marker in (
                     ('top-time-context','TIME_CONTEXT_ONLY','tb_t510_fengine_top_time_context'),
+                    ('top-integrity-control','INTEGRITY_CONTROL_ONLY','tb_t510_fengine_top_integrity_control'),
                     ('top-coarse-context','COARSE_CONTEXT_ONLY','tb_t510_fengine_top_coarse_context')):
                 text=execute(name+'-simulate',['xsim',bench,'-runall','-testplusarg',argument])
                 if 'PASS: '+marker not in text:

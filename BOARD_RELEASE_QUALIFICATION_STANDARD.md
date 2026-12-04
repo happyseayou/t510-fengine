@@ -28,3 +28,21 @@ python3 scripts/t510_release_qualification.py --reference external_10mhz --dry-r
 
 发布遵循 current-only 和 fix-forward：接收机先用 `scripts/t510_publish_receiver.sh`，板端再用
 `scripts/t510_publish_board.sh`；交换后失败时保留新 current、停止服务和保存证据，不恢复旧版。
+
+## 显式诊断用途
+
+用户授权的短诊断使用独立的`diagnostic_only`合同，不授予数值、MTS完整资格或科学资格。
+必须先审查当前GUI构建的全部11项结构检查、时序、布线、DRC及导出SHA，并在软件包中携带
+与固件SHA匹配的`config/diagnostic-review.json`。新固件不得继承原固件的MTS资格或校准基线。
+
+每块板先针对新SHA完成外部10MHz的短discovery/fixed各6次（RFDC、overlay、LMK各2次），
+由标准finalizer写入`external_10mhz=commissioning`；板载参考仍为`pending`。
+多板可在同一阶段并行，任一失败不提交后续阶段。安装时必须显式传入：
+
+```bash
+install-on-board.sh STAGED_CURRENT --diagnostic
+```
+
+安装器校验物理审查、SHA、明确诊断范围及新短MTS证据；Agent单独验证完整campaign合同。
+API公开`diagnostic_only=true`，CONFIGURE仍须显式`allow_mts_commissioning=true`，且只允许已有短证据的外部参考。
+普通发布入口继续要求完整资格，不能将诊断固件作为已验收版本安装。

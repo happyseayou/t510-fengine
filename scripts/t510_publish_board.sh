@@ -10,6 +10,7 @@ REMOTE_STAGE="/home/xilinx/.cache/t510/latest"
 CATALOG="${ROOT}/config/t510/config.example.json"
 METADATA="${ROOT}/config/t510/current_release.json"
 OVERLAY_DIR="${T510_OVERLAY_DIR:-${ROOT}/overlay}"
+DIAGNOSTIC_REVIEW="${T510_DIAGNOSTIC_REVIEW:-}"
 
 case "${MODE}" in
   --build-only|--install) ;;
@@ -29,6 +30,10 @@ fi
 python3 "${ROOT}/scripts/t510_current_release.py" "${VERIFY_ARGS[@]}" >/dev/null
 python3 "${ROOT}/scripts/t510_runtime_identity.py" --python-root "${ROOT}" --metadata "${METADATA}" >/dev/null
 EXPECTED_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["bitstream_sha256"])' "${METADATA}")"
+if [[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("publication_scope", ""))' "${METADATA}")" == "diagnostic_only" ]]; then
+  test -n "${DIAGNOSTIC_REVIEW}"
+  test -f "${DIAGNOSTIC_REVIEW}"
+fi
 
 if ! command -v zig >/dev/null 2>&1; then
   CARGO_ZIGBUILD_ZIG_PATH="$(
@@ -58,7 +63,7 @@ install -m 0644 "${ROOT}/python/t510_fengine.py" "${STAGE}/python/t510_fengine.p
 install -m 0644 "${ROOT}/python/t510_scaling.py" "${STAGE}/python/t510_scaling.py"
 install -m 0644 "${ROOT}/python/t510_gain.py" "${STAGE}/python/t510_gain.py"
 install -m 0644 "${ROOT}/python/t510_correction.py" "${STAGE}/python/t510_correction.py"
-for module in t510_core_contract t510_science_wire t510_science_control t510_time_mapping t510_science_source t510_science_worker t510_independent_control t510_session t510_time_contract t510_routing; do
+for module in t510_core_contract t510_science_wire t510_science_control t510_time_mapping t510_science_source t510_science_worker t510_independent_control t510_session t510_time_contract t510_routing t510_integrity; do
   install -m 0644 "${ROOT}/python/${module}.py" "${STAGE}/python/${module}.py"
 done
 install -m 0644 "${ROOT}/python/t510_mts_target.py" "${STAGE}/python/t510_mts_target.py"
@@ -70,6 +75,9 @@ install -m 0644 "${OVERLAY_DIR}/t510_fengine.tcl" "${STAGE}/overlay/t510_fengine
 install -m 0644 "${OVERLAY_DIR}/t510_fengine.manifest.txt" "${STAGE}/overlay/t510_fengine.manifest.txt"
 install -m 0644 "${CATALOG}" "${STAGE}/config/config.example.json"
 install -m 0644 "${METADATA}" "${STAGE}/config/current_release.json"
+if [[ -n "${DIAGNOSTIC_REVIEW}" ]]; then
+  install -m 0644 "${DIAGNOSTIC_REVIEW}" "${STAGE}/config/diagnostic-review.json"
+fi
 install -m 0644 "${ROOT}/config/contracts/current.json" "${STAGE}/config/contracts/current.json"
 install -m 0644 "${ROOT}/config/t510/qualification-template.json" "${STAGE}/config/qualification-template.json"
 install -m 0755 "${ROOT}/scripts/t510_current_release.py" "${STAGE}/scripts/t510_current_release.py"

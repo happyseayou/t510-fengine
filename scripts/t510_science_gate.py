@@ -152,7 +152,7 @@ def run(output,rtl_only=False):
                 'tests.test_t510_science_bridge','tests.test_t510_correction','tests.test_t510_correction_hardware',
                 'tests.test_t510_correction_packets','tests.test_t510_gain','tests.test_t510_scaling',
                 'tests.test_t510_control','tests.test_t510_release_qualification','tests.test_t510_correction_build_queue',
-                'tests.test_t510_timing_gate','tests.test_t510_artifacts','tests.test_t510_correction_memory','tests.test_t510_cascade','tests.test_t510_time_mapping_axis','tests.test_t510_science_journal','-v'])
+                'tests.test_t510_timing_gate','tests.test_t510_artifacts','tests.test_t510_correction_memory','tests.test_t510_cascade','tests.test_t510_time_mapping_axis','tests.test_t510_science_journal','tests.test_t510_integrity','-v'])
             execute('hub-python',[hub_python,'-m','unittest','discover','-s','science/tests','-v'],HUB)
             execute('hub-rust',['cargo','test','-p','center-hub','-p','center-hub-protocol','-p','processor-agent'],HUB)
             execute('hub-web-tests',['npm','test'],HUB/'web')
@@ -188,6 +188,8 @@ def run(output,rtl_only=False):
             'tb_pfb_credit_queue':['pfb_channelizer.sv'],
         }
         for top,files in benches.items():
+            if any(name in files for name in ('fengine_correction.sv','pfb_channelizer.sv')):
+                files=['fengine_integrity.sv',*files]
             # AA primitive-free model is an additional arithmetic check. The
             # complete XSim digital gate also runs the actual DSP48E2 branch.
             execute(top+'-compile',[compiler,'-B',base,'-g2012','-DT510_SIM_AA_MODEL','-s',top,'-o',output/(top+'.vvp'),
