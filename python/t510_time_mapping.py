@@ -74,6 +74,8 @@ def qualify(captures, chain_identity):
     # over independently cabled channels.
     if captures[0]['channels'][0]['adc']!=captures[1]['channels'][0]['adc']:
         raise ValueError('time mapping reference input changed')
+    if captures[0]['channels'][0].get('dac',captures[0]['channels'][0]['adc'])!=captures[1]['channels'][0].get('dac',captures[1]['channels'][0]['adc']):
+        raise ValueError('time mapping reference DAC changed')
     second=estimates[1][0]
     if abs(first['raw_offset_ticks']-second['raw_offset_ticks'])>.25:
         raise ValueError('time mapping did not repeat within a quarter raw sample')
@@ -82,7 +84,7 @@ def qualify(captures, chain_identity):
     if uncertainty>4: raise ValueError('combined mapping uncertainty exceeds four ticks')
     record=dict(format=MAPPING_FORMAT,correlation_basis=CORRELATION_BASIS,marker_id='PRBS15-x15-x14-1-seed32767-chip8-v1',capture_ids=[c['capture_id'] for c in captures],
                 source_epoch=captures[0]['source_epoch'],chain_identity=chain_identity,
-                reference_adc=captures[0]['channels'][0]['adc'],source_to_adc_ticks=str(code),
+                reference_adc=captures[0]['channels'][0]['adc'],reference_dac=captures[0]['channels'][0].get('dac',captures[0]['channels'][0]['adc']),source_to_adc_ticks=str(code),
                 uncertainty_ticks=uncertainty,estimates=estimates,
                 scope='slow_model_time_only',visibility_baseline_transferred=False)
     digest=hashlib.sha256(json.dumps(record,sort_keys=True,separators=(',',':')).encode()).hexdigest()

@@ -266,22 +266,22 @@ def capture(core, body, state, journal_path):
     result=dict(format='T510_TIMING_CAPTURE_V1',capture_id=body['operation_id'],source_epoch=source['source_epoch'],
                 kind='phase_coded_tone' if source['marker_active'] else 'tone',marker_id=MARKER_ID,iq_mode=(source['flags']>>2)&3,
                 chain_identity=identity,source=source,channels=[])
-    for adc in body['channels']:
+    for dac,adc in zip(body.get('dac_channels',body['channels']),body['channels']):
         if int(c.read(CAPTURE+8))&1: raise RuntimeError('previous diagnostic capture still busy; reconcile it first')
         capture_errors=int(c.read(CAPTURE+12))
-        c.write(CAPTURE+16,adc);c.write(CAPTURE+20,adc);c.write(CAPTURE+24,body['samples']//4)
+        c.write(CAPTURE+16,dac);c.write(CAPTURE+20,adc);c.write(CAPTURE+24,body['samples']//4)
         c.write(CAPTURE+4,1)
         deadline=time.monotonic()+2
         while int(c.read(CAPTURE+8))&1:
             if time.monotonic()>deadline: raise RuntimeError('timing capture timeout; hardware evidence retained')
             time.sleep(.001)
         if int(c.read(CAPTURE+8))&12: raise RuntimeError('DAC/ADC capture data-time discontinuity')
-        if (int(c.read(CAPTURE+12))!=capture_errors or int(c.read(CAPTURE+16))!=adc or
+        if (int(c.read(CAPTURE+12))!=capture_errors or int(c.read(CAPTURE+16))!=dac or
                 int(c.read(CAPTURE+20))!=adc or int(c.read(CAPTURE+24))*4!=body['samples']):
             raise RuntimeError('capture command rejected or readback belongs to another capture')
         if int(c.read(CAPTURE+56))*4!=body['samples'] or int(c.read(CAPTURE+60))*4!=body['samples']:
             raise RuntimeError('short timing capture')
-        row=dict(adc=adc,dac_sample0=str(read_u64(c,CAPTURE+40)),adc_sample0=str(read_u64(c,CAPTURE+48)),dac_iq=[],adc_iq=[])
+        row=dict(adc=adc,dac=dac,dac_sample0=str(read_u64(c,CAPTURE+40)),adc_sample0=str(read_u64(c,CAPTURE+48)),dac_iq=[],adc_iq=[])
         for i in range(body['samples']):
             c.write(CAPTURE+28,i)
             for field,address in [('dac_iq',CAPTURE+32),('adc_iq',CAPTURE+36)]:
@@ -347,9 +347,12 @@ def execute(core, journal_path, action, body):
         queue=independent_status(core,'source')
         if queue['armed'] or queue['active']:raise RuntimeError('marker requires source model stopped')
     elif action=='timing-capture':
-        if set(body)!=envelope|{'channels','samples'}: raise ValueError('invalid timing capture fields')
+        if set(body) not in (envelope|{'channels','samples'},envelope|{'channels','dac_channels','samples'}): raise ValueError('invalid timing capture fields')
         if not isinstance(body['channels'],list) or not 1<=len(body['channels'])<=8 or len(set(body['channels']))!=len(body['channels']) or any(type(v)is not int or not 0<=v<8 for v in body['channels']):
             raise ValueError('capture channels must be 1..8 distinct ADC indices')
+        dacs=body.get('dac_channels',body['channels'])
+        if not isinstance(dacs,list) or len(dacs)!=len(body['channels']) or any(type(v)is not int or not 0<=v<8 for v in dacs):
+            raise ValueError('one valid DAC index per captured ADC required')
         if type(body['samples'])is not int or not 4<=body['samples']<=4096 or body['samples']%4: raise ValueError('capture size must be 4..4096, multiple of four')
     elif action=='timing-qualify':
         if set(body)!=envelope|{'capture_ids','expected_source_epoch'}: raise ValueError('invalid timing qualification fields')

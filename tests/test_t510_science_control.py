@@ -265,6 +265,18 @@ class ScienceControlTransactions(unittest.TestCase):
         raw=Path(result["evidence_path"]).read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(),result["sha256"])
 
+    def test_capture_independent_dac_adc_selection(self):
+        result=control.execute(self.core,self.journal,"timing-capture",dict(envelope(),channels=[0],dac_channels=[4],samples=4))
+        self.assertEqual((result['channels'][0]['dac'],result['channels'][0]['adc']),(4,0))
+        self.assertIn((C+16,4),self.mmio.writes)
+        self.assertIn((C+20,0),self.mmio.writes)
+
+    def test_capture_bad_dac_selection_rejected_before_mmio(self):
+        for dacs in ([],[8],[True],[4,5]):
+            with self.assertRaises(ValueError):
+                control.execute(self.core,self.journal,"timing-capture",dict(envelope(),channels=[0],dac_channels=dacs,samples=4))
+        self.assertFalse([(a,v) for a,v in self.mmio.writes if C<=a<C+256])
+
 
     def fixtures(self):
         from python.t510_science_source import prbs15
