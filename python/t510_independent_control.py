@@ -36,6 +36,7 @@ def capability(core):
         'integrity_diagnostics':integrity_capability(core),
         'common_time':{'schema':'t510.time-evidence.v1','path':'/api/v2/time/evidence','real_multiboard_qualified':False,'qualification_state':'UNQUALIFIED','tai_mapping_write_supported':False},
         'routing':{'path':'/api/v2/routing','schema':'t510.routing.v1','all_spec_blocks_required':True,'frequency_selection':'receiver_only'},
+        'flow_routing':{'path':'/api/v2/routing/flows','schema':'t510.flow-routing.v1'},
         'actual_output_identity':{'transport':'SPEC_V6','effective_sample0_available_before_output':False,'register_context_is_output_proof':False,
             'configuration_readback_path':'/api/v2/status','configuration_readback_field':'spec_output_configuration'}}
 

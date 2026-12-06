@@ -3997,11 +3997,29 @@ def _independent_operation(request,action):
 
 _INDEPENDENT_READS={'independent-capabilities','independent-receiver-status','independent-source-status','independent-receiver-configuration','independent-pps-status'}
 _INDEPENDENT_WRITES={f'independent-{kind}-{action}' for kind in ('receiver','source') for action in ('load','commit','cancel','reset')}|{'independent-receiver-configure','independent-source-configure','independent-source-prepare'}
+_FLOW_ROUTING_CONFIGURE = 'flow-routing-configure'
 
 def _routing_operation(request, write):
     from python import t510_routing
     core = _controller(request).require_core()
     return t510_routing.apply(core, _body(request)) if write else t510_routing.read(core)
+
+
+class FlowRoutingRejected(HelperError):
+    def __init__(self, message):
+        super().__init__('FLOW_ROUTING_CONFLICT', message, exit_code=EXIT_STATE_CONFLICT)
+
+
+def _flow_routing_operation(request, write):
+    from python import t510_routing
+    core = _controller(request).require_core()
+    if not write:
+        return t510_routing.read_flows(core)
+    try:
+        plan = t510_routing.prepare_flows(core, _body(request))
+    except t510_routing.RoutingConflict as exc:
+        raise FlowRoutingRejected(str(exc)) from exc
+    return t510_routing.apply_flows(core, *plan)
 
 
 def _time_evidence(request):
@@ -4040,10 +4058,17 @@ def _science_operation_status(request):
     if 'action' in record: receipt['action'] = record['action']
     if record['state'] == 'DONE':
         receipt['result'] = science.operation_result(path, record)
+    elif record.get('command') == _FLOW_ROUTING_CONFIGURE:
+        # The shared lock excludes a live writer during receipt reads.
+        if receipt['state'] == 'MUTATING':
+            receipt['state'] = 'UNKNOWN'
+        receipt['request'] = record['request']
+        if 'error' in record:
+            receipt['error'] = record['error']
     return receipt
 
 
-_SCIENCE_READS = {'integrity-status', 'routing-status', 'time-evidence', 'science-operation-status', 'status', 'correction-status', 'gain-status', 'calibration-status',
+_SCIENCE_READS = {'integrity-status', 'routing-status', 'flow-routing-status', 'time-evidence', 'science-operation-status', 'status', 'correction-status', 'gain-status', 'calibration-status',
     'ocb1-status', 'clock-diagnostic-status', 'output-load-status', 'rfdc-power-status',
     'sync-status', 'science-status', 'tracking-status', 'source-status', 'timing-status'} | _INDEPENDENT_READS
 _SCIENCE_WRITES = {'tracking-load', 'tracking-commit', 'tracking-cancel',
@@ -4061,70 +4086,119 @@ def _science_dispatch(command, request):
     from python import t510_science_control as science
     context = request.get('science_context')
     body = _body(request)
-    if command == 'routing-configure':
+    flow_write = command == _FLOW_ROUTING_CONFIGURE
+    routing_write = flow_write or command == 'routing-configure'
+    if routing_write:
         import uuid
         from python.t510_routing import validate
         if context is None:
             raise HelperError('SCIENCE_OWNER_REQUIRED', 'routing changes require all four X-Science owner and operation headers', exit_code=EXIT_STATE_CONFLICT)
-        validate(body)
-        if str(uuid.UUID(context['operation_id'])) != context['operation_id']:
+        validate(body, flows=flow_write)
+        operation_id = context.get('operation_id')
+        if not isinstance(operation_id, str) or str(uuid.UUID(operation_id)) != operation_id:
             raise ValueError('routing operation requires a canonical UUID')
+
     keys = ('owner_id', 'owner_generation', 'observation_id')
-    # An independent source and receiver share instrument ownership, not a
-    # lifecycle. Protect both from unowned legacy reset/configure/STOP calls.
-    for queue_kind in ('receiver','source'):
-        other=science.load(_independent_path(queue_kind))
-        if command == 'routing-configure' and other.get('state') in ('STARTED','MUTATING','UNKNOWN','FAULT'):
-            raise HelperError('SCIENCE_RECONCILIATION_REQUIRED', 'independent queue has an unresolved operation; reconcile before routing changes', exit_code=EXIT_STATE_CONFLICT)
-        if other.get('owner') is not None and other.get('state')!='IDLE':
-            expected={k:other['owner'].get(k) for k in keys}
-            supplied={k:context.get(k) for k in keys} if context else ({k:body.get(k) for k in keys} if command in _INDEPENDENT_WRITES else None)
-            if supplied!=expected:raise HelperError('SCIENCE_OWNED','independent instrument session belongs to another controller',exit_code=EXIT_STATE_CONFLICT)
+    owner = {k: context.get(k) for k in keys} if context else None
+    operation_id = context.get('operation_id') if context else None
+    path = _science_path()
+    journal = science.load(path)
+    records = journal.get('legacy_operations', {})
+    previous = records.get(operation_id) if isinstance(operation_id, str) else None
+
+    # A submitted flow request can retrieve its exact receipt after the
+    # instrument changes hands. New writes still pass both ownership fences.
+    lookup_flow = flow_write and previous is not None
+    if not lookup_flow:
+        for queue_kind in ('receiver', 'source'):
+            other = science.load(_independent_path(queue_kind))
+            if flow_write and operation_id in other.get('operations', {}):
+                raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to an independent journal', exit_code=EXIT_STATE_CONFLICT)
+            if routing_write and other.get('state') in ('STARTED', 'MUTATING', 'UNKNOWN', 'FAULT'):
+                raise HelperError('SCIENCE_RECONCILIATION_REQUIRED', 'independent queue has an unresolved operation; reconcile before routing changes', exit_code=EXIT_STATE_CONFLICT)
+            if other.get('owner') is not None and other.get('state') != 'IDLE':
+                expected = {k: other['owner'].get(k) for k in keys}
+                supplied = owner
+                if not context and command in _INDEPENDENT_WRITES:
+                    supplied = {k: body.get(k) for k in keys}
+                if supplied != expected:
+                    raise HelperError('SCIENCE_OWNED', 'independent instrument session belongs to another controller', exit_code=EXIT_STATE_CONFLICT)
+
     if command in _SCIENCE_WRITES:
         claimed = {k: body.get(k) for k in (*keys, 'operation_id')}
         if context is not None and claimed != context:
             raise HelperError('SCIENCE_OWNER_MISMATCH', 'HTTP owner context differs from body', exit_code=EXIT_STATE_CONFLICT)
+        claimed_id = claimed['operation_id']
+        if isinstance(claimed_id, str) and records.get(claimed_id, {}).get('command') == _FLOW_ROUTING_CONFIGURE:
+            raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to a flow routing request', exit_code=EXIT_STATE_CONFLICT)
+        if journal.get('flow_routing_operation') is not None and journal.get('owner') is not None:
+            if {k: claimed[k] for k in keys} != journal['owner']:
+                raise HelperError('SCIENCE_OWNED', 'flow routing belongs to another controller', exit_code=EXIT_STATE_CONFLICT)
+            if journal['state'] in ('MUTATING', 'UNKNOWN', 'FAULT'):
+                raise HelperError('SCIENCE_RECONCILIATION_REQUIRED', 'reconcile the original flow routing operation before another mutation', exit_code=EXIT_STATE_CONFLICT)
         return COMMANDS[command](request)
-    journal = science.load(_science_path())
-    owner = {k: context.get(k) for k in keys} if context else None
-    if journal.get('owner') is not None and owner != journal['owner']:
+
+    if not lookup_flow and journal.get('owner') is not None and owner != journal['owner']:
         raise HelperError('SCIENCE_OWNED', 'hardware belongs to another science observation', exit_code=EXIT_STATE_CONFLICT)
     if context is None:
         return COMMANDS[command](request)
     for k in (*keys, 'operation_id'):
         if not isinstance(context.get(k), str) or not 1 <= len(context[k]) <= 160:
             raise ValueError('invalid science context ' + k)
-    generation=context['owner_generation']
-    if not generation.isdigit() or str(int(generation))!=generation or not 0<int(generation)<1<<64:
+    generation = context['owner_generation']
+    if not generation.isdigit() or str(int(generation)) != generation or not 0 < int(generation) < 1 << 64:
         raise ValueError('invalid owner generation')
-    digest=hashlib.sha256(science.canonical({'command':command,'body':body,'owner':owner}).encode()).hexdigest()
-    records=journal.setdefault('legacy_operations', {})
-    previous=records.get(context['operation_id'])
+    intent = {'command': command, 'body': body, 'owner': owner}
+    digest = hashlib.sha256(science.canonical(intent).encode()).hexdigest()
     if previous:
-        if previous['sha256']!=digest: raise HelperError('OPERATION_CONFLICT','operation ID reused with different request',exit_code=EXIT_STATE_CONFLICT)
-        if previous['state']=='DONE': return science.operation_result(_science_path(), previous)
+        if previous['sha256'] != digest:
+            raise HelperError('OPERATION_CONFLICT', 'operation ID reused with different request', exit_code=EXIT_STATE_CONFLICT)
+        if previous['state'] == 'DONE':
+            return science.operation_result(path, previous)
+        if flow_write and previous['state'] == 'REJECTED':
+            raise FlowRoutingRejected(previous['error'])
         raise HelperError('OUTCOME_UNKNOWN','interrupted operation requires readback and controlled stop',exit_code=EXIT_STATE_CONFLICT)
+    if flow_write and operation_id in journal.get('operations', {}):
+        raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to another journal', exit_code=EXIT_STATE_CONFLICT)
     if journal.get('state') in ('MUTATING','UNKNOWN','FAULT') and command!='stop':
         raise HelperError('SCIENCE_RECONCILIATION_REQUIRED','read back and stop before another mutation',exit_code=EXIT_STATE_CONFLICT)
-    record={'sha256':digest,'command':command,'request':body,'state':'MUTATING'}
-    records[context['operation_id']]=record
-    journal.update(owner=owner,state='MUTATING',last_operation=context['operation_id'])
-    science.save(_science_path(),journal)
+
+    record = {'sha256': digest, 'command': command, 'request': body, 'state': 'MUTATING'}
+    journal.setdefault('legacy_operations', {})[operation_id] = record
+    mutation = dict(owner=owner, state='MUTATING', last_operation=operation_id)
+    if flow_write:
+        # Preserve the board fence across subsequent same-owner legacy commands.
+        mutation['flow_routing_operation'] = operation_id
+    science.save(path, {**journal, **mutation})
+    readback_complete = False
     try:
-        result=COMMANDS[command](request)
-        journal=science.load(_science_path())
-        record=journal['legacy_operations'][context['operation_id']]
-        record.update(state='DONE',result=result)
-        journal.update(state='VERIFIED')
-        if command in ('configure','set-dac'):
-            journal['state']='EMPTY';journal.pop('plan_tag',None)
-        if command=='stop':
-            journal.update(owner=None,state='CANCELLED')
-        science.save(_science_path(),journal)
+        result = COMMANDS[command](request)
+        readback_complete = True
+        completed = science.load(path)
+        completed['legacy_operations'][operation_id].update(state='DONE', result=result)
+        completed['state'] = 'VERIFIED'
+        if command in ('configure', 'set-dac'):
+            completed['state'] = 'EMPTY'
+            completed.pop('plan_tag', None)
+        if command == 'stop':
+            completed.update(owner=None, state='CANCELLED')
+            completed.pop('flow_routing_operation', None)
+        science.save(path, completed)
         return result
+    except FlowRoutingRejected as exc:
+        # The hardware precheck rejected the plan. Keep the previous owner and
+        # instrument state, and preserve the rejection under the original UUID.
+        record.update(state='REJECTED', error=str(exc))
+        science.save(path, journal)
+        raise
     except Exception as exc:
-        record.update(state='UNKNOWN',error=str(exc));journal['state']='UNKNOWN'
-        science.save(_science_path(),journal)
+        if not (flow_write and readback_complete):
+            record.update(state='UNKNOWN', error=str(exc))
+            science.save(path, {**journal, **mutation, 'state': 'UNKNOWN'})
+        if flow_write:
+            raise HelperError('FLOW_ROUTING_OUTCOME_UNKNOWN', str(exc),
+                              exit_code=EXIT_HARDWARE_UNAVAILABLE,
+                              details={'operation_id': operation_id}) from exc
         raise
 
 
@@ -4132,6 +4206,8 @@ COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     'integrity-status': lambda request: _integrity_snapshot(request),
     'routing-status': lambda request: _routing_operation(request, False),
     'routing-configure': lambda request: _routing_operation(request, True),
+    'flow-routing-status': lambda request: _flow_routing_operation(request, False),
+    _FLOW_ROUTING_CONFIGURE: lambda request: _flow_routing_operation(request, True),
     'time-evidence': lambda request: _time_evidence(request),
     'science-operation-status': _science_operation_status,
     **{name:(lambda request,action=name:_independent_operation(request,action)) for name in _INDEPENDENT_READS | _INDEPENDENT_WRITES},

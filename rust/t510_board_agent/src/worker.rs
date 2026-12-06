@@ -11,7 +11,55 @@ const PROTOCOL: &str = "T510_SCIENCE_WORKER_V1";
 const LIMIT: usize = 8 * 1024 * 1024;
 
 pub fn supported(name: &str) -> bool {
-    matches!(name,"integrity-status"|"routing-status"|"routing-configure"|"time-evidence"|"start"|"stop"|"science-operation-status"|"independent-capabilities"|"independent-receiver-configuration"|"independent-receiver-configure"|"independent-pps-status"|"independent-receiver-status"|"independent-source-status"|"independent-source-configure"|"independent-source-prepare"|"independent-receiver-load"|"independent-receiver-commit"|"independent-receiver-cancel"|"independent-receiver-reset"|"independent-source-load"|"independent-source-commit"|"independent-source-cancel"|"independent-source-reset"|"status"|"correction-status"|"gain-status"|"calibration-status"|"ocb1-status"|"clock-diagnostic-status"|"output-load-status"|"rfdc-power-status"|"sync-status"|"science-status"|"tracking-status"|"source-status"|"timing-status"|"tracking-load"|"tracking-commit"|"tracking-cancel"|"source-configure"|"timing-marker"|"timing-capture"|"timing-qualify"|"timing-reuse")
+    matches!(
+        name,
+        "integrity-status"
+            | "routing-status"
+            | "routing-configure"
+            | "flow-routing-status"
+            | "flow-routing-configure"
+            | "time-evidence"
+            | "start"
+            | "stop"
+            | "science-operation-status"
+            | "independent-capabilities"
+            | "independent-receiver-configuration"
+            | "independent-receiver-configure"
+            | "independent-pps-status"
+            | "independent-receiver-status"
+            | "independent-source-status"
+            | "independent-source-configure"
+            | "independent-source-prepare"
+            | "independent-receiver-load"
+            | "independent-receiver-commit"
+            | "independent-receiver-cancel"
+            | "independent-receiver-reset"
+            | "independent-source-load"
+            | "independent-source-commit"
+            | "independent-source-cancel"
+            | "independent-source-reset"
+            | "status"
+            | "correction-status"
+            | "gain-status"
+            | "calibration-status"
+            | "ocb1-status"
+            | "clock-diagnostic-status"
+            | "output-load-status"
+            | "rfdc-power-status"
+            | "sync-status"
+            | "science-status"
+            | "tracking-status"
+            | "source-status"
+            | "timing-status"
+            | "tracking-load"
+            | "tracking-commit"
+            | "tracking-cancel"
+            | "source-configure"
+            | "timing-marker"
+            | "timing-capture"
+            | "timing-qualify"
+            | "timing-reuse"
+    )
 }
 struct Worker { child: Child, input: ChildStdin, output: BufReader<ChildStdout> }
 #[derive(Default)]

@@ -206,6 +206,7 @@ DSA 改变后重新测量噪声，不按衰减倍数直接推算接收链底噪�
 <tr><td>POST</td><td><code>/api/v2/source/prepare</code></td><td>Future source schedule with separate physical and sky time mapping identities</td></tr>
 <tr><td>GET / POST</td><td><code>/api/v2/receiver/configuration</code></td><td>Receiver input binding and hardware application status</td></tr>
 <tr><td>GET / POST</td><td><code>/api/v2/routing</code></td><td>停流后读写全部16个SPEC目的端点；保持源epoch和时间映射；写必须携带四个owner/operation头。所有端点保持enabled，X选择频段，不豁免硬件丢包。</td></tr>
+<tr><td>GET / POST</td><td><code>/api/v2/routing/flows</code></td><td>读取24个端点、实际工作点和板端路由计数。停流后携带四个所有者和操作头、<code>expected_route_sha256</code> 及当前工作点的完整活动端点表，修改有差异的目的地。160 MS/s 支持 TIME 与 SPEC 同发。标准 TIME 按包序号在 EP0–7 分流，完整录制需收齐八路。未知结果用原 UUID 查询操作回执。</td></tr>
 <tr><td>GET</td><td><code>/api/v2/time/evidence</code></td><td>未资格的本板时间证据；不批准真实多板共同时间；实际输出身份以SPEC包为准。</td></tr>
 <tr><td>GET</td><td><code>/api/v2/time/pps</code></td><td>Atomic PL PPS sample timestamp</td></tr></tbody></table>
 <p>PPS接口返回PL捕获的采样时间和脉冲序号，以及本机发起快照的时间范围。快照范围不等于PPS边沿范围；读到PPS不表示UTC秒编号、外部参考锁定或科学时间映射已经合格。独立UTC资格和完整数据通路仍需验证。</p></section>

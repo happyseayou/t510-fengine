@@ -1,9 +1,56 @@
-# SPEC 路由与共同时间证据
+# TIME／SPEC 路由与共同时间证据
 
-本轮只改 Board Agent 软件合同；不改 RTL、bitstream、板卡地址、MTU 或操作系统路由。
-current core3a 继续发送全部 16 个 SPEC 块，X-engine 按配置选择处理频段。禁用端点或
-route 会使 RTL 报 route error / dropped，不能把这些计数解释为正常选频，也不能清除
-计数或修改健康门槛来制造合格。
+在 current core3a 的 SPEC 工作点下，板卡发送全部 16 个 SPEC 块，X-engine 按配置选择处理频段。
+发送中的端点和对应硬件路由均须使能。路由或端点错误会计入硬件丢弃。
+
+## 工作台流表 `t510.flow-routing.v1`
+
+`GET /api/v2/capabilities` 的 `operations.flow_routing` 声明支持的工作点、端点和板级控制范围。
+`GET /api/v2/routing/flows` 提供板号、实际工作点、板级源 IP/MAC、24 个端点的寄存器读回、
+TIME/SPEC 路由项、`route_sha256` 和以十进制字符串表示的 `observed_at_unix_ns`。
+每个 UDP 流使用端点自己的源端口，`source.src_port` 是板级寄存器读数。
+
+| 工作点 | 写入时提交的活动端点 |
+| --- | --- |
+| 160 或 320 MS/s `spec_only` | EP8–23 |
+| 160 或 320 MS/s `time_only` | EP0–7 |
+| 160 MS/s `time_spec` | EP0–23 |
+
+- SPEC block 0–15 对应 EP8–23，每块包含连续 256 个频点和本板八路输入。
+- 标准 TIME 按包序号低三位分配 EP0–7。一包携带 `time_input_mask` 选中的输入。
+  完整时域录制需要接收全部八路。流表提供实际 `time_input_mask`、
+  `time_multiflow` 的使能、基址和路数，以及含 `input_mask` 的 TIME 路由项。
+- `hit_count` 是 32 位硬件路由项命中计数，随板端清流或计数回绕变化。
+  标准 TIME 的一个路由项对应八个分流端点，使用同一个计数。计数反映板端打包，
+  接收端实收与丢包须从接收端取得，交换机状态须从交换机取得。
+
+`POST /api/v2/routing/flows` 使用 `expected_board_id`、`receiver_stream_accepting: false`、
+`expected_route_sha256` 和 `endpoints`。每个端点沿用下节的地址和端口字段，
+填写正确的 `TIME` 或 `SPEC` 并置 `enabled: true`。Hub 按当前工作点合并完整活动表，
+使用 GET 返回的 `route_sha256`，并在提交前停止受影响的接收与录制。
+配置摘要覆盖板号、工作点、板级源、端点、TIME 输入掩码和路由映射。
+时间戳、启停状态和命中计数可独立变化。
+
+Agent 核对四个 `X-Science-*` 头、原路由摘要、实际工作点、停流与同步状态，以及空闲的
+receiver 模型队列。在同一个硬件锁内先持久化操作意图，再修改有差异的端点并读回整板。
+应答包含 `changed_endpoint_ids`、`previous_route_sha256`、实际 `route_sha256`
+和 `preserved_identity`。后者保存独立源身份、时间映射及 receiver 队列的前后证据。
+源可在改路由时继续运行。板级 receiver 的启停和模型队列由同一个控制者协调。
+
+超时或中断时，使用 `GET /api/v2/operations/{operation}` 查询原 UUID。
+
+- `DONE` 保存原始读回，`applied=true` 表示板端配置已经核实。
+- `REJECTED` 表示工作点、路由摘要或停流等写前条件不符，保留原请求和原因。
+- `UNKNOWN` 保留原请求、占用及可能的部分写入现场。读回流表和源状态后对账，必要时
+  由原控制者执行受控 STOP。Agent 禁止重放未确认的原写入，停止后仍可查询原回执。
+
+新操作的 `request_hash_kind` 为 `legacy`。对
+`{"command":"flow-routing-configure","body":原请求,"owner":所有者}`
+按键排序、以紧凑 JSON 序列化后计算 SHA256。所有者对象包含 `owner_id`、
+`owner_generation` 和 `observation_id`。相同 UUID 绑定同一意图。
+完整机器接口见 [Board Agent OpenAPI](../rust/t510_board_agent/assets/openapi.json)。
+
+## 已有 SPEC 路由接口
 
 `GET /api/v2/routing` 返回 `t510.routing.v1`：实际 board_id、板级 source IP/MAC/port、
 endpoint 8..23、16 项 SPEC block → endpoint 表及能力。TIME 端点不属于此写接口。
@@ -39,6 +86,8 @@ CONTROL 未启动、未预约同步、receiver 队列未 active/armed/publishing
 成功回执包含 `preserved_identity.before/after`，但不等于科学合格。失败不回滚。
 不明结果先读 `GET /api/v2/operations/{operation}`；DONE 返回原不可变回执，不重写；
 UNKNOWN 禁止重放，保留现场供对账与受控停止。
+
+## 共同时间证据
 
 `GET /api/v2/time/evidence` 返回 `t510.time-evidence.v1`。当前恒为 UNQUALIFIED，
 `real_utc_qualified=false`、`real_multiboard_qualified=false`、`common_time_proof=null`。

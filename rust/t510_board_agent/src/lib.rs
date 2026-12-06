@@ -439,6 +439,30 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
             }
         });
     features["operations"]["routing"] = routing;
+    features["operations"]["flow_routing"] = json!({
+        "path": "/api/v2/routing/flows",
+        "schema": "t510.flow-routing.v1",
+        "profiles_msps": {
+            "160": ["time_only", "spec_only", "time_spec"],
+            "320": ["time_only", "spec_only"]
+        },
+        "endpoint_ids": {"TIME": (0..8).collect::<Vec<_>>(), "SPEC": (8..24).collect::<Vec<_>>()},
+        "time_multiflow_assignment": "packet_sequence_modulo_flow_count",
+        "spec_bins_per_block": 256,
+        "adc_inputs_per_board": 8,
+        "route_write_scope": "complete_active_profile",
+        "owner_scope": "board",
+        "start_stop_scope": "board_receiver",
+        "model_scope": "one_receiver_queue_per_board",
+        "requires_stopped_unarmed": true,
+        "requires_receiver_stream_accepting_false": true,
+        "owner_headers_required": true,
+        "source_may_remain_running": true,
+        "requires_expected_route_sha256": true,
+        "operation_receipt_path": "/api/v2/operations/{operation}",
+        "hit_count_scope": "board_route",
+        "receiver_evidence": "not_assessed"
+    });
     features["data_origin"] = json!("hardware");
     features["component_contracts_sha256"] = json!(contracts_sha256);
     features["operations"]["common_time"] = common_time;
@@ -842,10 +866,32 @@ async fn time_evidence(State(s):State<AppState>)->Result<Json<Value>,ApiError>{s
 async fn integrity_snapshot(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"integrity-status").await}
 async fn routing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"routing-status").await}
 async fn routing_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{
+    owned_routing_write(s, "routing-configure", p).await
+}
+async fn flow_routing_status(State(s): State<AppState>) -> Result<Json<Value>, ApiError> {
+    science_read(s, "flow-routing-status").await
+}
+async fn flow_routing_configure(
+    State(s): State<AppState>,
+    p: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    owned_routing_write(s, "flow-routing-configure", p).await
+}
+async fn owned_routing_write(
+    s: AppState,
+    command: &str,
+    p: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
     if SCIENCE_CONTEXT.try_with(Clone::clone).ok().flatten().is_none() {
-        return Err(ApiError::new(&s, StatusCode::CONFLICT, "SCIENCE_OWNER_REQUIRED", "routing changes require all four X-Science owner and operation headers", None));
+        return Err(ApiError::new(
+            &s,
+            StatusCode::CONFLICT,
+            "SCIENCE_OWNER_REQUIRED",
+            "routing changes require all four X-Science owner and operation headers",
+            None,
+        ));
     }
-    science_write(s,"routing-configure",p).await
+    science_write(s, command, p).await
 }
 async fn operation_status(State(s):State<AppState>,axum::extract::Path(operation):axum::extract::Path<String>)->Result<Json<Value>,ApiError>{
     run_hardware(&s,"science-operation-status",&s.runtime.default_bitstream().helper,json!({"operation_id":operation}),s.runtime.config.operation_timeout_seconds).await
@@ -1441,6 +1487,10 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/time/evidence",get(time_evidence))
         .route("/api/v2/diagnostics/integrity",get(integrity_snapshot))
         .route("/api/v2/routing",get(routing_status).post(routing_configure))
+        .route(
+            "/api/v2/routing/flows",
+            get(flow_routing_status).post(flow_routing_configure),
+        )
         .route("/api/v2/receiver/models/status",get(independent_receiver_status))
         .route("/api/v2/receiver/models/load",post(independent_receiver_load))
         .route("/api/v2/receiver/models/commit",post(independent_receiver_commit))
@@ -2217,6 +2267,94 @@ mod tests {
             }
             let response=app(state.clone()).oneshot(request.body(Body::from("{}")).unwrap()).await.unwrap();
             assert_eq!(response.status(),if owned {StatusCode::OK}else{StatusCode::CONFLICT});
+        }
+    }
+
+    #[tokio::test]
+    async fn flow_routing_uses_the_real_helper_with_and_without_a_worker() {
+        async fn send(router: &Router, request: Request, expected: StatusCode) -> Value {
+            let response = router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(status, expected, "{}", String::from_utf8_lossy(&body));
+            serde_json::from_slice(&body).unwrap()
+        }
+
+        let read = |path: &str| Request::builder().uri(path).body(Body::empty()).unwrap();
+        let update = |id: Option<&str>, plan: &Value| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/api/v2/routing/flows")
+                .header("content-type", "application/json");
+            if let Some(id) = id {
+                request = request
+                    .header("X-Science-Owner", "centerhub:environment:test")
+                    .header("X-Science-Generation", "9007199254740993")
+                    .header("X-Science-Observation", "test")
+                    .header("X-Science-Operation", id);
+            }
+            request.body(Body::from(plan.to_string())).unwrap()
+        };
+
+        for worker in [false, true] {
+            let (_temp, mut state) =
+                fixture(include_str!("../../../tests/t510_routing_fixture.py"), 3);
+            let config = &mut Arc::get_mut(&mut state.runtime).unwrap().config;
+            config.python_executable = "/usr/bin/python3".into();
+            config.helper_pythonpath = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            config.science_worker = worker;
+            let router = app(state.clone());
+
+            let capabilities = send(&router, read("/api/v2/capabilities"), StatusCode::OK).await;
+            let advertised = &capabilities["result"]["operations"]["flow_routing"];
+            assert_eq!(advertised["schema"], "t510.flow-routing.v1");
+            assert_eq!(advertised["profiles_msps"]["320"], json!(["time_only", "spec_only"]));
+            let path = advertised["path"].as_str().unwrap();
+            let before = send(&router, read(path), StatusCode::OK).await;
+            let mut rows = before["result"]["endpoints"].clone();
+            assert_eq!(before["result"]["profile"]["mode"], "time_spec");
+            assert_eq!(rows[0]["stream"], "TIME");
+            assert_eq!(rows[16]["stream"], "SPEC");
+            rows[0]["destination_port"] = json!(12003);
+            rows[16]["destination_port"] = json!(19223);
+            let mut plan = json!({
+                "expected_board_id": before["result"]["board_id"],
+                "expected_route_sha256": before["result"]["route_sha256"],
+                "receiver_stream_accepting": false,
+                "endpoints": rows
+            });
+            send(&router, update(None, &plan), StatusCode::CONFLICT).await;
+
+            let id = "00000000-0000-0000-0000-000000000001";
+            // Both routes share the same Agent-level admission lock.
+            let guard = state.hardware.lock().await;
+            let busy = send(&router, update(Some(id), &plan), StatusCode::CONFLICT).await;
+            assert_eq!(busy["code"], "HARDWARE_BUSY");
+            drop(guard);
+            let done = send(&router, update(Some(id), &plan), StatusCode::OK).await;
+            assert_eq!(done["result"]["changed_endpoint_ids"], json!([0, 16]));
+            assert_eq!(done["result"]["endpoints"][0]["destination_port"], 12003);
+            assert_eq!(done["result"]["endpoints"][16]["destination_port"], 19223);
+            assert_eq!(done["result"]["preserved_identity"]["unchanged"], true);
+
+            let diagnostics = state.worker.diagnostics().await;
+            assert_eq!(diagnostics["requests"], if worker { 2 } else { 0 });
+            state.worker.invalidate().await;
+            let receipt_path = format!("/api/v2/operations/{id}");
+            let receipt = send(&router, read(&receipt_path), StatusCode::OK).await;
+            assert_eq!(receipt["result"]["state"], "DONE");
+            assert_eq!(receipt["result"]["result"], done["result"]);
+            let replay = send(&router, update(Some(id), &plan), StatusCode::OK).await;
+            assert_eq!(replay["result"], done["result"]);
+
+            let stale_id = "00000000-0000-0000-0000-000000000002";
+            plan["expected_route_sha256"] = json!("0".repeat(64));
+            let rejection = send(&router, update(Some(stale_id), &plan), StatusCode::CONFLICT).await;
+            assert_eq!(rejection["code"], "FLOW_ROUTING_CONFLICT");
+            let stale_path = format!("/api/v2/operations/{stale_id}");
+            let receipt = send(&router, read(&stale_path), StatusCode::OK).await;
+            assert_eq!(receipt["result"]["state"], "REJECTED");
+            assert_eq!(receipt["result"]["request"], plan);
         }
     }
 

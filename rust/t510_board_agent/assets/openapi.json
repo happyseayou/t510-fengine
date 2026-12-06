@@ -2166,7 +2166,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Exact operation_id, NOT_FOUND / MUTATING / UNKNOWN / DONE; DONE includes original result and request SHA256. Reads never replay writes."
+            "description": "Exact operation_id, NOT_FOUND / MUTATING / UNKNOWN / DONE / REJECTED. DONE includes the original result and request SHA256. Flow routing REJECTED and UNKNOWN include the submitted request. Reads never replay writes."
           }
         },
         "description": "Read-only UUID aggregation under the hardware lock. Returns request_hash_kind=legacy|independent|timing and request_sha256 plus command/kind/action. DONE includes the immutable exact result; unknown writes are never replayed. Duplicate UUIDs across journals are conflicts."
@@ -2254,6 +2254,113 @@
                   "properties": {
                     "result": {
                       "$ref": "#/components/schemas/RoutingReadback"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v2/routing/flows": {
+      "get": {
+        "summary": "Read all 24 board UDP endpoints, the workpoint and raw TIME/SPEC routes",
+        "responses": {
+          "200": {
+            "description": "Actual hardware evidence in the standard result envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "$ref": "#/components/schemas/FlowRoutingReadback"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "description": "The route SHA256 identifies the board, profile and configuration. It excludes stream state, timestamps and route hit counters. Standard TIME packets use sequence modulo eight to select EP0..7."
+      },
+      "post": {
+        "summary": "Apply an owned, stopped routing plan for the configured workpoint",
+        "description": "Uses the route_sha256 from GET. Provide all active endpoints for the current profile. The agent writes changed endpoints, verifies the full table and checks source and receiver identity. An interrupted or ambiguous write requires the original operation receipt. The receiver_stream_accepting flag is the controller declaration.",
+        "parameters": [
+          {
+            "name": "X-Science-Owner",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Environment controller identity"
+          },
+          {
+            "name": "X-Science-Generation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Canonical nonzero decimal uint64 generation"
+          },
+          {
+            "name": "X-Science-Observation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Environment/observation identity matching both queue owners"
+          },
+          {
+            "name": "X-Science-Operation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique canonical UUID. Read existing receipt after uncertain writes; never blindly replay."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlowRoutingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Actual hardware evidence in the standard result envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "$ref": "#/components/schemas/FlowRoutingReadback"
                     }
                   }
                 }
@@ -3244,6 +3351,426 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 65535
+          }
+        }
+      },
+      "FlowEndpointReadback": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "endpoint_id",
+          "stream",
+          "enabled",
+          "destination_ip",
+          "destination_mac",
+          "source_port",
+          "destination_port"
+        ],
+        "properties": {
+          "endpoint_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          },
+          "stream": {
+            "type": "string",
+            "enum": [
+              "TIME",
+              "SPEC"
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Actual register state, including disabled slots."
+          },
+          "destination_ip": {
+            "type": "string",
+            "format": "ipv4"
+          },
+          "destination_mac": {
+            "type": "string"
+          },
+          "source_port": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "destination_port": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        },
+        "if": {
+          "properties": {
+            "endpoint_id": {
+              "maximum": 7
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "stream": {
+              "const": "TIME"
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "stream": {
+              "const": "SPEC"
+            }
+          }
+        }
+      },
+      "FlowRoutingRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expected_board_id",
+          "receiver_stream_accepting",
+          "expected_route_sha256",
+          "endpoints"
+        ],
+        "properties": {
+          "expected_board_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "receiver_stream_accepting": {
+            "const": false
+          },
+          "expected_route_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Exact route_sha256 from the preceding board readback."
+          },
+          "endpoints": {
+            "type": "array",
+            "description": "One row for each active endpoint. TIME EP0..7, SPEC EP8..23, or both complete groups in the 160 MS/s time_spec profile.",
+            "oneOf": [
+              {
+                "minItems": 8,
+                "maxItems": 8
+              },
+              {
+                "minItems": 16,
+                "maxItems": 16
+              },
+              {
+                "minItems": 24,
+                "maxItems": 24
+              }
+            ],
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/FlowEndpointReadback"
+                },
+                {
+                  "properties": {
+                    "enabled": {
+                      "const": true
+                    },
+                    "destination_ip": {
+                      "description": "Canonical unicast IPv4 address."
+                    },
+                    "destination_mac": {
+                      "pattern": "^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$",
+                      "description": "Canonical lower-case nonzero unicast MAC."
+                    },
+                    "source_port": {
+                      "minimum": 1
+                    },
+                    "destination_port": {
+                      "minimum": 1
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "FlowRoutingReadback": {
+        "type": "object",
+        "required": [
+          "schema",
+          "board_id",
+          "streaming",
+          "armed",
+          "profile",
+          "source",
+          "endpoints",
+          "time_input_mask",
+          "time_multiflow",
+          "time_routes",
+          "spec_routes",
+          "route_sha256",
+          "observed_at_unix_ns",
+          "evidence",
+          "hit_count_scope",
+          "receiver_evidence",
+          "science_qualified"
+        ],
+        "properties": {
+          "schema": {
+            "const": "t510.flow-routing.v1"
+          },
+          "board_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "streaming": {
+            "type": "boolean"
+          },
+          "armed": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "object",
+            "required": [
+              "sample_rate_code",
+              "sample_rate_msps",
+              "mode_code",
+              "mode"
+            ],
+            "properties": {
+              "sample_rate_code": {
+                "type": "integer"
+              },
+              "sample_rate_msps": {
+                "enum": [
+                  160,
+                  320,
+                  null
+                ]
+              },
+              "mode_code": {
+                "type": "integer"
+              },
+              "mode": {
+                "enum": [
+                  "time_only",
+                  "spec_only",
+                  "time_spec",
+                  null
+                ]
+              }
+            }
+          },
+          "source": {
+            "type": "object",
+            "description": "Board-global source IP, MAC and source-port register. Each endpoint has its own UDP source port.",
+            "required": [
+              "ip",
+              "mac",
+              "src_port"
+            ],
+            "properties": {
+              "ip": {
+                "type": "string",
+                "format": "ipv4"
+              },
+              "mac": {
+                "type": "string"
+              },
+              "src_port": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            }
+          },
+          "endpoints": {
+            "type": "array",
+            "minItems": 24,
+            "maxItems": 24,
+            "items": {
+              "$ref": "#/components/schemas/FlowEndpointReadback"
+            }
+          },
+          "time_input_mask": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "time_multiflow": {
+            "type": "object",
+            "required": [
+              "enabled",
+              "base_endpoint",
+              "count"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "base_endpoint": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 15
+              }
+            }
+          },
+          "time_routes": {
+            "type": "array",
+            "minItems": 8,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "enable",
+                "endpoint_id",
+                "input_mask",
+                "hit_count"
+              ],
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 7
+                },
+                "enable": {
+                  "enum": [
+                    0,
+                    1
+                  ]
+                },
+                "endpoint_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "input_mask": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "hit_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295,
+                  "description": "Raw packet-builder hits for this hardware route."
+                }
+              }
+            }
+          },
+          "spec_routes": {
+            "type": "array",
+            "minItems": 16,
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "enable",
+                "endpoint_id",
+                "chan0",
+                "chan_count",
+                "hit_count"
+              ],
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 15
+                },
+                "enable": {
+                  "enum": [
+                    0,
+                    1
+                  ]
+                },
+                "endpoint_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "chan0": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "chan_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "hit_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295,
+                  "description": "Raw packet-builder hits for this hardware route."
+                }
+              }
+            }
+          },
+          "route_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "observed_at_unix_ns": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "evidence": {
+            "const": "board_register_readback"
+          },
+          "hit_count_scope": {
+            "const": "board_route",
+            "description": "In standard TIME mode one route counter covers eight striped endpoints."
+          },
+          "receiver_evidence": {
+            "const": "not_assessed"
+          },
+          "science_qualified": {
+            "const": false
+          },
+          "applied": {
+            "const": true,
+            "description": "Successful POST includes verified board readback."
+          },
+          "previous_route_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "changed_endpoint_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 23
+            },
+            "uniqueItems": true
+          },
+          "preserved_identity": {
+            "type": "object",
+            "required": [
+              "before",
+              "after",
+              "unchanged"
+            ],
+            "properties": {
+              "before": {
+                "type": "object"
+              },
+              "after": {
+                "type": "object"
+              },
+              "unchanged": {
+                "const": true
+              }
+            },
+            "description": "POST evidence for source epoch and time mappings, receiver time context and queue, and board network source."
           }
         }
       }
