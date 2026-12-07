@@ -91,3 +91,15 @@ def test_installer_rejects_tampered_payload_before_service_retirement(tmp_path):
     assert run().returncode!=0
     assert not (tmp_path/'service-calls.jsonl').exists()
     assert (current/'bin/t510-board-agent').read_bytes()==b'# old\n'
+
+
+def test_installer_publishes_pps_scheduler_contract_with_the_software_manifest(tmp_path):
+    run,current,stage,evidence=setup_installer(tmp_path)
+    name='config/contracts/pps-scheduler-snapshot-v1.json'
+    data=(SCRIPT.parents[2]/name).read_bytes();(stage/name).write_bytes(data)
+    manifest=json.loads((stage/'software-manifest.json').read_text())
+    manifest[name]=hashlib.sha256(data).hexdigest()
+    (stage/'software-manifest.json').write_text(json.dumps(manifest))
+    result=run();assert result.returncode==0,result.stderr
+    assert (current/name).read_bytes()==data
+    assert json.loads((current/'config/software-release.json').read_text())[name]==manifest[name]

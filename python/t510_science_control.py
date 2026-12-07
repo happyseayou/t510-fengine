@@ -176,6 +176,10 @@ class ScienceVerificationError(RuntimeError):
         self.diagnostics=diagnostics
 
 
+class TimingQualificationRejected(ValueError):
+    """Pure fit rejected before attempting to install a hardware mapping."""
+
+
 def source_clock_snapshot(core):
     # The hardware counter is latched somewhere inside this bounded call.
     # Never pair an old snapshot with a timestamp taken after model fitting,
@@ -335,6 +339,8 @@ def execute(core, journal_path, action, body):
     if prior:
         if prior['sha256'] != digest: raise ValueError('operation ID reused with different request')
         if prior['state']=='DONE': return operation_result(journal_path, prior)
+        if prior['state']=='REJECTED' and prior.get('result',{}).get('code')=='TIMING_QUALIFICATION_REJECTED':
+            raise TimingQualificationRejected(prior['error'])
         raise RuntimeError('operation outcome unknown; read hardware state and reconcile before new write')
     if state.get('owner') not in (None, owner): raise RuntimeError('science observation owned by another controller')
     if state.get('state') in ('MUTATING','UNKNOWN','FAULT'):
@@ -370,6 +376,7 @@ def execute(core, journal_path, action, body):
             raise RuntimeError('source clock anchor contract changed; requalify time mapping')
     else:
         raise ValueError('unknown science operation')
+    previous_state=state.get('state','EMPTY')
     record=dict(sha256=digest,state='MUTATING',action=action,request=body)
     state.update(owner=owner,state='MUTATING',last_operation=body['operation_id'])
     state['operations'][body['operation_id']]=record
@@ -395,7 +402,14 @@ def execute(core, journal_path, action, body):
                     if hashlib.sha256(raw.encode()).hexdigest()!=evidence['sha256']: raise RuntimeError('capture SHA256 mismatch')
                     captures.append(json.loads(raw))
                 if any(v['source_epoch']!=before['source_epoch'] for v in captures): raise RuntimeError('capture source epoch does not match live source')
-                mapping=qualify(captures,chain_identity(core,state))
+                identity=chain_identity(core,state)
+                try:
+                    mapping=qualify(captures,identity)
+                except ValueError as exc:
+                    # Only the pure estimator is in this boundary. Snapshot,
+                    # mailbox, mapping install and durability failures remain
+                    # UNKNOWN and keep their existing reconciliation fence.
+                    raise TimingQualificationRejected(str(exc)) from exc
                 sampled,anchor=source_clock_snapshot(core)
                 if sampled['source_epoch']!=body['expected_source_epoch']:
                     raise RuntimeError('source epoch changed while qualifying time mapping')
@@ -422,6 +436,13 @@ def execute(core, journal_path, action, body):
         record.update(state='DONE',result=response)
         save(journal_path,state)
         return response
+    except TimingQualificationRejected as exc:
+        state['state']=previous_state
+        record.update(state='REJECTED',error=str(exc),result={
+            'code':'TIMING_QUALIFICATION_REJECTED','error':str(exc),
+            'mapping_install_started':False,'source_epoch':body['expected_source_epoch']})
+        save(journal_path,state)
+        raise
     except Exception as exc:
         state['state']='UNKNOWN'; record.update(state='UNKNOWN',error=str(exc))
         if isinstance(exc,ScienceVerificationError):record['diagnostics']=exc.diagnostics

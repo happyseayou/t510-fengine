@@ -7,11 +7,11 @@ import hashlib
 import json
 import math
 
-MAPPING_FORMAT = 'T510_TIME_MAPPING_V3'
-CORRELATION_BASIS = 'dac_post_formatter_adc_axis_iq16_v1'
+MAPPING_FORMAT = 'T510_TIME_MAPPING_V4'
+CORRELATION_BASIS = 'dac_post_formatter_adc_axis_iq16_frequency_translation_v2'
 
 
-def estimate(row, *, iq_mode=2):
+def estimate(row, *, iq_mode=2, frequency_shift_hz=0.):
     import numpy as np
     dac = np.asarray(row['dac_iq'],dtype=np.float64)
     adc = np.asarray(row['adc_iq'],dtype=np.float64)
@@ -25,6 +25,12 @@ def estimate(row, *, iq_mode=2):
     # phase convention is separate from this slow-model time calibration.
     x=dac[:,0]+1j*dac[:,1]; dac0=int(row['dac_sample0'])
     y=adc[:,0]+1j*adc[:,1]; adc0=int(row['adc_sample0'])
+    if not math.isfinite(frequency_shift_hz): raise ValueError('finite RF mixer translation required')
+    # Remove the measured DAC-to-ADC mixer translation before correlating.
+    # A local sample index avoids converting absolute uint64 epochs to float;
+    # the unknown constant RF phase cancels in the normalized magnitude.
+    if frequency_shift_hz:
+        y = y * np.exp(-2j * np.pi * frequency_shift_hz * np.arange(len(y)) / 320_000_000)
     x=x-x.mean();y=y-y.mean()
     # Bounded direct lags avoid periodic FFT wraparound and use only overlap.
     lags=np.arange(-512,513); scores=[]
@@ -64,10 +70,15 @@ def qualify(captures, chain_identity):
         raise ValueError('two captures must use distinct DAC and ADC data-time windows')
     if any(any(len(row['dac_iq'])!=4096 or len(row['adc_iq'])!=4096 for row in c['channels']) for c in captures):
         raise ValueError('time mapping qualification requires 4096 samples per side')
+    from .t510_rf_workpoints import centers
+    rf = centers(chain_identity.get('mixer_frequencies', {}))
+    if any(rf[k]['center_hz'] is None for k in ('source', 'receiver')):
+        raise ValueError('complete ADC and DAC mixer readback required for timing correlation')
+    frequency_shift_hz = rf['source']['center_hz'] - rf['receiver']['center_hz']
     estimates=[]
     for capture in captures:
         if not capture['channels']: raise ValueError('empty capture')
-        estimates.append([estimate(row,iq_mode=capture['iq_mode']) for row in capture['channels']])
+        estimates.append([estimate(row,iq_mode=capture['iq_mode'],frequency_shift_hz=frequency_shift_hz) for row in capture['channels']])
     first=estimates[0][0]
     # Cable differences are instrument terms, not clock offsets. The initial
     # time map is qualified on one declared reference input, never averaged
@@ -82,7 +93,7 @@ def qualify(captures, chain_identity):
     code=round((first['raw_offset_ticks']+second['raw_offset_ticks'])/8)*4
     uncertainty=max(math.ceil(abs(v['raw_offset_ticks']-code)+1) for v in (first,second))
     if uncertainty>4: raise ValueError('combined mapping uncertainty exceeds four ticks')
-    record=dict(format=MAPPING_FORMAT,correlation_basis=CORRELATION_BASIS,marker_id='PRBS15-x15-x14-1-seed32767-chip8-v1',capture_ids=[c['capture_id'] for c in captures],
+    record=dict(format=MAPPING_FORMAT,correlation_basis=CORRELATION_BASIS,frequency_shift_hz=frequency_shift_hz,marker_id='PRBS15-x15-x14-1-seed32767-chip8-v1',capture_ids=[c['capture_id'] for c in captures],
                 source_epoch=captures[0]['source_epoch'],chain_identity=chain_identity,
                 reference_adc=captures[0]['channels'][0]['adc'],reference_dac=captures[0]['channels'][0].get('dac',captures[0]['channels'][0]['adc']),source_to_adc_ticks=str(code),
                 uncertainty_ticks=uncertainty,estimates=estimates,

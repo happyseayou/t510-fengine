@@ -438,6 +438,9 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
                 "hub_registration": false
             }
         });
+    features["rf_workpoints"] = json!({"schema":"t510.rf-workpoints.v1",
+        "sha256":format!("{:x}",Sha256::digest(include_bytes!("../../../config/contracts/rf-workpoints-v1.json"))),
+        "receiver_path":"/api/v2/receiver/workpoint","source_path":"/api/v2/source/workpoint"});
     features["operations"]["routing"] = routing;
     features["operations"]["flow_routing"] = json!({
         "path": "/api/v2/routing/flows",
@@ -861,6 +864,8 @@ async fn science_write(state:AppState,command:&str,payload:Result<Json<Value>,Js
 async fn independent_capabilities(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-capabilities").await}
 async fn independent_receiver_configuration(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-receiver-configuration").await}
 async fn independent_receiver_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-receiver-configure",p).await}
+async fn receiver_workpoint(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"receiver-workpoint",p).await}
+async fn source_workpoint(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"source-workpoint",p).await}
 async fn independent_pps_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-pps-status").await}
 async fn time_evidence(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"time-evidence").await}
 async fn integrity_snapshot(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"integrity-status").await}
@@ -919,7 +924,16 @@ async fn retired_science_write(State(s):State<AppState>)->Result<Json<Value>,Api
         "Use independent source/receiver configuration and model endpoints",None))
 }
 async fn tracking_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"tracking-status").await}
-async fn source_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"source-status").await}
+async fn source_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{
+    let monotonic=std::time::Instant::now();
+    let before=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let Json(mut payload)=science_read(s,"source-status").await?;
+    let after=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    payload["result"]["clock_exchange"]=json!({"schema":"t510.clock-exchange.v1",
+        "server_received_unix_ns":before.to_string(),"server_sent_unix_ns":after.to_string(),
+        "server_elapsed_monotonic_ns":monotonic.elapsed().as_nanos().to_string()});
+    Ok(Json(payload))
+}
 async fn science_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"science-status").await}
 async fn worker_status(State(s):State<AppState>)->Json<Value>{success(&s,s.worker.diagnostics().await)}
 async fn timing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"timing-status").await}
@@ -1481,6 +1495,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/correction", get(correction_status).post(correction_apply))
         .route("/api/v2/interferometer/capabilities",get(independent_capabilities))
         .route("/api/v2/receiver/configuration",get(independent_receiver_configuration).post(independent_receiver_configure))
+        .route("/api/v2/receiver/workpoint",post(receiver_workpoint))
+        .route("/api/v2/source/workpoint",post(source_workpoint))
         .route("/api/v2/source/configuration",get(source_status).post(independent_source_configure))
         .route("/api/v2/source/prepare",post(independent_source_prepare))
         .route("/api/v2/time/pps",get(independent_pps_status))
@@ -2226,6 +2242,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rf_workpoint_routes_use_independent_single_bank_commands() {
+        let (_temp,state)=fixture("#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"result\":{\"command\":\"%s\"}}' \"$1\"\n",2);
+        for (path,command) in [("/api/v2/receiver/workpoint","receiver-workpoint"),("/api/v2/source/workpoint","source-workpoint")] {
+            assert!(crate::worker::supported(command));
+            let response=app(state.clone()).oneshot(axum::http::Request::builder().method("POST").uri(path)
+                .header("content-type","application/json").body(Body::from("{}")).unwrap()).await.unwrap();
+            assert_eq!(response.status(),StatusCode::OK,"{path}");
+            let bytes=response.into_body().collect().await.unwrap().to_bytes();
+            assert!(String::from_utf8_lossy(&bytes).contains(command),"{path}");
+
+        }
+    }
+
+    #[tokio::test]
     async fn independent_receiver_and_pps_routes_use_the_supervised_helper() {
         let (_temp,state)=fixture("#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"result\":{\"command\":\"%s\"}}' \"$1\"\n",2);
         for (method,path,command) in [
@@ -2252,6 +2282,15 @@ mod tests {
             assert_eq!(response.status(),StatusCode::OK,"{path}");
             let bytes=response.into_body().collect().await.unwrap().to_bytes();
             assert!(String::from_utf8_lossy(&bytes).contains(command),"{path}");
+            if command=="source-status" {
+                let response:Value=serde_json::from_slice(&bytes).unwrap();
+                let clock=&response["result"]["clock_exchange"];
+                assert_eq!(clock["schema"],"t510.clock-exchange.v1");
+                let before=clock["server_received_unix_ns"].as_str().unwrap().parse::<u128>().unwrap();
+                let after=clock["server_sent_unix_ns"].as_str().unwrap().parse::<u128>().unwrap();
+                assert!(after>=before);
+                assert!(clock["server_elapsed_monotonic_ns"].is_string());
+            }
         }
     }
 

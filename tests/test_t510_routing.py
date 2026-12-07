@@ -150,6 +150,18 @@ def test_unified_receipt_rejects_cross_journal_uuid_collision(core):
         hw._science_operation_status({'request':{'operation_id':operation}})
 
 
+@pytest.mark.parametrize('state',['REJECTED','UNKNOWN'])
+def test_timing_failure_receipt_exposes_the_exact_error_and_phase(core,state):
+    operation='00000000-0000-4000-8000-000000000123'
+    result={'code':'TIMING_QUALIFICATION_REJECTED','error':'weak peak','mapping_install_started':False}
+    record={'state':state,'sha256':'ab'*32,'action':'timing-qualify','error':'weak peak','result':result}
+    science.save(hw._independent_path('source'),{'state':'VERIFIED','operations':{operation:record}})
+    receipt=hw._science_operation_status({'request':{'operation_id':operation}})
+    assert receipt['state']==state and receipt['error']=='weak peak' and receipt['result']==result
+    assert receipt['request_sha256']==record['sha256'] and receipt['request_hash_kind']=='timing'
+    assert core.writes==[]
+
+
 FLOW_WRITE = 'flow-routing-configure'
 
 

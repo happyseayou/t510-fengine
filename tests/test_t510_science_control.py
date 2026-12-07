@@ -146,8 +146,8 @@ class FakeCore:
         return {"mts_result_id":"44"}
 
     def read_rfdc_mixer_frequencies(self):
-        return dict(available=True,mixers=[dict(kind=k,channel=i,frequency_mhz=200.0)
-                                         for k in ("adc","dac") for i in range(8)])
+        return dict(available=True,mixers=[dict(kind=k,tile=tile,block=block,frequency_mhz=-200.0 if k=='adc' else 200.0)
+                    for k in ('adc','dac') for tile in range(4) for block in ((0,1) if k=='adc' else (0,2))])
 
     def stop(self):
         self.stopped = True
@@ -320,7 +320,49 @@ class ScienceControlTransactions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"distinct DAC and ADC"):
             control.execute(self.core,self.journal,"timing-qualify",body)
         self.assert_no_source_mutation()
-        self.assert_unknown()
+        state=control.load(self.journal)
+        self.assertEqual(state['state'],'VERIFIED')
+        self.assertEqual(state['operations']['op-1']['state'],'REJECTED')
+        self.assertFalse(state['operations']['op-1']['result']['mapping_install_started'])
+
+    def test_weak_timing_fit_is_rejected_without_poisoning_the_source_or_replaying(self):
+        captures=self.fixtures()
+        rng=np.random.default_rng(510)
+        for capture in captures:
+            capture['channels'][0]['adc_iq']=rng.integers(-1000,1000,(4096,2)).tolist()
+        body=self.save_captures(captures)
+        before=control.source_status(self.core)
+        with self.assertRaisesRegex(control.TimingQualificationRejected,'weak or ambiguous'):
+            control.execute(self.core,self.journal,'timing-qualify',body)
+        record=control.load(self.journal)['operations']['op-1']
+        self.assertEqual(record['state'],'REJECTED')
+        self.assertEqual(record['result']['code'],'TIMING_QUALIFICATION_REJECTED')
+        self.assertEqual(control.load(self.journal)['state'],'VERIFIED')
+        self.assertEqual(control.source_status(self.core)['time_mapping_id'],before['time_mapping_id'])
+        self.assert_no_source_mutation()
+        saved=self.journal.read_bytes();writes=list(self.mmio.writes)
+        with self.assertRaises(control.TimingQualificationRejected):
+            control.execute(self.core,self.journal,'timing-qualify',body)
+        self.assertEqual(self.journal.read_bytes(),saved)
+        self.assert_no_source_mutation()
+        self.assertFalse([w for w in self.mmio.writes[len(writes):] if w!=(S+4,4)])
+        # A new, explicitly requested diagnostic is admitted after rejection.
+        control.execute(self.core,self.journal,'timing-marker',dict(envelope('next'),enabled=True,expected_source_epoch='1'))
+
+    def test_mapping_install_rejection_and_snapshot_failure_still_require_reconciliation(self):
+        for stage in ('install','snapshot'):
+            with self.subTest(stage=stage):
+                self.mmio.reject_commands.clear()
+                body=self.save_captures(self.fixtures())
+                if stage=='install':
+                    self.mmio.reject_commands.add(16)
+                    with self.assertRaisesRegex(RuntimeError,'rejected command'):
+                        control.execute(self.core,self.journal,'timing-qualify',body)
+                else:
+                    with patch.object(control,'source_clock_snapshot',side_effect=RuntimeError('snapshot acknowledgement timeout')):
+                        with self.assertRaisesRegex(RuntimeError,'snapshot acknowledgement timeout'):
+                            control.execute(self.core,self.journal,'timing-qualify',body)
+                self.assert_unknown()
 
     def test_time_mapping_corrupted_capture_sha_is_rejected_before_install(self):
         body=self.save_captures(self.fixtures())

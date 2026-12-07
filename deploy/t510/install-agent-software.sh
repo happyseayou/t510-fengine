@@ -16,7 +16,7 @@ for name,sha in m.items():
  assert not name.startswith('/') and '..' not in pathlib.Path(name).parts
  assert hashlib.sha256((p/name).read_bytes()).hexdigest()==sha,name
 assert 'python/t510_science_worker.py' in m and 'bin/t510-board-agent' in m and 'config/contracts/current.json' in m
-allowed=lambda name: name=='bin/t510-board-agent' or name=='config/contracts/current.json' or (name.startswith('python/') and name.endswith('.py'))
+allowed=lambda name: name=='bin/t510-board-agent' or name in ('config/contracts/current.json','config/contracts/rf-workpoints-v1.json','config/contracts/source-clock-v1.json','config/contracts/pps-scheduler-snapshot-v1.json') or (name.startswith('python/') and name.endswith('.py'))
 assert all(allowed(name) for name in m),'unexpected software-only manifest member'
 actual={str(f.relative_to(p)) for prefix in ('bin','python','config/contracts') for f in (p/prefix).rglob('*') if f.is_file()}
 assert actual==set(m),'unmanifested software payload'
@@ -63,6 +63,15 @@ cp -a "$stage/python/." "$current/python/"
 find "$current/python" -type d -name __pycache__ -prune -exec rm -rf -- {} +
 install -d "$current/config/contracts"
 install -m 0644 "$stage/config/contracts/current.json" "$current/config/contracts/current.json"
+if [[ -f "$stage/config/contracts/rf-workpoints-v1.json" ]]; then
+ install -m 0644 "$stage/config/contracts/rf-workpoints-v1.json" "$current/config/contracts/rf-workpoints-v1.json"
+fi
+if [[ -f "$stage/config/contracts/source-clock-v1.json" ]]; then
+ install -m 0644 "$stage/config/contracts/source-clock-v1.json" "$current/config/contracts/source-clock-v1.json"
+fi
+if [[ -f "$stage/config/contracts/pps-scheduler-snapshot-v1.json" ]]; then
+ install -m 0644 "$stage/config/contracts/pps-scheduler-snapshot-v1.json" "$current/config/contracts/pps-scheduler-snapshot-v1.json"
+fi
 cp "$stage/software-manifest.json" "$current/config/software-release.json"
 /usr/local/share/pynq-venv/bin/python3 - "$current" <<'PY'
 import ast,hashlib,json,pathlib,sys

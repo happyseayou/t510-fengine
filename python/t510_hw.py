@@ -1412,14 +1412,19 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
             "adc_tiles": [],
             "dac_tiles": [],
         }
+    adc_centers = [
+        -float(item["frequency_mhz"])
+        for item in mixers.get("mixers", [])
+        if item.get("kind") == "adc" and float(item.get("frequency_mhz", 0.0)) < 0.0
+    ]
     dac_centers = [
         float(item["frequency_mhz"])
         for item in mixers.get("mixers", [])
         if item.get("kind") == "dac" and float(item.get("frequency_mhz", 0.0)) > 0.0
     ]
     center_mhz = None
-    if dac_centers and max(dac_centers) - min(dac_centers) < 1e-6:
-        center_mhz = sum(dac_centers) / len(dac_centers)
+    if len(adc_centers) == 8 and max(adc_centers) - min(adc_centers) < 1e-6:
+        center_mhz = sum(adc_centers) / len(adc_centers)
     tx_flags = int(status.get("tx_link_status_flags", 0))
     mux_locked = bool(status.get("tx_cmac_source_mux_locked", 0))
     mux_source = int(status.get("tx_cmac_mux_selected_source", 0))
@@ -1445,6 +1450,7 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
         "board_id": int(status.get("board_id", 0)),
         "streaming": streaming,
         "error_flags": int(status.get("error_flags", 0)),
+        "rf_workpoints": __import__('python.t510_rf_workpoints', fromlist=['centers']).centers(mixers),
         "profile": {
             **_profile_name(status),
             "center_mhz": center_mhz,
@@ -1614,7 +1620,7 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
         "scheduled_sync": scheduled_sync,
         "reference_watchdog": _reference_watchdog_status(),
         "output_load": _load_output_load_state(),
-        "dac": controller.read_dac_channels(center_mhz=center_mhz),
+        "dac": controller.read_dac_channels(center_mhz=sum(dac_centers) / len(dac_centers) if len(dac_centers) == 8 and max(dac_centers) - min(dac_centers) < 1e-6 else None),
     }
 
 
@@ -3972,7 +3978,9 @@ def _science_operation(request, action):
         status=_status_snapshot(controller)
         return dict(source=status,correction=status.get('correction'),tracking=science.tracking_status(core,_science_path()),source_identity=science.source_status(core))
     if action == 'tracking-status': return science.tracking_status(core, _science_path())
-    if action == 'source-status': return science.source_status(core)
+    if action == 'source-status':
+        from python import t510_source_clock
+        return t510_source_clock.configuration(core,_independent_path('source'))
     if action == 'timing-status': return science.timing_status(core, _science_path())
     return science.execute(core, _science_path(), action, _body(request))
 
@@ -3998,6 +4006,27 @@ def _independent_operation(request,action):
 _INDEPENDENT_READS={'independent-capabilities','independent-receiver-status','independent-source-status','independent-receiver-configuration','independent-pps-status'}
 _INDEPENDENT_WRITES={f'independent-{kind}-{action}' for kind in ('receiver','source') for action in ('load','commit','cancel','reset')}|{'independent-receiver-configure','independent-source-configure','independent-source-prepare'}
 _FLOW_ROUTING_CONFIGURE = 'flow-routing-configure'
+_RF_WORKPOINT_WRITES = {'receiver-workpoint', 'source-workpoint'}
+
+def _rf_workpoint_plan(request, kind):
+    from python import t510_rf_workpoints as rf
+    core = _controller(request).require_core()
+    try:
+        return rf.prepare(core, kind, _body(request))
+    except rf.Rejected as exc:
+        raise RfWorkpointRejected(str(exc)) from exc
+
+
+def _rf_workpoint_operation(request, kind):
+    from python import t510_rf_workpoints as rf
+    core = _controller(request).require_core()
+    plan = request.get('_rf_prepared') or _rf_workpoint_plan(request, kind)
+    return rf.apply(core, plan)
+
+
+class RfWorkpointRejected(HelperError):
+    def __init__(self, message):
+        super().__init__('RF_WORKPOINT_REJECTED', message, exit_code=EXIT_STATE_CONFLICT)
 
 def _routing_operation(request, write):
     from python import t510_routing
@@ -4058,13 +4087,19 @@ def _science_operation_status(request):
     if 'action' in record: receipt['action'] = record['action']
     if record['state'] == 'DONE':
         receipt['result'] = science.operation_result(path, record)
-    elif record.get('command') == _FLOW_ROUTING_CONFIGURE:
+    elif record.get('command') == _FLOW_ROUTING_CONFIGURE or record.get('command') in _RF_WORKPOINT_WRITES:
         # The shared lock excludes a live writer during receipt reads.
         if receipt['state'] == 'MUTATING':
             receipt['state'] = 'UNKNOWN'
         receipt['request'] = record['request']
         if 'error' in record:
             receipt['error'] = record['error']
+        if 'reconciliation' in record:
+            receipt['reconciliation'] = record['reconciliation']
+    elif record.get('action') in science.TIMING_ACTIONS:
+        for key in ('error','result','diagnostics','reconciliation'):
+            if key in record:
+                receipt[key]=record[key]
     return receipt
 
 
@@ -4087,6 +4122,12 @@ def _science_dispatch(command, request):
     context = request.get('science_context')
     body = _body(request)
     flow_write = command == _FLOW_ROUTING_CONFIGURE
+    if command in _RF_WORKPOINT_WRITES and context is None:
+        raise HelperError('SCIENCE_OWNER_REQUIRED', 'RF tuning requires the Hub owner and operation headers', exit_code=EXIT_STATE_CONFLICT)
+    if command in _RF_WORKPOINT_WRITES:
+        import uuid
+        if str(uuid.UUID(context['operation_id'])) != context['operation_id']:
+            raise ValueError('RF tuning requires a canonical operation UUID')
     routing_write = flow_write or command == 'routing-configure'
     if routing_write:
         import uuid
@@ -4164,6 +4205,11 @@ def _science_dispatch(command, request):
         raise HelperError('SCIENCE_RECONCILIATION_REQUIRED','read back and stop before another mutation',exit_code=EXIT_STATE_CONFLICT)
 
     record = {'sha256': digest, 'command': command, 'request': body, 'state': 'MUTATING'}
+    if command in _RF_WORKPOINT_WRITES:
+        plan = _rf_workpoint_plan(request, command.split('-')[0])
+        request['_rf_prepared'] = plan
+        record['rf_workpoints_before'] = plan['before']
+        record['source_identity_before'] = {k: plan['source'][k] for k in ('source_epoch','time_mapping_id','sky_time_mapping_id','baseband_frequency_hz','flags')}
     journal.setdefault('legacy_operations', {})[operation_id] = record
     mutation = dict(owner=owner, state='MUTATING', last_operation=operation_id)
     if flow_write:
@@ -4185,7 +4231,7 @@ def _science_dispatch(command, request):
             completed.pop('flow_routing_operation', None)
         science.save(path, completed)
         return result
-    except FlowRoutingRejected as exc:
+    except (FlowRoutingRejected, RfWorkpointRejected) as exc:
         # The hardware precheck rejected the plan. Keep the previous owner and
         # instrument state, and preserve the rejection under the original UUID.
         record.update(state='REJECTED', error=str(exc))
@@ -4203,6 +4249,8 @@ def _science_dispatch(command, request):
 
 
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    'receiver-workpoint': lambda request: _rf_workpoint_operation(request, 'receiver'),
+    'source-workpoint': lambda request: _rf_workpoint_operation(request, 'source'),
     'integrity-status': lambda request: _integrity_snapshot(request),
     'routing-status': lambda request: _routing_operation(request, False),
     'routing-configure': lambda request: _routing_operation(request, True),

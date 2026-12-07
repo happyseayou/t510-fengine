@@ -41,6 +41,12 @@ PPS窗口：`+0x04`写1请求原子快照；`+0x00`依次为busy、快照有效�
 
 ## API与验证
 
+独立运动源另宣告 `config/contracts/source-clock-v1.json`。`source/prepare` 可提供
+`clock_domain=dac_native`、`sky_time_mapping_id`、`first_reference_sample0`；描述符使用 DAC 原生计数器。
+此路径不读取 ADC、PPS 或物理环回证明。现有 FPGA 仿射调度窗口装载恒等坐标，不能解释成测得零线缆延迟。
+原生坐标回执独立存入 `source_clock`，保留 `physical_mapping_id=null`、`loopback_calibrated=false`。
+原有显式物理校时 prepare 合同仍检查真实链路；校准失败不会使独立 DAC 运动依赖 ADC 信号。
+
 `GET/POST /api/v2/receiver/configuration`读取／配置输入；写请求使用独立队列原有的
 owner、operation和session信封，附加`input_kind`与`time_kind`。写入前保存事务意图，
 返回前检查ADC域实际标志；未知结果先对账，不能重发。

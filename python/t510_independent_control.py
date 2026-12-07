@@ -33,6 +33,9 @@ def capability(core):
     contracts_sha256=hashlib.sha256((Path(__file__).resolve().parents[1]/'config/contracts/current.json').read_bytes()).hexdigest()
     return {'supported':int(core.ctrl.read(0))==CORE,'data_origin':'hardware','component_contracts_sha256':contracts_sha256,'format':FORMAT,'queue_capacity':32,'segment_ticks':'640000000','descriptor_words':80,'independent_consumers':True,'operation_receipts':True,'lifecycle_receipts':True,'http_disconnect_preserves_execution':True,
         'protocol_version':6,'header_bytes':256,'time_kinds':['relative','simulated'],'real_utc_qualified':False,
+        'rf_workpoints':__import__('python.t510_rf_workpoints',fromlist=['capability']).capability(),
+        'source_clock':__import__('python.t510_source_clock',fromlist=['capability']).capability(),
+        'pps_scheduler_snapshot':{'schema':'t510.pps-scheduler-snapshot.v1','path':'/api/v2/time/pps'},
         'integrity_diagnostics':integrity_capability(core),
         'common_time':{'schema':'t510.time-evidence.v1','path':'/api/v2/time/evidence','real_multiboard_qualified':False,'qualification_state':'UNQUALIFIED','tai_mapping_write_supported':False},
         'routing':{'path':'/api/v2/routing','schema':'t510.routing.v1','all_spec_blocks_required':True,'frequency_selection':'receiver_only'},
@@ -95,14 +98,20 @@ def pps_status(core):
     if int(core.ctrl.read(0))!=CORE:raise RuntimeError('PPS capture requires core3a')
     c=core.ctrl
     if int(c.read(PPS_BASE+0x24))!=0x50505332:raise RuntimeError('PPS aperture identity mismatch')
+    # The monitor sequence and scheduled-sync PPS counter have independent reset
+    # histories. Bridge them at this capture instead of assuming equal values.
+    scheduler_before=core._read64(core.regs.SYNC_CURRENT_PPS_LO)
     errors=int(c.read(PPS_BASE+32));before=time.time_ns();mono=time.monotonic_ns()
     c.write(PPS_BASE+4,1);deadline=time.monotonic()+.5
     while int(c.read(PPS_BASE))&1:
         if time.monotonic()>deadline:raise RuntimeError('PPS snapshot acknowledgement timeout')
     after=time.time_ns();mono_after=time.monotonic_ns();flags=int(c.read(PPS_BASE))
+    scheduler_after=core._read64(core.regs.SYNC_CURRENT_PPS_LO)
     if not flags&2 or int(c.read(PPS_BASE+32))!=errors:raise RuntimeError('PPS snapshot was not accepted')
     def u64(offset):return str(int(c.read(PPS_BASE+offset))|(int(c.read(PPS_BASE+offset+4))<<32))
     return {'sample0':u64(8),'adc_sample0':u64(40),'pps_sequence':u64(16),'recent':bool(flags&4),'reference_locked':bool(flags&8),
+        'scheduler_snapshot_schema':'t510.pps-scheduler-snapshot.v1',
+        'scheduler_pps_count':str(scheduler_after),'scheduler_pps_coherent':scheduler_before==scheduler_after,
         'quantization_uncertainty_ticks':int(c.read(PPS_BASE+24)),'sample0_rate_hz':int(c.read(PPS_BASE+28)),
         'snapshot_before_ns':str(before),'snapshot_after_ns':str(after),
         'snapshot_monotonic_before_ns':str(mono),'snapshot_monotonic_after_ns':str(mono_after),
@@ -136,6 +145,7 @@ def execute(core,path,kind,action,body):
     encoded=[]
     packed_context=None
     source_frequency_word=None
+    native_clock=None
     if action=='load':
         if set(body)!=ENVELOPE|{'format','time_mapping_id','sample_rate_msps','configuration_crc32','segments'} or body['format']!=FORMAT:raise ValueError('load contract')
         segments=body['segments']
@@ -149,15 +159,23 @@ def execute(core,path,kind,action,body):
             packed_context=context_words(body)
         else:
             expected=ENVELOPE|{'kind','rf_center_hz','rf_frequency_hz','amplitude_percent','wiring_id','expected_source_epoch'}
-            if set(body)!=expected or body['kind']!='tone' or body['rf_center_hz']!=200000000 or body['rf_frequency_hz'] not in (180000000,220000000,240000000) or body['amplitude_percent']!=25 or not isinstance(body['wiring_id'],str) or not body['wiring_id']:raise ValueError('independent source configuration')
+            from .t510_rf_workpoints import capability
+            contract=capability()
+            if set(body)!=expected or body['kind']!='tone' or body['rf_frequency_hz'] not in contract['source_tone_rf_hz'] or body['amplitude_percent']!=contract['source_amplitude_percent'] or not isinstance(body['wiring_id'],str) or not body['wiring_id']:raise ValueError('independent source configuration')
+            rate=core.read_status().get('science_sample_rate_msps',0)*1_000_000
+            profile=next((p for p in contract['profiles'] if p['sample_rate_hz']==rate),None)
+            center=body.get('rf_center_hz')
+            if set(body)!=expected or body['kind']!='tone' or not profile or not isinstance(center,(int,float)) or not profile['center_min_hz']<=center<=profile['center_max_hz'] or body['rf_frequency_hz'] not in contract['source_tone_rf_hz'] or abs(body['rf_frequency_hz']-center)>=rate/2 or body['amplitude_percent']!=contract['source_amplitude_percent'] or not isinstance(body['wiring_id'],str) or not body['wiring_id']:raise ValueError('independent source configuration')
             uint(body['expected_source_epoch'])
             # JSON numbers may encode these exact integer Hz values as floats.
             # Validate above, then encode before any MMIO or durable mutation.
             # Keep the original request untouched for its receipt hash.
             source_frequency_word=(int(body['rf_frequency_hz'])-int(body['rf_center_hz']))&0xffffffff
     elif action=='prepare':
-        if kind!='source' or set(body)!=ENVELOPE|{'physical_mapping_id','sky_time_mapping_id','first_reference_sample0'}:raise ValueError('source schedule contract')
-        if any(uint(body[k])==0 for k in ('physical_mapping_id','sky_time_mapping_id')):raise ValueError('two independent time mappings required')
+        native=body.get('clock_domain')=='dac_native'
+        fields={'clock_domain','sky_time_mapping_id','first_reference_sample0'} if native else {'physical_mapping_id','sky_time_mapping_id','first_reference_sample0'}
+        if kind!='source' or set(body)!=ENVELOPE|fields:raise ValueError('source schedule contract')
+        if uint(body['sky_time_mapping_id'])==0 or (not native and uint(body['physical_mapping_id'])==0):raise ValueError('nonzero schedule identities required')
         uint(body['first_reference_sample0'])
     elif set(body)!=ENVELOPE:raise ValueError('unexpected fields')
     owner={k:body[k] for k in ('owner_id','owner_generation','observation_id','session_id')}
@@ -181,9 +199,13 @@ def execute(core,path,kind,action,body):
         if source['source_epoch']!=body['expected_source_epoch'] or uint(body['session_id'])<=int(source['source_epoch']):raise ValueError('new source identity or expected epoch is stale')
         if source['status']&(2|4):raise ValueError('source still scheduled or active')
         if core.read_status().get('streaming',False) and receiver_configuration(core)['input_kind']=='dac_loopback':raise ValueError('stop linked loopback receiver before source reconfiguration')
-        mixers=core.read_rfdc_mixer_frequencies();used=[v for v in mixers.get('mixers',[]) if abs(v['frequency_mhz'])>1e-6]
-        if not mixers.get('available') or any(abs(abs(v['frequency_mhz'])-200)>.001 for v in used) or any(sum(v['kind']==k for v in used)<8 for k in ('adc','dac')):raise ValueError('RFDC readback does not establish eight-input 200 MHz centre')
-    if action=='prepare':
+        from .t510_rf_workpoints import centers
+        actual=centers(core.read_rfdc_mixer_frequencies())['source']['center_hz']
+        if actual is None or abs(actual-body['rf_center_hz'])>.001:raise ValueError('DAC RFDC center differs from source configuration')
+    if action=='prepare' and body.get('clock_domain')=='dac_native':
+        from . import t510_source_clock
+        native_clock=t510_source_clock.precheck(core,body,hw)
+    elif action=='prepare':
         source=journal.source_status(core)
         if source['source_epoch']!=body['session_id'] or source['time_mapping_id']!=body['physical_mapping_id'] or not source['status']&32 or source['status']&(2|4|8|16|256|512):raise ValueError('source physical time mapping is not ready')
         if state.get('active_time_mapping_id')!=body['physical_mapping_id'] or body['physical_mapping_id'] not in state.get('time_mappings',{}):raise ValueError('physical timing qualification receipt required')
@@ -236,11 +258,20 @@ def execute(core,path,kind,action,body):
             if source['baseband_frequency_hz']!=body['rf_frequency_hz']-body['rf_center_hz'] or source['peak_adu']!=journal.PEAK_ADU:raise RuntimeError('source configuration readback differs')
             state['source_configuration']=body;after={**status(core,kind),'source':source}
         elif action=='prepare':
+            if native_clock is not None:
+                t510_source_clock.install(core,native_clock)
             journal.write64(c,journal.SOURCE+0xf8,uint(body['sky_time_mapping_id']))
             journal.write64(c,journal.SOURCE+32,uint(body['first_reference_sample0']))
             source=journal.source_command(core,8)
-            if source['sky_time_mapping_id']!=body['sky_time_mapping_id'] or source['adc_origin']!=body['first_reference_sample0'] or source['source_epoch']!=body['session_id']:raise RuntimeError('source scheduled identity differs from request')
-            after={**status(core,kind),'source':source,'counter_continuity':counter_continuity,'output_applied':False}
+            if source['sky_time_mapping_id']!=body['sky_time_mapping_id'] or source['adc_origin']!=body['first_reference_sample0'] or source['source_epoch']!=body['session_id'] or source.get('errors',0):raise RuntimeError('source scheduled identity differs from request')
+            if native_clock is not None and source['dac_origin']!=body['first_reference_sample0']:
+                raise RuntimeError('DAC-native schedule origin differs from loaded descriptor time')
+            if native_clock is not None:
+                state['source_clock']=native_clock
+                state['active_time_mapping_id']=None
+                after={**status(core,kind),'source':source,'source_clock':native_clock,'output_applied':False}
+            else:
+                after={**status(core,kind),'source':source,'counter_continuity':counter_continuity,'output_applied':False}
         elif action=='load':
             for e in encoded:
                 c.write(b+4,1)

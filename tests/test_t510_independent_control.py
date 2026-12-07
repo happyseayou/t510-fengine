@@ -123,14 +123,26 @@ def test_receiver_unknown_configuration_write_is_not_replayed(tmp_path):
 def test_pps_snapshot_has_precise_identity_but_does_not_claim_utc_qualification():
     core=setup();core.ctrl.reg.update({PPS_BASE+36:0x50505332,PPS_BASE:14,PPS_BASE+8:17,PPS_BASE+12:0x80000000,
         PPS_BASE+16:29,PPS_BASE+20:0x80000000,PPS_BASE+24:4,PPS_BASE+28:320000000})
+    core.regs.SYNC_CURRENT_PPS_LO=0xac6c
+    core._read64=lambda offset:(1<<63)+37
     result=pps_status(core)
     assert result['sample0']==str((1<<63)+17) and result['pps_sequence']==str((1<<63)+29)
     assert result['recent'] and result['reference_locked']
     assert not result['pps_edge_bracketed'] and not result['utc_second_qualified']
+    assert result['scheduler_snapshot_schema']=='t510.pps-scheduler-snapshot.v1'
+    assert result['scheduler_pps_count']==str((1<<63)+37) and result['scheduler_pps_coherent']
     assert core.ctrl.writes==[(PPS_BASE+4,1)]
     core.ctrl.reg[0]=0x10039;before=len(core.ctrl.writes)
     with pytest.raises(RuntimeError,match='core3a'):pps_status(core)
     assert len(core.ctrl.writes)==before
+
+def test_pps_scheduler_bridge_rejects_a_counter_crossing_during_capture():
+    core=setup();core.ctrl.reg.update({PPS_BASE+36:0x50505332,PPS_BASE:14,PPS_BASE+16:29})
+    core.regs.SYNC_CURRENT_PPS_LO=0xac6c
+    counts=iter([37,38]);core._read64=lambda offset:next(counts)
+    result=pps_status(core)
+    assert result['pps_sequence']=='29' and result['scheduler_pps_count']=='38'
+    assert not result['scheduler_pps_coherent']
 
 @pytest.mark.parametrize('change',[
     {'time_kind':'tai'},
@@ -151,7 +163,7 @@ def source_request():
 @pytest.mark.parametrize('number_type',[int,float])
 def test_source_configuration_keeps_receiver_clock_and_control_untouched(tmp_path,monkeypatch,frequency,number_type):
     from python import t510_science_control as j
-    core=setup();core.read_status=lambda:{'streaming':False}
+    core=setup();core.read_status=lambda:{'streaming':False,'science_sample_rate_msps':320}
     core.read_rfdc_mixer_frequencies=lambda:{'available':True,'mixers':[{'kind':k,'frequency_mhz':200} for k in ('adc','dac') for _ in range(8)]}
     source={'source_epoch':'19','status':65,'baseband_frequency_hz':frequency-200000000,'peak_adu':j.PEAK_ADU}
     monkeypatch.setattr(j,'source_status',lambda c:dict(source))
@@ -210,6 +222,61 @@ def test_source_prepare_keeps_physical_and_sky_mappings_distinct(tmp_path,monkey
         assert execute(core,path,'source','prepare',body)==result
         assert core.ctrl.writes==[(j.SOURCE+0xf8,5678),(j.SOURCE+0xfc,0),(j.SOURCE+32,int(body['first_reference_sample0'])),(j.SOURCE+36,0)]
 
+
+@pytest.mark.parametrize('fault',[None,'stale_epoch','near_deadline','lost_install'])
+def test_dac_native_source_has_no_adc_or_loopback_dependency(tmp_path,monkeypatch,fault):
+    from python import t510_science_control as j
+    from python import t510_independent_control as independent
+    core=setup();path=tmp_path/'source.json'
+    original_write=core.ctrl.write
+    def write(address,value):
+        original_write(address,value)
+        if j.SOURCE<=address<j.SOURCE+256:core.ctrl.reg[address]=value
+    core.ctrl.write=write
+    body={k:v for k,v in request().items() if k in independent.ENVELOPE}
+    body.update(clock_domain='dac_native',sky_time_mapping_id='5678',first_reference_sample0='960000400')
+    source={'source_epoch':'20','time_mapping_id':'0','source_to_adc_ticks':'0','raw_sample0':'400',
+            'status':97,'errors':0,'marker_active':False,'sky_time_mapping_id':'0'}
+    if fault=='stale_epoch':source['source_epoch']='19'
+    if fault=='near_deadline':source['raw_sample0']='960000396'
+    queue={'session_id':'20','time_mapping_id':'5678','first_reference_sample0':body['first_reference_sample0'],
+           'initial_count':32,'errors':0,'armed':False,'active':False}
+    monkeypatch.setattr(independent,'status',lambda c,k:dict(queue))
+    monkeypatch.setattr(j,'source_status',lambda c:dict(source))
+    monkeypatch.setattr(j,'chain_identity',lambda *a:pytest.fail('native source read the ADC signal chain'))
+    monkeypatch.setattr(independent,'pps_status',lambda *a:pytest.fail('native source read ADC PPS'))
+    calls=[]
+    def command(c,cmd):
+        calls.append(cmd)
+        if cmd==16:
+            if fault=='lost_install':raise OSError('lost native coordinate ACK')
+            source.update(time_mapping_id=str(j.read_u64(c.ctrl,j.SOURCE+48)),source_to_adc_ticks='0',status=97)
+        elif cmd==8:
+            source.update(sky_time_mapping_id='5678',adc_origin=body['first_reference_sample0'],dac_origin=body['first_reference_sample0'])
+        else:pytest.fail(f'unexpected command {cmd}')
+        return dict(source)
+    monkeypatch.setattr(j,'source_command',command)
+    if fault in ('stale_epoch','near_deadline'):
+        with pytest.raises(ValueError):execute(core,path,'source','prepare',body)
+        assert not core.ctrl.writes and not calls
+        return
+    if fault=='lost_install':
+        with pytest.raises(OSError):execute(core,path,'source','prepare',body)
+        assert j.load(path)['operations'][body['operation_id']]['state']=='UNKNOWN'
+        count=len(core.ctrl.writes)
+        with pytest.raises(RuntimeError,match='unknown'):execute(core,path,'source','prepare',body)
+        assert len(core.ctrl.writes)==count and calls==[16]
+        return
+    result=execute(core,path,'source','prepare',body)
+    assert result['source_clock']['clock_domain']=='dac_native'
+    assert result['source_clock']['physical_mapping_id'] is None
+    assert result['source_clock']['loopback_calibrated'] is False
+    assert not j.load(path).get('time_mappings') and not j.load(path).get('active_time_mapping_id')
+    assert calls==[16,8] and not result['output_applied']
+    assert all(j.SOURCE<=address<j.SOURCE+256 for address,value in core.ctrl.writes)
+    writes=list(core.ctrl.writes)
+    assert execute(core,path,'source','prepare',body)==result and core.ctrl.writes==writes
+
 @pytest.mark.parametrize('kind',['source','receiver'])
 def test_reset_disables_only_the_source_producer_and_replays_the_receipt(tmp_path,monkeypatch,kind):
     from python import t510_science_control as journal
@@ -225,6 +292,26 @@ def test_reset_disables_only_the_source_producer_and_replays_the_receipt(tmp_pat
     assert not result['active'] and result['staged']==0
     assert execute(core,tmp_path/'queue.json',kind,'reset',body)==result
     assert calls==([2] if kind=='source' else [])
+
+
+def test_dac_clock_snapshot_excludes_later_journal_and_http_wait(monkeypatch):
+    from python import t510_source_clock as native
+    from python import t510_science_control as journal
+    now=[1000000000000]
+    def snapshot(core):
+        now[0]+=10000
+        return {'source_epoch':'20','raw_sample0':'9007199254741999','time_mapping_id':'0'},{}
+    def slow_load(path):
+        now[0]+=2000000000
+        return {}
+    monkeypatch.setattr(native,'system_clock',lambda:{'synchronized':True,'uncertainty_ns':'1000'})
+    monkeypatch.setattr(native.time,'time_ns',lambda:now[0])
+    monkeypatch.setattr(native.time,'monotonic_ns',lambda:now[0])
+    monkeypatch.setattr(journal,'source_clock_snapshot',snapshot)
+    monkeypatch.setattr(journal,'load',slow_load)
+    result=native.configuration(None,None)['clock_snapshot']
+    assert int(result['after_unix_ns'])-int(result['before_unix_ns'])==10000
+    assert result['wall_clock_continuous'] and result['raw_sample0']=='9007199254741999'
 
 
 def test_source_disable_lost_acknowledgement_is_not_retried(tmp_path,monkeypatch):

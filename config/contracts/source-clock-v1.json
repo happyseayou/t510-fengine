@@ -1,0 +1,15 @@
+{
+  "schema": "t510.source-clock.v1",
+  "clock_domain": "dac_native",
+  "prepare_path": "/api/v2/source/prepare",
+  "sample_counter_field": "raw_sample0",
+  "utc_anchor_basis": "Hub synchronized UTC transferred by bounded clock exchange; device processing time excluded",
+  "clock_exchange_schema": "t510.clock-exchange.v1",
+  "counter_snapshot_max_ns": "100000000",
+  "mapping": "identity between source descriptor ticks and the DAC raw counter; not a DAC-to-ADC measurement",
+  "physical_loopback_required": false,
+  "loopback_calibrated": false,
+  "hardware_common_time_qualified": false,
+  "shared_hardware": ["converter sample clock", "reference clock"],
+  "prepare_fields": ["clock_domain", "sky_time_mapping_id", "first_reference_sample0"]
+}

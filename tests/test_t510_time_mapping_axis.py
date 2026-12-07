@@ -10,6 +10,21 @@ from python.t510_time_mapping import qualify, estimate, MAPPING_FORMAT, CORRELAT
 FIXTURE=Path(__file__).parent/'data/time-mapping'
 
 class AxisTimeMappingTests(unittest.TestCase):
+    def test_digitally_translated_fixture_supports_distinct_adc_dac_centers(self):
+        captures,metadata=self.captures()
+        for capture in captures:
+            for mixer in capture['chain_identity']['mixer_frequencies']['mixers']:
+                if mixer['kind']=='adc':mixer['frequency_mhz']=-300.
+            for row in capture['channels']:
+                y=np.asarray(row['adc_iq']);z=(y[:,0]+1j*y[:,1])*np.exp(-2j*np.pi*100e6*np.arange(len(y))/320e6)
+                row['adc_iq']=np.column_stack((z.real,z.imag)).tolist()
+        with self.assertRaisesRegex(ValueError,'weak or ambiguous'):
+            estimate(captures[0]['channels'][0])
+        result=qualify(captures,captures[0]['chain_identity'])
+        self.assertAlmostEqual(result['frequency_shift_hz'],-100e6,places=3)
+        self.assertEqual(result['source_to_adc_ticks'],metadata['expected_source_to_adc_ticks'])
+        self.assertFalse(result['visibility_baseline_transferred'])
+
     def captures(self):
         metadata=json.loads((FIXTURE/'axis-captures.json').read_text())
         captures=metadata['captures']

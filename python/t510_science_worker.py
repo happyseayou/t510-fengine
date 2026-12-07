@@ -11,7 +11,7 @@ LIMIT = 8 * 1024 * 1024
 # START/STOP only gate the receive stream. They retain driver handles and still
 # pass through the legacy owner fence and durable operation journal in main().
 COMMANDS = hw._SCIENCE_READS | hw._SCIENCE_WRITES | {
-    'start', 'stop', 'routing-configure', hw._FLOW_ROUTING_CONFIGURE,
+    'start', 'stop', 'routing-configure', hw._FLOW_ROUTING_CONFIGURE, *hw._RF_WORKPOINT_WRITES,
 }
 
 def serve(source=None, sink=None):

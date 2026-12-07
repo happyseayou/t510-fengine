@@ -1,0 +1,12 @@
+{
+  "schema": "t510.pps-scheduler-snapshot.v1",
+  "path": "/api/v2/time/pps",
+  "monitor_counter": "pps_sequence",
+  "scheduler_counter": "scheduler_pps_count",
+  "counter_encoding": "decimal string",
+  "coherence_field": "scheduler_pps_coherent",
+  "coherence_rule": "scheduler counter unchanged across the acknowledged monitor capture",
+  "edge_sample0": "monitor raw sample counter at its last PPS edge",
+  "scheduling_rule": "reserve and prove against scheduler_pps_count; never use monitor pps_sequence as a scheduler count",
+  "absolute_time_qualified": false
+}

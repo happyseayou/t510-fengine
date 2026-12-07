@@ -1,0 +1,20 @@
+{
+  "schema": "t510.rf-workpoints.v1",
+  "revision": 1,
+  "receiver_path": "/api/v2/receiver/workpoint",
+  "source_path": "/api/v2/source/workpoint",
+  "status_field": "rf_workpoints",
+  "receiver_center": "negative ADC RFDC mixer frequency",
+  "source_center": "positive DAC RFDC mixer frequency",
+  "shared_resources": ["sample_rate_hz", "clock_reference", "physical_time_counter"],
+  "profiles": [
+    {"sample_rate_hz": 160000000, "center_min_hz": 80000000, "center_max_hz": 1840000000},
+    {"sample_rate_hz": 320000000, "center_min_hz": 160000000, "center_max_hz": 1760000000}
+  ],
+  "source_tone_rf_hz": [180000000, 220000000, 240000000],
+  "source_amplitude_percent": 25,
+  "time_mapping_format": "T510_TIME_MAPPING_V4",
+  "correlation_basis": "dac_post_formatter_adc_axis_iq16_frequency_translation_v2",
+  "mutation": "stopped receiver; update only the selected converter bank; preserve the other bank, clocks, counters, source epoch and model queues",
+  "receiver_epoch": "start a new receiver session after retuning; NCO readback does not qualify RF phase or absolute RF"
+}
