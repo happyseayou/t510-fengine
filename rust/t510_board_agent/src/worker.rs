@@ -23,6 +23,11 @@ pub fn supported(name: &str) -> bool {
             | "time-evidence"
             | "start"
             | "stop"
+            | "stop-control"
+            | "maintenance-receiver-status"
+            | "maintenance-source-status"
+            | "maintenance-receiver-append"
+            | "maintenance-source-append"
             | "science-operation-status"
             | "independent-capabilities"
             | "independent-receiver-configuration"
@@ -93,7 +98,10 @@ impl Pool {
         let mut bytes=serde_json::to_vec(&json!({"protocol":PROTOCOL,"sequence":sequence,"command":command,"envelope":envelope})).map_err(|e|e.to_string())?;
         if bytes.len()>LIMIT {return Err("worker request too large; outcome not executed".into())}
         bytes.push(b'\n');
-        let reply=tokio::time::timeout(Duration::from_secs(if cold {seconds.max(30)}else{seconds}),async {
+        // Importing the PYNQ driver and opening existing mappings is a cold
+        // start. The resident exchanges retain their ordinary short deadline.
+        let budget = if cold { seconds.max(30) } else { seconds };
+        let reply=tokio::time::timeout(Duration::from_secs(budget),async {
             worker.input.write_all(&bytes).await.map_err(|e|e.to_string())?;worker.input.flush().await.map_err(|e|e.to_string())?;
             let mut consumed=0;
             loop {
@@ -142,6 +150,14 @@ for line in sys.stdin:
   let a=pool.invoke(&c,"tracking-status",json!({}),2).await.unwrap();let b=pool.invoke(&c,"tracking-status",json!({}),2).await.unwrap();
   assert_eq!(a.1["result"]["pid"],b.1["result"]["pid"]);assert_eq!(pool.diagnostics().await["spawns"],1);
   pool.invalidate().await;let next=pool.invoke(&c,"tracking-status",json!({}),2).await.unwrap();assert_ne!(a.1["result"]["pid"],next.1["result"]["pid"]);assert_eq!(pool.diagnostics().await["spawns"],2);
+ }
+ #[tokio::test]
+ async fn maintenance_read_can_warm_once_and_then_reuse_the_worker(){
+  let (_d,c)=fixture();let pool=Pool::default();
+  let first=pool.invoke(&c,"maintenance-receiver-status",json!({"mode":"slow"}),0).await.unwrap();
+  let next=pool.invoke(&c,"maintenance-receiver-status",json!({}),1).await.unwrap();
+  assert_eq!(first.1["result"]["pid"],next.1["result"]["pid"]);
+  assert_eq!(pool.diagnostics().await["spawns"],1);
  }
  #[tokio::test]
  async fn canceled_exchange_kills_worker_and_never_consumes_a_stale_reply(){

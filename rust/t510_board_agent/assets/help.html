@@ -27,7 +27,13 @@
     <p>读操作、独立模型和接收启停复用受监督的常驻 Python helper；重配置使用独占一次性 helper。已接受的操作不因 HTTP 断开而取消。Agent 同一时刻只接受一个自身发起的硬件请求；冲突返回 <code>409 HARDWARE_BUSY</code>。Agent 不管理 Jupyter，也不能阻止 notebook 同时写硬件。</p>
   </section>
 
-  <section><h2>原操作回执</h2><p><code>GET /api/v2/operations/{operation}</code> 在硬件锁内查询原操作编号。DONE 返回校验后的原始结果与请求 SHA256；NOT_FOUND 才允许用完全相同的编号和参数重发。UNKNOWN 表示执行中断，必须对账，不能重做硬件写入。</p></section>
+  <section><h2>原操作回执</h2><p><code>GET /api/v2/operations/{operation}</code> 查询原操作编号。DONE 返回校验后的原始结果与请求 SHA256。UNKNOWN 和 NOT_FOUND 均须对账后再处理。</p></section>
+  <section><h2>模型维护</h2>
+    <p><code>GET /api/v2/model-maintenance/{kind}/status</code> 一次读取接收或源队列、对应硬件计数器和板端启动身份。</p>
+    <p><code>POST /api/v2/model-maintenance/{kind}/append</code> 校验队尾、启动身份和硬件截止后追加模型。</p>
+    <p><code>GET /api/v2/model-maintenance/operations/{operation}</code> 直接读回执。NOT_FOUND 只表示本机当前没有该原回执。</p>
+    <p><code>POST /api/v2/model-maintenance/receiver/stop</code> 保存接收停止及排空回读。</p>
+  </section>
 
   <section>
     <h2>发现与文档</h2>

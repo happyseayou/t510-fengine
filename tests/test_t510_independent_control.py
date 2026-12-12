@@ -28,8 +28,9 @@ class Control:
                 import zlib,struct
                 w=self.words[base]
                 if len(w)!=80 or zlib.crc32(struct.pack('<80I',*w))&0xffffffff!=self.expected[base]:self.reg[base+32]=self.read(base+32)+1;return
-                first=self.read(base+72)==0
-                self.reg[base+72]=(self.read(base+72)+1)&63;self.reg[base+76]=self.read(base+76)+1
+                first=self.read(base+76)==0
+                self.reg[base+72]=(self.read(base+72)+1)&63
+                if not self.read(base)&1:self.reg[base+76]=self.read(base+76)+1
                 for dest,i in [(48,8),(56,10),(64,12)]:self.reg[base+dest]=w[i];self.reg[base+dest+4]=w[i+1]
                 if first:self.reg[base+40]=w[6];self.reg[base+44]=w[7]
             elif v==3:self.reg[base+24]=self.read(base+72)
@@ -83,6 +84,95 @@ def test_different_queue_session_and_cancel_do_not_share_lifetime(tmp_path):
     execute(core,tmp_path/'receiver.json','receiver','cancel',cancel)
     from python.t510_independent_control import status
     assert status(core,'receiver')['cancelled'] and not status(core,'source')['cancelled']
+
+
+@pytest.mark.parametrize('samples, expected, writes_started', [
+    ([100], 'REJECTED', False),
+    ([90, 100], 'REJECTED', False),
+    ([90, 95, 100], 'UNKNOWN', True),
+    ([90, 95, 99], 'DONE', True),
+])
+def test_guarded_append_checks_deadline_before_writes_and_publication(
+        tmp_path, monkeypatch, samples, expected, writes_started):
+    import hashlib
+    from uuid import uuid4
+    from python import t510_independent_control as control
+
+    core = setup()
+    path = tmp_path / 'receiver.json'
+    body = request()
+    first = execute(core, path, 'receiver', 'load', body)
+    prior_count = len(core.ctrl.writes)
+    boot_id = str(uuid4())
+    readings = iter(samples)
+    monkeypatch.setattr(control, 'maintenance_clock', lambda *_: {
+        'sample0':str(next(readings)), 'boot_id':boot_id, 'clock_domain':'adc_raw',
+    })
+    operation = str(uuid4())
+    tail = first['queued_until_sample0']
+    body['operation_id'] = operation
+    body['segments'][0].update(segment_id='2', reference_sample0=tail,
+                               valid_until_sample0=str(int(tail)+SEGMENT_TICKS))
+    body['admission'] = {'boot_id':boot_id, 'clock_domain':'adc_raw',
+                         'not_after_sample0':'100', 'expected_tail_sample0':tail}
+    if expected == 'UNKNOWN':
+        with pytest.raises(control.AppendRejected):
+            control.guarded_append(core, path, 'receiver', body)
+    else:
+        assert control.guarded_append(core, path, 'receiver', body)['state'] == expected
+    receipt = json.loads(control.operation_path(path, operation).read_text())
+    assert receipt['state'] == expected
+    expected_hash = hashlib.sha256(control.journal.canonical({
+        'kind':'receiver','action':'append','body':body,
+    }).encode()).hexdigest()
+    assert receipt['request_sha256'] == expected_hash
+    assert (len(core.ctrl.writes) > prior_count) == writes_started
+    assert core.ctrl.read(BASE['receiver'] + 24) == (2 if expected == 'DONE' else 1)
+    assert control.guarded_append(core, path, 'receiver', body) == receipt
+    assert control.unresolved_append(path) == (expected == 'UNKNOWN')
+    body['admission']['not_after_sample0'] = '200'
+    with pytest.raises(ValueError, match='operation ID conflict'):
+        control.guarded_append(core, path, 'receiver', body)
+
+
+def test_guarded_append_preserves_active_queue_identity_after_producer_wrap(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from uuid import uuid4
+    from python import t510_independent_control as control
+
+    core = setup()
+    path = tmp_path / 'receiver.json'
+    base = BASE['receiver']
+    body = request()
+    prototype = body['segments'][0]
+
+    def descriptors(begin, count):
+        return [dict(deepcopy(prototype), segment_id=str(i+1),
+                     reference_sample0=str(400+i*SEGMENT_TICKS),
+                     valid_until_sample0=str(400+(i+1)*SEGMENT_TICKS))
+                for i in range(begin, begin+count)]
+
+    first = execute(core, path, 'receiver', 'load', dict(body, segments=descriptors(0, 32)))
+    assert first['staged'] == first['initial_count'] == 32
+    core.ctrl.reg[base] = 3  # armed and active
+    boot = str(uuid4())
+    monkeypatch.setattr(control, 'maintenance_clock', lambda *_: {
+        'boot_id':boot, 'clock_domain':'adc_raw', 'sample0':'10',
+    })
+    last = first
+    for begin, consumed, expected in [(32, 18, 48), (48, 34, 0), (64, 50, 16)]:
+        core.ctrl.reg[base+0x1c] = consumed
+        windows = {'boot_id':boot, 'clock_domain':'adc_raw', 'not_after_sample0':'100',
+                   'expected_tail_sample0':last['queued_until_sample0']}
+        append = dict(body, operation_id=str(uuid4()), admission=windows,
+                      segments=descriptors(begin, 16))
+        receipt = control.guarded_append(core, path, 'receiver', append)
+        assert receipt['state'] == 'DONE'
+        last = receipt['result']
+        assert last['staged'] == last['published'] == expected
+        assert last['initial_count'] == 32
+        for key in ('first_reference_sample0', 'session_id', 'time_mapping_id'):
+            assert last[key] == first[key]
 
 def configuration_request(kind='external',time_kind='relative'):
     return {**{k:v for k,v in request().items() if k in {'owner_id','owner_generation','operation_id','observation_id','expected_board_id','session_id'}},

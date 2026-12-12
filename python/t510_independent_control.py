@@ -6,6 +6,8 @@ per-operation receipts and never replays an interrupted write.
 """
 import hashlib
 import time
+import uuid
+from pathlib import Path
 from . import t510_science_control as journal
 from .t510_session import FORMAT, MAGIC, encode
 from .t510_science_wire import uint
@@ -16,6 +18,7 @@ INPUT_BASE=0xea00
 PPS_BASE=0xe900
 TIME_BASE=0xeb00
 ENVELOPE={'owner_id','owner_generation','operation_id','observation_id','expected_board_id','session_id'}
+MAINTENANCE = 't510.model-maintenance.v1'
 
 def receipt(path,operation_id):
     """Read under the same exclusive worker lock as execute; never replay MMIO."""
@@ -35,6 +38,7 @@ def capability(core):
         'protocol_version':6,'header_bytes':256,'time_kinds':['relative','simulated'],'real_utc_qualified':False,
         'rf_workpoints':__import__('python.t510_rf_workpoints',fromlist=['capability']).capability(),
         'source_clock':__import__('python.t510_source_clock',fromlist=['capability']).capability(),
+        'model_maintenance':{'schema':MAINTENANCE,'path':'/api/v2/model-maintenance'},
         'pps_scheduler_snapshot':{'schema':'t510.pps-scheduler-snapshot.v1','path':'/api/v2/time/pps'},
         'integrity_diagnostics':integrity_capability(core),
         'common_time':{'schema':'t510.time-evidence.v1','path':'/api/v2/time/evidence','real_multiboard_qualified':False,'qualification_state':'UNQUALIFIED','tai_mapping_write_supported':False},
@@ -133,7 +137,106 @@ def status(core,kind):
         'initial_count':int(c.read(b+0x4c)),'first_reference_sample0':u64(0x28),'queued_until_sample0':u64(0x30),
         'session_id':u64(0x38),'time_mapping_id':u64(0x40)}
 
-def execute(core,path,kind,action,body):
+class AppendRejected(ValueError):
+    """The board can prove that no descriptor writes were started."""
+
+
+def operation_path(path, operation):
+    if str(uuid.UUID(operation)) != operation:
+        raise ValueError('canonical operation UUID required')
+    return Path(path).parent / 't510-model-operations' / (operation + '.json')
+
+
+def pending_path(path):
+    return Path(path).with_suffix('.append.json')
+
+
+def unresolved_append(path):
+    pending = journal.load(pending_path(path)).get('operation_id')
+    if pending is None:
+        return False
+    return journal.load(operation_path(path, pending)).get('state') not in ('DONE', 'REJECTED')
+
+
+def maintenance_clock(core, kind, path):
+    state = journal.load(path) if kind == 'source' else {}
+    if kind == 'source' and state.get('source_clock'):
+        sample = journal.source_status(core)['raw_sample0']
+        domain = 'dac_raw'
+    else:
+        sample = pps_status(core)['adc_sample0']
+        domain = 'adc_raw'
+    return {'clock_domain':domain, 'sample0':sample,
+            'boot_id':Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
+
+
+def maintenance_status(core, path, kind):
+    # Queue flags and the clock are sampled in one exclusive helper request.
+    queue = status(core, kind)
+    result = {'schema':MAINTENANCE, 'board_id':int(core.ctrl.read(core.regs.BOARD_ID)),
+              'queue':queue, **maintenance_clock(core, kind, path)}
+    if kind == 'receiver':
+        counters = {
+            'time_packets':'TIME_PACKET_COUNT', 'time_dropped':'TIME_DROPPED_COUNT',
+            'spec_packets':'SPEC_PACKET_COUNT', 'spec_dropped':'SPEC_DROPPED_COUNT',
+            'tx_frames_built':'TX_FRAME_BUILT_COUNT', 'tx_frames_sent':'TX_FRAME_SENT_COUNT',
+            'tx_frames_dropped':'TX_FRAME_DROPPED_COUNT', 'tx_route_miss':'TX_ROUTE_MISS_COUNT',
+            'tx_route_error':'TX_ROUTE_ERROR_COUNT', 'rfdc_dropped':'RFDC_DROPPED_COUNT',
+            'science_dropped_beats':'SCIENCE_DROPPED_BEAT_COUNT',
+        }
+        read = lambda key: int(core.ctrl.read(getattr(core.regs, key)))
+        flags = read('TX_LINK_STATUS_FLAGS')
+        result['transmit'] = {
+            'streaming': bool(read('STATUS') & 2),
+            'qsfp': {'raw_flags':flags, 'link_up':bool(flags & 1)},
+            'counters': {name:read(register) for name, register in counters.items()},
+        }
+    return result
+
+
+def check_append_window(core, path, kind, window, queue, body):
+    clock = maintenance_clock(core, kind, path)
+    if (clock['boot_id'] != window['boot_id'] or clock['clock_domain'] != window['clock_domain']
+            or uint(clock['sample0']) >= uint(window['not_after_sample0'])
+            or queue['queued_until_sample0'] != window['expected_tail_sample0']
+            or queue['session_id'] != body['session_id']
+            or queue['time_mapping_id'] != body['time_mapping_id']
+            or queue['errors'] or queue['expired'] or queue['cancelled'] or queue['time_invalid']):
+        raise AppendRejected('append window, board epoch or queue tail changed')
+
+
+def guarded_append(core, path, kind, body):
+    operation = body['operation_id']
+    record_path = operation_path(path, operation)
+    intent = {'kind':kind, 'action':'append', 'body':body}
+    digest = hashlib.sha256(journal.canonical(intent).encode()).hexdigest()
+    prior = journal.load(record_path)
+    if 'operation_id' in prior:
+        if prior['request_sha256'] != digest:
+            raise ValueError('operation ID conflict')
+        return prior
+    window = body['admission']
+    receipt = {'operation_id':operation,'request_sha256':digest,
+               'request_hash_kind':'maintenance','kind':kind,'action':'append',
+               'admission':window}
+    try:
+        if not isinstance(window, dict) or set(window) != {'boot_id','clock_domain','not_after_sample0','expected_tail_sample0'}:
+            raise ValueError('invalid append admission')
+        execute(core, path, kind, 'load',
+                {key:value for key,value in body.items() if key != 'admission'},
+                append=(window, record_path, receipt))
+    except (AppendRejected, KeyError, TypeError, ValueError) as error:
+        # A failure after staging is handled by execute and leaves UNKNOWN.
+        started = journal.load(record_path).get('state')
+        if started in ('STARTED', 'UNKNOWN'):
+            raise
+        receipt.update(state='REJECTED', result={'code':'APPEND_NOT_ADMITTED','error':str(error)})
+        journal.save(record_path, receipt)
+        return receipt
+    return journal.load(record_path)
+
+
+def execute(core,path,kind,action,body,*,append=None):
     if kind not in BASE or action not in ('configure','prepare','load','commit','cancel','reset'):raise ValueError('queue operation')
     if not ENVELOPE<=set(body):raise ValueError('owner/session envelope missing')
     for key in ('owner_id','operation_id','observation_id'):
@@ -180,6 +283,10 @@ def execute(core,path,kind,action,body):
     elif set(body)!=ENVELOPE:raise ValueError('unexpected fields')
     owner={k:body[k] for k in ('owner_id','owner_generation','observation_id','session_id')}
     state=journal.load(path);op=body['operation_id'];digest=hashlib.sha256(journal.canonical({'kind':kind,'action':action,'body':body}).encode()).hexdigest()
+    if unresolved_append(path) and action not in ('cancel', 'reset'):
+        raise RuntimeError('original model append is unresolved')
+    if append is not None and (state.get('owner') != owner or op in state['operations']):
+        raise AppendRejected('append requires the original active queue owner and a new operation UUID')
     prior=state['operations'].get(op)
     if prior:
         if prior['sha256']!=digest:raise ValueError('operation ID conflict')
@@ -220,10 +327,10 @@ def execute(core,path,kind,action,body):
         if int(body['first_reference_sample0'])-int(source['source_to_adc_ticks'])-int(source['raw_sample0'])<320000000:raise ValueError('source start needs at least one second data-time lead')
     if action=='load':
         if hw['expired'] or hw['time_invalid'] or hw['cancelled']:raise ValueError('model queue is terminal; cancel/reset and reconcile before loading')
-        if kind=='source' and not hw['staged'] and state.get('last_session_id')==body['session_id']:raise ValueError('a reset source requires a new source identity')
+        if kind=='source' and not hw['initial_count'] and state.get('last_session_id')==body['session_id']:raise ValueError('a reset source requires a new source identity')
         used=(hw['staged']-hw['consumed'])&63
         if len(encoded)>32-used:raise ValueError('queue capacity')
-        if hw['staged'] and body['segments'][0]['reference_sample0']!=hw['queued_until_sample0']:raise ValueError('hardware tail mismatch')
+        if hw['initial_count'] and body['segments'][0]['reference_sample0']!=hw['queued_until_sample0']:raise ValueError('hardware tail mismatch')
     if action=='commit' and (hw['initial_count']!=32 or hw['publishing'] or hw['armed'] or hw['active']):raise ValueError('commit requires full initial 64 seconds')
     if action=='commit' and kind=='receiver':
         binding=receiver_configuration(core);t=binding['time_context']
@@ -232,8 +339,25 @@ def execute(core,path,kind,action,body):
         source=journal.source_status(core)
         if source['source_epoch']!=body['session_id'] or source.get('sky_time_mapping_id')!=hw['time_mapping_id'] or source['adc_origin']!=hw['first_reference_sample0']:raise ValueError('prepare the independent source schedule before commit')
     if action=='reset' and (hw['active'] or not hw['cancelled']):raise ValueError('reset requires confirmed cancelled and inactive consumer')
-    record={'sha256':digest,'state':'STARTED','action':action,'command':kind,'request':body}
-    state['operations'][op]=record;state.update(owner=owner,state='MUTATING');journal.save(path,state)
+    if append is None:
+        record={'sha256':digest,'state':'STARTED','action':action,'command':kind,'request':body}
+        state['operations'][op]=record;state.update(owner=owner,state='MUTATING');journal.save(path,state)
+    else:
+        window, record_path, receipt = append
+        # The producer pointer wraps every 64 descriptors. initial_count
+        # remains latched after arm and clears only on queue reset.
+        if (hw['session_id'] != body['session_id'] or hw['time_mapping_id'] != body['time_mapping_id']
+                or not hw['initial_count']):
+            raise AppendRejected('append queue identity differs')
+        check_append_window(core, path, kind, window, hw, body)
+        journal.save(pending_path(path), {'operation_id':op})
+        journal.save(record_path, dict(receipt, state='STARTED'))
+        try:
+            check_append_window(core, path, kind, window, status(core, kind), body)
+        except AppendRejected as error:
+            journal.save(record_path, dict(receipt, state='REJECTED',
+                         result={'code':'APPEND_NOT_ADMITTED','error':str(error)}))
+            return None
     c=core.ctrl;b=BASE[kind]
     try:
         errors=hw['errors']
@@ -278,6 +402,12 @@ def execute(core,path,kind,action,body):
                 for word in e['words']:c.write(b+8,word)
                 c.write(b+20,e['crc32']);c.write(b+4,2)
                 if int(c.read(b+0x20))!=errors:raise RuntimeError('descriptor rejected; unpublished batch retained')
+            if append is not None:
+                # Staging updates the producer tail. Check the clock and the
+                # staged tail again before making the descriptors visible.
+                check_append_window(core, path, kind,
+                    dict(window, expected_tail_sample0=body['segments'][-1]['valid_until_sample0']),
+                    status(core, kind), body)
             c.write(b+4,3)
             deadline=time.monotonic()+1
             while int(c.read(b))&32:
@@ -306,8 +436,17 @@ def execute(core,path,kind,action,body):
                         raise RuntimeError('source disable acknowledgement unknown')
                     after['source']=source
         if after['errors']!=(0 if action=='reset' else errors):raise RuntimeError('queue operation rejected')
+        if append is not None:
+            journal.save(record_path, dict(receipt, state='DONE', result=after))
+            return after
         record.update(state='DONE',result=after);state['state']='CANCELLED' if action=='cancel' else 'READY'
         if action=='reset':state.update(owner=None,state='IDLE',last_session_id=body['session_id'])
-        journal.save(path,state);return after
+        journal.save(path,state)
+        if action=='reset' and pending_path(path).exists():
+            journal.save(pending_path(path), {})
+        return after
     except Exception as e:
+        if append is not None:
+            journal.save(record_path, dict(receipt, state='UNKNOWN', result={'error':str(e)}))
+            raise
         record.update(state='UNKNOWN',error=str(e));state['state']='UNKNOWN';journal.save(path,state);raise

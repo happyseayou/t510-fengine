@@ -1378,6 +1378,35 @@
         }
       }
     },
+    "/api/v2/model-maintenance/{kind}/status": {
+      "get": {
+        "summary": "Read one owned model queue and its hardware clock",
+        "parameters": [{"name":"kind","in":"path","required":true,"schema":{"type":"string","enum":["receiver","source"]}}],
+        "responses": {"200":{"description":"t510.model-maintenance.v1 snapshot"}}
+      }
+    },
+    "/api/v2/model-maintenance/{kind}/append": {
+      "post": {
+        "summary": "Append under the existing queue owner and a hardware sample cutoff",
+        "parameters": [{"name":"kind","in":"path","required":true,"schema":{"type":"string","enum":["receiver","source"]}}],
+        "description": "Requires the X-Science owner headers, original independent load body and admission containing boot_id, clock_domain, expected_tail_sample0 and not_after_sample0. The sample fields are decimal strings.",
+        "responses": {"200":{"description":"Original operation receipt with request SHA256"}}
+      }
+    },
+    "/api/v2/model-maintenance/operations/{operation}": {
+      "get": {
+        "summary": "Read one original maintenance receipt without entering the hardware worker",
+        "parameters": [{"name":"operation","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+        "responses": {"200":{"description":"Original receipt or NOT_FOUND"}}
+      }
+    },
+    "/api/v2/model-maintenance/receiver/stop": {
+      "post": {
+        "summary": "Stop and verify the receiver data path under the existing owner",
+        "description": "Requires expected_board_id and the X-Science owner headers. Read the exact original STOP receipt through the maintenance operation endpoint.",
+        "responses": {"200":{"description":"Receiver stopped and pipeline flush verified"}}
+      }
+    },
     "/api/v2/receiver/models/status": {
       "get": {
         "summary": "Independent receiver models status",
@@ -2169,7 +2198,7 @@
             "description": "Exact operation_id, NOT_FOUND / MUTATING / UNKNOWN / DONE / REJECTED. DONE includes the original result and request SHA256. Flow routing REJECTED and UNKNOWN include the submitted request. Reads never replay writes."
           }
         },
-        "description": "Read-only UUID aggregation under the hardware lock. Returns request_hash_kind=legacy|independent|timing and request_sha256 plus command/kind/action. DONE includes the immutable exact result; unknown writes are never replayed. Duplicate UUIDs across journals are conflicts."
+        "description": "Modern maintenance receipts are read directly. Older journals are consulted under the hardware lock. Returns request_hash_kind and request_sha256. DONE includes the original exact result. Unknown writes require reconciliation."
       }
     },
     "/api/v2/routing": {

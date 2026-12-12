@@ -727,6 +727,7 @@ dependencies = [
  "axum",
  "clap",
  "hex",
+ "http-body",
  "http-body-util",
  "libc",
  "serde",

@@ -24,9 +24,11 @@ import json
 import math
 import os
 from pathlib import Path
+from queue import Empty, Full, Queue
 import signal
 import secrets
 import sys
+from threading import Thread
 import time
 from typing import Any
 
@@ -288,6 +290,9 @@ class ReferenceWatchdog:
         self.last_ams_sample_monotonic = float("-inf")
         self.last_ams_aggregate_monotonic = time.monotonic()
         self.telemetry_record_due = False
+        self.telemetry_pending = Queue(maxsize=1)
+        self.telemetry_writer = None
+        self.telemetry_error = None
         self.last_power_thermal_record: dict[str, Any] | None = None
         self._load_previous_state()
 
@@ -400,27 +405,45 @@ class ReferenceWatchdog:
             for row in calibration.get("channels", [])
             if isinstance(row, dict)
         }
-        self.last_power_thermal_record = self.power_thermal_ring.append(
-            {
-                "captured_at": _timestamp(),
-                "captured_at_unix_ms": time.time_ns() // 1_000_000,
-                "service_started_at": self.service_started_at,
-                "pl_identity": self.pl_identity,
-                "hardware": self.hardware,
-                "lock_status": self.lock_status,
-                "ams": self.ams_telemetry,
-                "rfdc_tile_power": tile_power,
-                "calibration": {
-                    "supported": calibration.get("supported"),
-                    "error": calibration.get("error"),
-                    "frozen_adc_mask": calibration.get("frozen_adc_mask"),
-                    "coefficient_sha256": coefficients,
-                    "ocb1_dft": ocb1_dft,
-                },
-                "output_load": _read_json(self.output_load_state_path),
-                "rfdc_power": _read_json(self.rfdc_power_state_path),
-            }
-        )
+        record = {
+            "captured_at": _timestamp(),
+            "captured_at_unix_ms": time.time_ns() // 1_000_000,
+            "service_started_at": self.service_started_at,
+            "pl_identity": self.pl_identity,
+            "hardware": self.hardware,
+            "lock_status": self.lock_status,
+            "ams": self.ams_telemetry,
+            "rfdc_tile_power": tile_power,
+            "calibration": {
+                "supported": calibration.get("supported"),
+                "error": calibration.get("error"),
+                "frozen_adc_mask": calibration.get("frozen_adc_mask"),
+                "coefficient_sha256": coefficients,
+                "ocb1_dft": ocb1_dft,
+            },
+        }
+        if self.telemetry_writer is None:
+            self.telemetry_writer = Thread(target=self._write_power_thermal_records, daemon=True)
+            self.telemetry_writer.start()
+        try:
+            self.telemetry_pending.put_nowait(record)
+        except Full:
+            try:
+                self.telemetry_pending.get_nowait()
+            except Empty:
+                pass
+            self.telemetry_pending.put_nowait(record)
+
+    def _write_power_thermal_records(self) -> None:
+        while True:
+            record = self.telemetry_pending.get()
+            try:
+                record["output_load"] = _read_json(self.output_load_state_path)
+                record["rfdc_power"] = _read_json(self.rfdc_power_state_path)
+                self.last_power_thermal_record = self.power_thermal_ring.append(record)
+                self.telemetry_error = None
+            except Exception as exc:  # telemetry persistence must not affect the guard
+                self.telemetry_error = f"{type(exc).__name__}:{exc}"
 
     def _read_hardware_minimal(self) -> dict[str, Any]:
         if self.core is None:
@@ -636,6 +659,7 @@ class ReferenceWatchdog:
                 "sequence": self.power_thermal_ring.sequence,
                 "capacity_seconds": self.power_thermal_ring.capacity,
                 "last_record": self.last_power_thermal_record,
+                "error": self.telemetry_error,
             },
             "last_fault": self.last_fault,
             "last_error": self.last_error,
@@ -679,9 +703,6 @@ class ReferenceWatchdog:
                 self._connect(identity)
             previous_hardware = dict(self.hardware)
             self.hardware = self._read_hardware_minimal()
-            self._sample_ams_if_due()
-            self._sample_calibration_if_due()
-            self._append_power_thermal_telemetry_if_due()
             try:
                 self.lock_status = self.clock.read_lock_status()
                 self.last_error = None
@@ -708,6 +729,12 @@ class ReferenceWatchdog:
                 )
             if reason is not None:
                 self._trip(reason)
+            try:
+                self._sample_ams_if_due()
+                self._sample_calibration_if_due()
+                self._append_power_thermal_telemetry_if_due()
+            except Exception as exc:  # optional probes do not reset LMK safety state
+                self.telemetry_error = f"{type(exc).__name__}:{exc}"
             if self.policy.fault_latched:
                 mode = "FAULT_LATCHED"
             elif bool(self.hardware["streaming"]):

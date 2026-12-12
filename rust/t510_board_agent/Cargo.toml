@@ -8,6 +8,7 @@ license = "Proprietary"
 axum = "0.7"
 clap = { version = "4", features = ["derive"] }
 hex = "0.4"
+http-body = "1"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

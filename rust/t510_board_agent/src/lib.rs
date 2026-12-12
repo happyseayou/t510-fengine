@@ -2,6 +2,7 @@ pub mod config;
 pub mod model;
 pub mod system;
 mod worker;
+mod request_log;
 
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
@@ -26,6 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
+use tracing::Instrument;
 
 tokio::task_local! { static SCIENCE_CONTEXT: Option<Value>; }
 
@@ -71,6 +73,9 @@ impl AppState {
     }
 
     fn request_id(&self) -> String {
+        if let Some(id) = request_log::current_id() {
+            return id;
+        }
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -537,9 +542,11 @@ async fn run_hardware(
     let command = command_name.to_owned();
     let bitstream = bitstream.clone();
     let context = SCIENCE_CONTEXT.try_with(Clone::clone).ok().flatten();
+    let request_id = request_log::current_id();
     tokio::spawn(async move {
-        SCIENCE_CONTEXT.scope(context, run_hardware_inner(&owned, &command, &bitstream, request, timeout_seconds)).await
-    }).await.map_err(|e| ApiError::new(state, StatusCode::SERVICE_UNAVAILABLE,
+        request_log::scope(request_id,
+            SCIENCE_CONTEXT.scope(context, run_hardware_inner(&owned, &command, &bitstream, request, timeout_seconds))).await
+    }.instrument(tracing::Span::current())).await.map_err(|e| ApiError::new(state, StatusCode::SERVICE_UNAVAILABLE,
         "HARDWARE_OUTCOME_UNKNOWN", e.to_string(), Some(json!({"retry_safe":false}))))?
 }
 
@@ -681,7 +688,7 @@ async fn run_hardware_inner(
 }
 
 async fn status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    run_hardware(
+    run_hardware_inner(
         &state,
         "status",
         &state.runtime.default_bitstream().helper,
@@ -854,8 +861,15 @@ async fn science_context(request:Request,next:Next)->Response{
     let context=match science_headers(request.headers()){Ok(v)=>v,Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"code":"SCIENCE_CONTEXT_INVALID","message":e}))).into_response()};
     SCIENCE_CONTEXT.scope(context,next.run(request)).await
 }
-async fn science_read(state:AppState,command:&str)->Result<Json<Value>,ApiError>{
-    run_hardware(&state,command,&state.runtime.default_bitstream().helper,json!({}),state.runtime.config.operation_timeout_seconds).await
+async fn science_read(state: AppState, command: &str) -> Result<Json<Value>, ApiError> {
+    run_hardware_inner(
+        &state,
+        command,
+        &state.runtime.default_bitstream().helper,
+        json!({}),
+        state.runtime.config.operation_timeout_seconds,
+    )
+    .await
 }
 async fn science_write(state:AppState,command:&str,payload:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{
     let Json(body)=payload.map_err(|e|ApiError::new(&state,StatusCode::BAD_REQUEST,"SCIENCE_BODY_INVALID",e.to_string(),None))?;
@@ -898,8 +912,139 @@ async fn owned_routing_write(
     }
     science_write(s, command, p).await
 }
+async fn model_operation_receipt(s: &AppState, operation: &str) -> Result<Option<Value>, ApiError> {
+    let mut chars = operation.bytes().enumerate();
+    if operation.len() != 36
+        || !chars.all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
+            }
+        })
+    {
+        return Err(ApiError::new(
+            &s,
+            StatusCode::BAD_REQUEST,
+            "OPERATION_ID_INVALID",
+            "canonical UUID required",
+            None,
+        ));
+    }
+    let path = format!("/run/t510-model-operations/{operation}.json");
+    let read = tokio::task::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                &s,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "RECEIPT_UNAVAILABLE",
+                e.to_string(),
+                None,
+            )
+        })?;
+    match read {
+        Ok(bytes) => {
+            let record: Value = serde_json::from_slice(&bytes).map_err(|e| {
+                ApiError::new(
+                    &s,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "RECEIPT_UNAVAILABLE",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+            if record["operation_id"] != operation {
+                return Err(ApiError::new(
+                    &s,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "RECEIPT_UNAVAILABLE",
+                    "receipt identity mismatch",
+                    None,
+                ));
+            }
+            Ok(Some(record))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ApiError::new(
+            &s,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "RECEIPT_UNAVAILABLE",
+            e.to_string(),
+            None,
+        )),
+    }
+}
+
 async fn operation_status(State(s):State<AppState>,axum::extract::Path(operation):axum::extract::Path<String>)->Result<Json<Value>,ApiError>{
-    run_hardware(&s,"science-operation-status",&s.runtime.default_bitstream().helper,json!({"operation_id":operation}),s.runtime.config.operation_timeout_seconds).await
+    if let Some(record) = model_operation_receipt(&s, &operation).await? {
+        return Ok(success(&s, record));
+    }
+    run_hardware_inner(
+        &s,
+        "science-operation-status",
+        &s.runtime.default_bitstream().helper,
+        json!({"operation_id":operation}),
+        s.runtime.config.operation_timeout_seconds,
+    )
+    .await
+}
+
+async fn maintenance_operation_status(
+    State(s): State<AppState>,
+    axum::extract::Path(operation): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let receipt = model_operation_receipt(&s, &operation)
+        .await?
+        .unwrap_or_else(|| json!({"state":"NOT_FOUND","operation_id":operation}));
+    Ok(success(&s, receipt))
+}
+
+async fn maintenance_status(
+    State(s): State<AppState>,
+    axum::extract::Path(kind): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if !matches!(kind.as_str(), "receiver" | "source") {
+        return Err(ApiError::new(
+            &s,
+            StatusCode::NOT_FOUND,
+            "QUEUE_KIND_INVALID",
+            "unknown model queue",
+            None,
+        ));
+    }
+    run_hardware(
+        &s,
+        &format!("maintenance-{kind}-status"),
+        &s.runtime.default_bitstream().helper,
+        json!({}),
+        3,
+    )
+    .await
+}
+
+async fn maintenance_append(
+    State(s): State<AppState>,
+    axum::extract::Path(kind): axum::extract::Path<String>,
+    p: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    if !matches!(kind.as_str(), "receiver" | "source") {
+        return Err(ApiError::new(
+            &s,
+            StatusCode::NOT_FOUND,
+            "QUEUE_KIND_INVALID",
+            "unknown model queue",
+            None,
+        ));
+    }
+    owned_routing_write(s, &format!("maintenance-{kind}-append"), p).await
+}
+
+async fn control_stop(
+    State(s): State<AppState>,
+    p: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    owned_routing_write(s, "stop-control", p).await
 }
 #[derive(Default,Deserialize)]
 struct ModelStatusQuery { operation_id: Option<String> }
@@ -1492,17 +1637,48 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/bitstreams", get(bitstreams))
         .route("/api/v2/status", get(status))
         .route("/api/v2/operations/:operation", get(operation_status))
-        .route("/api/v2/correction", get(correction_status).post(correction_apply))
-        .route("/api/v2/interferometer/capabilities",get(independent_capabilities))
-        .route("/api/v2/receiver/configuration",get(independent_receiver_configuration).post(independent_receiver_configure))
-        .route("/api/v2/receiver/workpoint",post(receiver_workpoint))
-        .route("/api/v2/source/workpoint",post(source_workpoint))
-        .route("/api/v2/source/configuration",get(source_status).post(independent_source_configure))
-        .route("/api/v2/source/prepare",post(independent_source_prepare))
-        .route("/api/v2/time/pps",get(independent_pps_status))
-        .route("/api/v2/time/evidence",get(time_evidence))
-        .route("/api/v2/diagnostics/integrity",get(integrity_snapshot))
-        .route("/api/v2/routing",get(routing_status).post(routing_configure))
+        .route(
+            "/api/v2/model-maintenance/:kind/status",
+            get(maintenance_status),
+        )
+        .route(
+            "/api/v2/model-maintenance/:kind/append",
+            post(maintenance_append),
+        )
+        .route(
+            "/api/v2/model-maintenance/operations/:operation",
+            get(maintenance_operation_status),
+        )
+        .route(
+            "/api/v2/model-maintenance/receiver/stop",
+            post(control_stop),
+        )
+        .route(
+            "/api/v2/correction",
+            get(correction_status).post(correction_apply),
+        )
+        .route(
+            "/api/v2/interferometer/capabilities",
+            get(independent_capabilities),
+        )
+        .route(
+            "/api/v2/receiver/configuration",
+            get(independent_receiver_configuration).post(independent_receiver_configure),
+        )
+        .route("/api/v2/receiver/workpoint", post(receiver_workpoint))
+        .route("/api/v2/source/workpoint", post(source_workpoint))
+        .route(
+            "/api/v2/source/configuration",
+            get(source_status).post(independent_source_configure),
+        )
+        .route("/api/v2/source/prepare", post(independent_source_prepare))
+        .route("/api/v2/time/pps", get(independent_pps_status))
+        .route("/api/v2/time/evidence", get(time_evidence))
+        .route("/api/v2/diagnostics/integrity", get(integrity_snapshot))
+        .route(
+            "/api/v2/routing",
+            get(routing_status).post(routing_configure),
+        )
         .route(
             "/api/v2/routing/flows",
             get(flow_routing_status).post(flow_routing_configure),
@@ -1589,11 +1765,23 @@ pub fn app(state: AppState) -> Router {
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn(science_context))
+        .layer(middleware::from_fn(request_log::observe))
         .with_state(state)
 }
 
 pub fn load_state(config_path: &Path) -> Result<AppState, String> {
     RuntimeConfig::load(config_path).map(AppState::new)
+}
+
+/// Open and verify the existing read-only controller before accepting HTTP.
+pub async fn prepare_worker(state: &AppState) -> Result<(), String> {
+    if state.runtime.config.science_worker {
+        let started = std::time::Instant::now();
+        let _ = run_hardware_inner(state, "independent-capabilities", &state.runtime.default_bitstream().helper,
+            json!({}), 30).await.map_err(|error| error.body.message)?;
+        tracing::info!(elapsed_ms=started.elapsed().as_millis() as u64, "science worker ready before HTTP admission");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use clap::Parser;
 use std::path::PathBuf;
-use t510_board_agent::{app, load_state};
+use t510_board_agent::{app, load_state, prepare_worker};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -24,6 +24,10 @@ async fn main() {
         std::process::exit(2);
     });
     let listen = state.runtime.config.listen.clone();
+    prepare_worker(&state).await.unwrap_or_else(|error| {
+        eprintln!("T510 science worker preparation failed: {error}");
+        std::process::exit(2);
+    });
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .unwrap_or_else(|error| {

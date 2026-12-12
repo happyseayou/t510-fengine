@@ -3916,6 +3916,13 @@ def _stop(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _stop_control(request: dict[str, Any]) -> dict[str, Any]:
+    status = _controller(request).stop_and_verify()
+    if status.get("streaming") is None or bool(status["streaming"]):
+        raise RuntimeError("streaming stop readback missing")
+    return {"board_id": _body(request)["expected_board_id"], "stopped": True, "status": status}
+
+
 def _reset(request: dict[str, Any]) -> dict[str, Any]:
     body = _body(request)
     controller = _controller(request)
@@ -4003,8 +4010,16 @@ def _independent_operation(request,action):
         return result
     return independent.execute(core,_independent_path(kind),kind,operation,_body(request))
 
-_INDEPENDENT_READS={'independent-capabilities','independent-receiver-status','independent-source-status','independent-receiver-configuration','independent-pps-status'}
-_INDEPENDENT_WRITES={f'independent-{kind}-{action}' for kind in ('receiver','source') for action in ('load','commit','cancel','reset')}|{'independent-receiver-configure','independent-source-configure','independent-source-prepare'}
+def _maintenance(request, kind, append):
+    from python import t510_independent_control as independent
+    core = _controller(request).require_core()
+    path = _independent_path(kind)
+    if append:
+        return independent.guarded_append(core, path, kind, _body(request))
+    return independent.maintenance_status(core, path, kind)
+
+_INDEPENDENT_READS={'independent-capabilities','independent-receiver-status','independent-source-status','independent-receiver-configuration','independent-pps-status','maintenance-receiver-status','maintenance-source-status'}
+_INDEPENDENT_WRITES={f'independent-{kind}-{action}' for kind in ('receiver','source') for action in ('load','commit','cancel','reset')}|{'independent-receiver-configure','independent-source-configure','independent-source-prepare','maintenance-receiver-append','maintenance-source-append'}
 _FLOW_ROUTING_CONFIGURE = 'flow-routing-configure'
 _RF_WORKPOINT_WRITES = {'receiver-workpoint', 'source-workpoint'}
 
@@ -4066,6 +4081,10 @@ def _science_operation_status(request):
     import uuid
     from python import t510_science_control as science
     operation = str(uuid.UUID(_body(request)['operation_id']))
+    from python import t510_independent_control as independent
+    record = science.load(independent.operation_path(_independent_path('receiver'), operation))
+    if record.get('operation_id') == operation:
+        return record
     found = []
     for path in (_science_path(), _independent_path('receiver'), _independent_path('source')):
         state = science.load(path)
@@ -4144,6 +4163,7 @@ def _science_dispatch(command, request):
     operation_id = context.get('operation_id') if context else None
     path = _science_path()
     journal = science.load(path)
+    from python import t510_independent_control as independent
     records = journal.get('legacy_operations', {})
     previous = records.get(operation_id) if isinstance(operation_id, str) else None
 
@@ -4155,7 +4175,8 @@ def _science_dispatch(command, request):
             other = science.load(_independent_path(queue_kind))
             if flow_write and operation_id in other.get('operations', {}):
                 raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to an independent journal', exit_code=EXIT_STATE_CONFLICT)
-            if routing_write and other.get('state') in ('STARTED', 'MUTATING', 'UNKNOWN', 'FAULT'):
+            if routing_write and (other.get('state') in ('STARTED', 'MUTATING', 'UNKNOWN', 'FAULT')
+                                  or independent.unresolved_append(_independent_path(queue_kind))):
                 raise HelperError('SCIENCE_RECONCILIATION_REQUIRED', 'independent queue has an unresolved operation; reconcile before routing changes', exit_code=EXIT_STATE_CONFLICT)
             if other.get('owner') is not None and other.get('state') != 'IDLE':
                 expected = {k: other['owner'].get(k) for k in keys}
@@ -4191,6 +4212,15 @@ def _science_dispatch(command, request):
         raise ValueError('invalid owner generation')
     intent = {'command': command, 'body': body, 'owner': owner}
     digest = hashlib.sha256(science.canonical(intent).encode()).hexdigest()
+    if command == 'stop-control':
+        stop_receipt_path = independent.operation_path(_independent_path('receiver'), operation_id)
+        stop_receipt = science.load(stop_receipt_path)
+        if stop_receipt.get('operation_id') == operation_id:
+            if stop_receipt.get('request_sha256') != digest:
+                raise HelperError('OPERATION_CONFLICT', 'operation ID reused with different request', exit_code=EXIT_STATE_CONFLICT)
+            if stop_receipt['state'] == 'DONE':
+                return stop_receipt['result']
+            raise HelperError('OUTCOME_UNKNOWN', 'original stop requires readback', exit_code=EXIT_STATE_CONFLICT)
     if previous:
         if previous['sha256'] != digest:
             raise HelperError('OPERATION_CONFLICT', 'operation ID reused with different request', exit_code=EXIT_STATE_CONFLICT)
@@ -4201,8 +4231,15 @@ def _science_dispatch(command, request):
         raise HelperError('OUTCOME_UNKNOWN','interrupted operation requires readback and controlled stop',exit_code=EXIT_STATE_CONFLICT)
     if flow_write and operation_id in journal.get('operations', {}):
         raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to another journal', exit_code=EXIT_STATE_CONFLICT)
-    if journal.get('state') in ('MUTATING','UNKNOWN','FAULT') and command!='stop':
+    if journal.get('state') in ('MUTATING','UNKNOWN','FAULT') and command not in ('stop', 'stop-control'):
         raise HelperError('SCIENCE_RECONCILIATION_REQUIRED','read back and stop before another mutation',exit_code=EXIT_STATE_CONFLICT)
+
+    if command == 'stop-control':
+        core = _controller(request).require_core()
+        if (set(body) != {'expected_board_id'} or type(body['expected_board_id']) is not int
+                or body['expected_board_id'] != int(core.ctrl.read(core.regs.BOARD_ID))):
+            raise HelperError('SCIENCE_CONTEXT_INVALID', 'stop board identity differs',
+                              exit_code=EXIT_STATE_CONFLICT)
 
     record = {'sha256': digest, 'command': command, 'request': body, 'state': 'MUTATING'}
     if command in _RF_WORKPOINT_WRITES:
@@ -4216,17 +4253,24 @@ def _science_dispatch(command, request):
         # Preserve the board fence across subsequent same-owner legacy commands.
         mutation['flow_routing_operation'] = operation_id
     science.save(path, {**journal, **mutation})
+    if command == 'stop-control':
+        stop_receipt = dict(operation_id=operation_id, request_hash_kind='legacy',
+                            request_sha256=digest, state='STARTED')
+        science.save(stop_receipt_path, stop_receipt)
     readback_complete = False
     try:
         result = COMMANDS[command](request)
         readback_complete = True
+        if command == 'stop-control':
+            science.save(stop_receipt_path, dict(stop_receipt, state='DONE', result=result))
+            _invalidate_clock_diagnostic_state("STOP")
         completed = science.load(path)
         completed['legacy_operations'][operation_id].update(state='DONE', result=result)
         completed['state'] = 'VERIFIED'
         if command in ('configure', 'set-dac'):
             completed['state'] = 'EMPTY'
             completed.pop('plan_tag', None)
-        if command == 'stop':
+        if command in ('stop', 'stop-control'):
             completed.update(owner=None, state='CANCELLED')
             completed.pop('flow_routing_operation', None)
         science.save(path, completed)
@@ -4291,6 +4335,11 @@ COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "sync-abort": _sync_abort,
     "sync-status": _sync_status,
     "stop": _stop,
+    "stop-control": _stop_control,
+    "maintenance-receiver-status": lambda request: _maintenance(request, 'receiver', False),
+    "maintenance-source-status": lambda request: _maintenance(request, 'source', False),
+    "maintenance-receiver-append": lambda request: _maintenance(request, 'receiver', True),
+    "maintenance-source-append": lambda request: _maintenance(request, 'source', True),
     "reset": _reset,
     "set-dac": _set_dac,
 }
