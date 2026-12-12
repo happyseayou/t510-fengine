@@ -4089,7 +4089,7 @@ def _science_operation_status(request):
     for path in (_science_path(), _independent_path('receiver'), _independent_path('source')):
         state = science.load(path)
         for table in ('legacy_operations', 'operations'):
-            record = state.get(table, {}).get(operation)
+            record = science.store.lookup(path, state, table, operation)
             if record is not None:
                 found.append((path, table, record))
     if not found:
@@ -4164,8 +4164,7 @@ def _science_dispatch(command, request):
     path = _science_path()
     journal = science.load(path)
     from python import t510_independent_control as independent
-    records = journal.get('legacy_operations', {})
-    previous = records.get(operation_id) if isinstance(operation_id, str) else None
+    previous = science.store.lookup(path, journal, 'legacy_operations', operation_id)
 
     # A submitted flow request can retrieve its exact receipt after the
     # instrument changes hands. New writes still pass both ownership fences.
@@ -4173,7 +4172,7 @@ def _science_dispatch(command, request):
     if not lookup_flow:
         for queue_kind in ('receiver', 'source'):
             other = science.load(_independent_path(queue_kind))
-            if flow_write and operation_id in other.get('operations', {}):
+            if flow_write and science.store.lookup(_independent_path(queue_kind), other, 'operations', operation_id):
                 raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to an independent journal', exit_code=EXIT_STATE_CONFLICT)
             if routing_write and (other.get('state') in ('STARTED', 'MUTATING', 'UNKNOWN', 'FAULT')
                                   or independent.unresolved_append(_independent_path(queue_kind))):
@@ -4191,7 +4190,8 @@ def _science_dispatch(command, request):
         if context is not None and claimed != context:
             raise HelperError('SCIENCE_OWNER_MISMATCH', 'HTTP owner context differs from body', exit_code=EXIT_STATE_CONFLICT)
         claimed_id = claimed['operation_id']
-        if isinstance(claimed_id, str) and records.get(claimed_id, {}).get('command') == _FLOW_ROUTING_CONFIGURE:
+        legacy = previous if context else science.store.lookup(path, journal, 'legacy_operations', claimed_id)
+        if (legacy or {}).get('command') == _FLOW_ROUTING_CONFIGURE:
             raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to a flow routing request', exit_code=EXIT_STATE_CONFLICT)
         if journal.get('flow_routing_operation') is not None and journal.get('owner') is not None:
             if {k: claimed[k] for k in keys} != journal['owner']:
@@ -4229,7 +4229,7 @@ def _science_dispatch(command, request):
         if flow_write and previous['state'] == 'REJECTED':
             raise FlowRoutingRejected(previous['error'])
         raise HelperError('OUTCOME_UNKNOWN','interrupted operation requires readback and controlled stop',exit_code=EXIT_STATE_CONFLICT)
-    if flow_write and operation_id in journal.get('operations', {}):
+    if flow_write and science.store.lookup(path, journal, 'operations', operation_id):
         raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to another journal', exit_code=EXIT_STATE_CONFLICT)
     if journal.get('state') in ('MUTATING','UNKNOWN','FAULT') and command not in ('stop', 'stop-control'):
         raise HelperError('SCIENCE_RECONCILIATION_REQUIRED','read back and stop before another mutation',exit_code=EXIT_STATE_CONFLICT)
@@ -4241,6 +4241,9 @@ def _science_dispatch(command, request):
             raise HelperError('SCIENCE_CONTEXT_INVALID', 'stop board identity differs',
                               exit_code=EXIT_STATE_CONFLICT)
 
+    if command == 'stop-control':
+        science.store.admit_receipt(stop_receipt_path, stopping=True)
+    journal = science.store.prepare(path, journal, command)
     record = {'sha256': digest, 'command': command, 'request': body, 'state': 'MUTATING'}
     if command in _RF_WORKPOINT_WRITES:
         plan = _rf_workpoint_plan(request, command.split('-')[0])

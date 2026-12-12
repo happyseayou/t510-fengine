@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 import time
 
+from . import t510_runtime_store as store
 from .t510_core_contract import CURRENT_CORE_VERSION
 from .t510_science_source import WAVEFORM_ID, MARKER_ID, PEAK_ADU
 from .t510_science_wire import FORMAT, SEGMENT_TICKS, uint
@@ -33,9 +34,12 @@ def _atomic_save(path, raw):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.pending')
-    with temp.open('w') as out:
-        out.write(raw); out.flush(); os.fsync(out.fileno())
-    os.replace(temp, path)
+    try:
+        with temp.open('w') as out:
+            out.write(raw); out.flush(); os.fsync(out.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
     fd = os.open(path.parent, os.O_DIRECTORY)
     try: os.fsync(fd)
     finally: os.close(fd)
@@ -49,11 +53,21 @@ def _record_path(journal_path, digest):
     return journal.with_name(journal.name + '.records') / (digest + '.json')
 
 
+def _result(record):
+    result = record['result']
+    if record.get('capture_ref'):
+        raw = Path(result['evidence_path']).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != result['sha256']:
+            raise RuntimeError('capture checksum mismatch')
+        return dict(json.loads(raw), **result)
+    return result
+
+
 def operation_result(journal_path, record):
     """Replay the original result, verifying any separately sealed evidence."""
     reference = record.get('record_ref')
     if reference is None:
-        return record['result']  # Existing inline journals remain readable.
+        return _result(record)  # Existing inline journals remain readable.
     path = _record_path(journal_path, reference['sha256'])
     raw = path.read_bytes()
     if (len(raw) != reference['bytes'] or
@@ -63,7 +77,7 @@ def operation_result(journal_path, record):
     if (actual.get('state') != 'DONE' or actual.get('sha256') != record['sha256'] or
             any(actual.get(k) != record.get(k) for k in ('action', 'command'))):
         raise RuntimeError('science operation evidence identity mismatch')
-    return actual['result']
+    return _result(actual)
 
 
 def save(path, value):
@@ -335,7 +349,7 @@ def execute(core, journal_path, action, body):
     owner['session_id']=body['session_id']
     state = load(journal_path)
     digest = hashlib.sha256(canonical({'action':action,'body':body}).encode()).hexdigest()
-    prior = state['operations'].get(body['operation_id'])
+    prior = store.lookup(journal_path, state, 'operations', body['operation_id'])
     if prior:
         if prior['sha256'] != digest: raise ValueError('operation ID reused with different request')
         if prior['state']=='DONE': return operation_result(journal_path, prior)
@@ -377,6 +391,7 @@ def execute(core, journal_path, action, body):
     else:
         raise ValueError('unknown science operation')
     previous_state=state.get('state','EMPTY')
+    state = store.prepare(journal_path, state, action)
     record=dict(sha256=digest,state='MUTATING',action=action,request=body)
     state.update(owner=owner,state='MUTATING',last_operation=body['operation_id'])
     state['operations'][body['operation_id']]=record
@@ -434,6 +449,9 @@ def execute(core, journal_path, action, body):
         state['state']='VERIFIED'
         response=dict(result,operation_id=body['operation_id'],owner=owner)
         record.update(state='DONE',result=response)
+        if action == 'timing-capture':
+            record.update(capture_ref=True, result={k:response[k] for k in
+                          ('owner','operation_id','sha256','evidence_path')})
         save(journal_path,state)
         return response
     except TimingQualificationRejected as exc:

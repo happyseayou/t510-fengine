@@ -431,3 +431,32 @@ def test_receipt_lookup_proves_absent_done_and_interrupted_without_mmio(tmp_path
     assert receipt(other,body['operation_id'])['state']=='UNKNOWN'
     assert len(core.ctrl.writes)==count
     with pytest.raises(ValueError):receipt(path,'../invalid')
+
+
+def test_append_enospc_before_pending_is_definitive_and_never_stages(tmp_path,monkeypatch):
+    import errno
+    from uuid import uuid4
+    from python import t510_independent_control as control
+    core=setup()
+    path=tmp_path/'receiver-models.json'
+    body=request()
+    first=execute(core,path,'receiver','load',body)
+    tail=first['queued_until_sample0']
+    body['operation_id']=str(uuid4())
+    body['segments'][0].update(segment_id='2',reference_sample0=tail,
+        valid_until_sample0=str(int(tail)+SEGMENT_TICKS))
+    body['admission']=dict(boot_id='test',clock_domain='adc_raw',not_after_sample0='10',
+                           expected_tail_sample0=tail)
+    monkeypatch.setattr(control,'maintenance_clock',lambda *_:dict(boot_id='test',clock_domain='adc_raw',sample0='1'))
+    save=control.journal.save
+    def full(target,value):
+        if target==control.pending_path(path):
+            raise OSError(errno.ENOSPC,'full')
+        save(target,value)
+    monkeypatch.setattr(control.journal,'save',full)
+    before=list(core.ctrl.writes)
+    for _ in range(2):
+        result=control.guarded_append(core,path,'receiver',body)
+        assert result['state']=='REJECTED'
+        assert result['result']['code']=='ENOSPC_BEFORE_DESCRIPTOR_WRITE'
+    assert core.ctrl.writes==before

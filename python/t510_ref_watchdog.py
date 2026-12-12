@@ -14,7 +14,7 @@ latched until a fresh CONFIGURE updates PYNQ's active-bitstream identity.
 from __future__ import annotations
 
 import argparse
-from collections import deque
+import struct
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime
@@ -44,13 +44,13 @@ DEFAULT_CONFIGURE_LOCK_PATH = Path("/run/t510-configure.lock")
 DEFAULT_CLOCK_DIAGNOSTIC_STATE_PATH = Path("/run/t510-clock-diagnostic.json")
 DEFAULT_OUTPUT_LOAD_STATE_PATH = Path("/run/t510-output-load.json")
 DEFAULT_RFDC_POWER_STATE_PATH = Path("/run/t510-rfdc-power.json")
-DEFAULT_POWER_THERMAL_TELEMETRY_PATH = Path("/run/t510-power-thermal.jsonl")
+DEFAULT_POWER_THERMAL_TELEMETRY_PATH = Path("/run/t510-power-thermal.ring")
 FPGA_MANAGER_STATE_PATH = Path("/sys/class/fpga_manager/fpga0/state")
 CALIBRATION_OBSERVATION_INTERVAL_SECONDS = 1.0
 AMS_SAMPLE_INTERVAL_SECONDS = 0.2
 AMS_AGGREGATE_INTERVAL_SECONDS = 1.0
 POWER_THERMAL_RING_CAPACITY_SECONDS = 4096
-POWER_THERMAL_RING_COMPACTION_SLACK = 256
+POWER_THERMAL_SLOT_BYTES = 16384
 
 
 def _periodic_schedule_due(
@@ -97,12 +97,15 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(
-        json.dumps(value, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    os.chmod(temporary, 0o644)
-    temporary.replace(path)
+    try:
+        temporary.write_text(
+            json.dumps(value, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(temporary, 0o644)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _maximum_ams_temperature(telemetry: dict[str, Any]) -> float | None:
@@ -114,52 +117,41 @@ def _maximum_ams_temperature(telemetry: dict[str, Any]) -> float | None:
     return max(values) if values else None
 
 
-class BoundedJsonlRing:
-    """Append one-second evidence cheaply while retaining a bounded window."""
+class TelemetryRing:
+    """Fixed slots shared with the Rust incremental reader. No compaction."""
 
-    def __init__(
-        self,
-        path: Path,
-        *,
-        capacity: int = POWER_THERMAL_RING_CAPACITY_SECONDS,
-        compaction_slack: int = POWER_THERMAL_RING_COMPACTION_SLACK,
-    ) -> None:
-        if capacity < 1 or compaction_slack < 1:
-            raise ValueError("telemetry ring capacity and compaction slack must be positive")
+    def __init__(self, path: Path, *, capacity: int = POWER_THERMAL_RING_CAPACITY_SECONDS):
+        if capacity < 1:
+            raise ValueError("invalid telemetry capacity")
         self.path = path
-        self.capacity = int(capacity)
-        self.compaction_slack = int(compaction_slack)
+        self.capacity = capacity
         self.epoch_id = secrets.token_hex(16)
         self.sequence = 0
-        self._encoded: deque[str] = deque(maxlen=self.capacity)
-        self._records_since_compaction = 0
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text("", encoding="utf-8")
-        os.chmod(self.path, 0o644)
+        self.dropped = 0
+        self.initialized = False
 
     def append(self, value: dict[str, Any]) -> dict[str, Any]:
-        self.sequence += 1
-        row = {
-            **value,
-            "schema_version": 1,
-            "epoch_id": self.epoch_id,
-            "sequence": self.sequence,
-        }
-        encoded = json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
-        self._encoded.append(encoded)
-        with self.path.open("a", encoding="utf-8") as stream:
-            stream.write(encoded)
-            stream.flush()
-        self._records_since_compaction += 1
-        if (
-            self.sequence > self.capacity
-            and self._records_since_compaction >= self.compaction_slack
-        ):
-            temporary = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
-            temporary.write_text("".join(self._encoded), encoding="utf-8")
-            os.chmod(temporary, 0o644)
-            temporary.replace(self.path)
-            self._records_since_compaction = 0
+        seq = self.sequence + 1
+        row = {**value, "schema_version": 1, "epoch_id": self.epoch_id, "sequence": seq}
+        raw = json.dumps(row, separators=(",", ":"), allow_nan=False).encode()
+        if len(raw) > POWER_THERMAL_SLOT_BYTES - 4:
+            raise ValueError("oversize telemetry sample")
+        # Initialization also runs in the optional writer, never in the LMK poll.
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if not self.initialized:
+                os.ftruncate(fd, 0)
+                os.posix_fallocate(fd, 0, 40 + self.capacity * POWER_THERMAL_SLOT_BYTES)
+                self.initialized = True
+            offset = 40 + ((seq - 1) % self.capacity) * POWER_THERMAL_SLOT_BYTES
+            if os.pwrite(fd, struct.pack('<I', len(raw)) + raw, offset) != len(raw) + 4:
+                raise OSError("short telemetry slot write")
+            if os.pwrite(fd, struct.pack('<Q', seq) + self.epoch_id.encode(), 0) != 40:
+                raise OSError("short telemetry header write")
+            self.sequence = seq
+        finally:
+            os.close(fd)
         return row
 
 
@@ -245,10 +237,10 @@ class ReferenceWatchdog:
         self.clock_diagnostic_state_path = clock_diagnostic_state_path
         self.output_load_state_path = output_load_state_path
         self.rfdc_power_state_path = rfdc_power_state_path
-        self.power_thermal_ring = BoundedJsonlRing(
+        self.power_thermal_ring = TelemetryRing(
             power_thermal_telemetry_path
             if power_thermal_telemetry_path is not None
-            else state_path.with_name("t510-power-thermal.jsonl")
+            else state_path.with_name("t510-power-thermal.ring")
         )
         self.clock = T510ClockController()
         self.policy = WatchdogPolicy(
@@ -291,6 +283,7 @@ class ReferenceWatchdog:
         self.last_ams_aggregate_monotonic = time.monotonic()
         self.telemetry_record_due = False
         self.telemetry_pending = Queue(maxsize=1)
+        self.state_write_errors = 0
         self.telemetry_writer = None
         self.telemetry_error = None
         self.last_power_thermal_record: dict[str, Any] | None = None
@@ -428,6 +421,7 @@ class ReferenceWatchdog:
         try:
             self.telemetry_pending.put_nowait(record)
         except Full:
+            self.power_thermal_ring.dropped += 1
             try:
                 self.telemetry_pending.get_nowait()
             except Empty:
@@ -443,6 +437,7 @@ class ReferenceWatchdog:
                 self.last_power_thermal_record = self.power_thermal_ring.append(record)
                 self.telemetry_error = None
             except Exception as exc:  # telemetry persistence must not affect the guard
+                self.power_thermal_ring.dropped += 1
                 self.telemetry_error = f"{type(exc).__name__}:{exc}"
 
     def _read_hardware_minimal(self) -> dict[str, Any]:
@@ -653,7 +648,9 @@ class ReferenceWatchdog:
             "calibration_observation": self.calibration_observation,
             "ams_sample_interval_ms": round(AMS_SAMPLE_INTERVAL_SECONDS * 1000.0, 3),
             "ams_telemetry": self.ams_telemetry,
+            "state_write_errors": self.state_write_errors,
             "power_thermal_telemetry": {
+                "dropped": self.power_thermal_ring.dropped,
                 "path": str(self.power_thermal_ring.path),
                 "epoch_id": self.power_thermal_ring.epoch_id,
                 "sequence": self.power_thermal_ring.sequence,
@@ -666,7 +663,13 @@ class ReferenceWatchdog:
         }
 
     def _write_state(self, *, mode: str, healthy: bool) -> None:
-        _write_json_atomic(self.state_path, self._state(mode=mode, healthy=healthy))
+        try:
+            _write_json_atomic(self.state_path, self._state(mode=mode, healthy=healthy))
+        except OSError as exc:
+            # Stale status blocks START. Keep checking PLLs and preserve fault latch.
+            self.state_write_errors += 1
+            if self.state_write_errors == 1 or self.state_write_errors % 600 == 0:
+                print(f"WATCHDOG_STATE_UNAVAILABLE {exc}", file=sys.stderr)
 
     def request_stop(self, _signum: int, _frame: Any) -> None:
         self.stop_requested = True

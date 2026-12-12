@@ -3,6 +3,7 @@ pub mod model;
 pub mod system;
 mod worker;
 mod request_log;
+mod runtime_store;
 
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
@@ -38,7 +39,7 @@ const OCB1_STATE_PATH: &str = "/run/t510-ocb1.json";
 const CLOCK_DIAGNOSTIC_STATE_PATH: &str = "/run/t510-clock-diagnostic.json";
 const OUTPUT_LOAD_STATE_PATH: &str = "/run/t510-output-load.json";
 const RFDC_POWER_STATE_PATH: &str = "/run/t510-rfdc-power.json";
-const POWER_THERMAL_TELEMETRY_PATH: &str = "/run/t510-power-thermal.jsonl";
+const POWER_THERMAL_TELEMETRY_PATH: &str = "/run/t510-power-thermal.ring";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -791,37 +792,16 @@ async fn power_thermal_telemetry(
     State(state): State<AppState>,
     Query(query): Query<PowerThermalQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let raw = std::fs::read_to_string(POWER_THERMAL_TELEMETRY_PATH).map_err(|error| {
-        ApiError::new(
-            &state,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "POWER_THERMAL_TELEMETRY_UNAVAILABLE",
-            format!("cannot read resident power/thermal telemetry: {error}"),
-            Some(json!({"path": POWER_THERMAL_TELEMETRY_PATH})),
-        )
-    })?;
-    let mut rows = Vec::new();
-    for (line_number, line) in raw.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let row: Value = serde_json::from_str(line).map_err(|error| {
-            ApiError::new(
-                &state,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "POWER_THERMAL_TELEMETRY_INVALID",
-                format!(
-                    "invalid telemetry JSONL at line {}: {error}",
-                    line_number + 1
-                ),
-                Some(json!({"path": POWER_THERMAL_TELEMETRY_PATH})),
-            )
-        })?;
-        let sequence = row.get("sequence").and_then(Value::as_u64).unwrap_or(0);
-        if sequence > query.since_seq {
-            rows.push(row);
-        }
-    }
+    let rows = tokio::task::spawn_blocking(move || {
+        runtime_store::telemetry(Path::new(POWER_THERMAL_TELEMETRY_PATH), query.since_seq)
+    })
+    .await
+    .map_err(std::io::Error::other)
+    .and_then(|result| result)
+    .map_err(|error| ApiError::new(
+        &state, StatusCode::SERVICE_UNAVAILABLE, "POWER_THERMAL_TELEMETRY_UNAVAILABLE",
+        error.to_string(), Some(json!({"path": POWER_THERMAL_TELEMETRY_PATH})),
+    ))?;
     let first_sequence = rows
         .first()
         .and_then(|row| row.get("sequence"))
@@ -924,7 +904,7 @@ async fn model_operation_receipt(s: &AppState, operation: &str) -> Result<Option
         })
     {
         return Err(ApiError::new(
-            &s,
+            s,
             StatusCode::BAD_REQUEST,
             "OPERATION_ID_INVALID",
             "canonical UUID required",
@@ -936,7 +916,7 @@ async fn model_operation_receipt(s: &AppState, operation: &str) -> Result<Option
         .await
         .map_err(|e| {
             ApiError::new(
-                &s,
+                s,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "RECEIPT_UNAVAILABLE",
                 e.to_string(),
@@ -947,7 +927,7 @@ async fn model_operation_receipt(s: &AppState, operation: &str) -> Result<Option
         Ok(bytes) => {
             let record: Value = serde_json::from_slice(&bytes).map_err(|e| {
                 ApiError::new(
-                    &s,
+                    s,
                     StatusCode::SERVICE_UNAVAILABLE,
                     "RECEIPT_UNAVAILABLE",
                     e.to_string(),
@@ -956,7 +936,7 @@ async fn model_operation_receipt(s: &AppState, operation: &str) -> Result<Option
             })?;
             if record["operation_id"] != operation {
                 return Err(ApiError::new(
-                    &s,
+                    s,
                     StatusCode::SERVICE_UNAVAILABLE,
                     "RECEIPT_UNAVAILABLE",
                     "receipt identity mismatch",
@@ -965,9 +945,14 @@ async fn model_operation_receipt(s: &AppState, operation: &str) -> Result<Option
             }
             Ok(Some(record))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let retired = runtime_store::retired(Path::new("/run/t510-model-operations/.retired"), operation)
+                .map_err(|e| ApiError::new(s, StatusCode::SERVICE_UNAVAILABLE,
+                    "RECEIPT_UNAVAILABLE", e.to_string(), None))?;
+            Ok(retired.then(|| json!({"operation_id":operation, "state":"EXPIRED"})))
+        }
         Err(e) => Err(ApiError::new(
-            &s,
+            s,
             StatusCode::SERVICE_UNAVAILABLE,
             "RECEIPT_UNAVAILABLE",
             e.to_string(),

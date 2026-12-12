@@ -9,7 +9,7 @@ from unittest import mock
 from python import t510_hw
 from python.t510_clock import T510ClockController
 from python.t510_ref_watchdog import (
-    BoundedJsonlRing,
+    TelemetryRing,
     ReferenceWatchdog,
     WatchdogPolicy,
     _periodic_schedule_due,
@@ -89,21 +89,28 @@ class _FakeCore:
 
 
 class ReferenceWatchdogPolicyTests(unittest.TestCase):
-    def test_power_thermal_jsonl_ring_has_epoch_sequence_and_bounded_window(self) -> None:
+    def test_power_thermal_ring_has_epoch_sequence_and_bounded_window(self):
+        import struct
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "telemetry.jsonl"
-            ring = BoundedJsonlRing(path, capacity=4, compaction_slack=2)
-            first_epoch = ring.epoch_id
+            path = Path(directory) / "telemetry.ring"
+            ring = TelemetryRing(path, capacity=4)
             for value in range(6):
-                row = ring.append({"value": value})
-                self.assertEqual(row["sequence"], value + 1)
-                self.assertEqual(row["epoch_id"], first_epoch)
-            lines = [json.loads(line) for line in path.read_text().splitlines()]
-            self.assertEqual([row["sequence"] for row in lines], [2, 3, 4, 5, 6])
-            self.assertLessEqual(len(lines), ring.capacity + ring.compaction_slack - 1)
-            restarted = BoundedJsonlRing(path, capacity=4, compaction_slack=2)
-            self.assertNotEqual(restarted.epoch_id, first_epoch)
-            self.assertEqual(path.read_text(), "")
+                ring.append({"value":value})
+            data = path.read_bytes()
+            self.assertEqual(len(data), 40 + 4*16384)
+            self.assertEqual(struct.unpack_from("<Q",data)[0], 6)
+            self.assertEqual(data[8:40].decode(), ring.epoch_id)
+            for i, seq in enumerate([5,6,3,4]):
+                offset = 40 + i*16384
+                length = struct.unpack_from("<I",data,offset)[0]
+                self.assertEqual(json.loads(data[offset+4:offset+4+length])["sequence"],seq)
+            with self.assertRaises(ValueError):
+                ring.append({"value":"a"*16384})
+            self.assertEqual(path.read_bytes(),data)
+            restarted = TelemetryRing(path, capacity=4)
+            restarted.append({})
+            self.assertNotEqual(restarted.epoch_id,ring.epoch_id)
+            self.assertEqual(struct.unpack_from("<Q",path.read_bytes())[0],1)
 
     def test_full_lmk_readback_keeps_stage34c2r_phase_identity_registers(self) -> None:
         self.assertIn(0x10C, T510ClockController.KEY_REGISTERS)

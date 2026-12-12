@@ -4,11 +4,12 @@ Owner is an environment; session is independently fenced for each queue. Intent
 is durable before MMIO. The existing current journal encoder retains immutable
 per-operation receipts and never replays an interrupted write.
 """
+import errno
 import hashlib
 import time
 import uuid
 from pathlib import Path
-from . import t510_science_control as journal
+from . import t510_science_control as journal, t510_runtime_store as store
 from .t510_session import FORMAT, MAGIC, encode
 from .t510_science_wire import uint
 
@@ -24,7 +25,7 @@ def receipt(path,operation_id):
     """Read under the same exclusive worker lock as execute; never replay MMIO."""
     import uuid
     if str(uuid.UUID(operation_id))!=operation_id:raise ValueError('canonical operation UUID required')
-    record=journal.load(path)['operations'].get(operation_id)
+    record=store.lookup(path, journal.load(path), 'operations', operation_id)
     if record is None:return {'state':'NOT_FOUND','operation_id':operation_id}
     result={'state':record['state'],'operation_id':operation_id,'sha256':record['sha256']}
     if record['state']=='DONE':result['result']=journal.operation_result(path,record)
@@ -174,6 +175,7 @@ def maintenance_status(core, path, kind):
     # Queue flags and the clock are sampled in one exclusive helper request.
     queue = status(core, kind)
     result = {'schema':MAINTENANCE, 'board_id':int(core.ctrl.read(core.regs.BOARD_ID)),
+              'runtime_storage':store.health(Path(path).parent),
               'queue':queue, **maintenance_clock(core, kind, path)}
     if kind == 'receiver':
         counters = {
@@ -215,7 +217,10 @@ def guarded_append(core, path, kind, body):
         if prior['request_sha256'] != digest:
             raise ValueError('operation ID conflict')
         return prior
+    store.admit_receipt(record_path)
     window = body['admission']
+    if len(journal.canonical(window)) > 512:
+        raise ValueError('oversize append admission')
     receipt = {'operation_id':operation,'request_sha256':digest,
                'request_hash_kind':'maintenance','kind':kind,'action':'append',
                'admission':window}
@@ -285,9 +290,9 @@ def execute(core,path,kind,action,body,*,append=None):
     state=journal.load(path);op=body['operation_id'];digest=hashlib.sha256(journal.canonical({'kind':kind,'action':action,'body':body}).encode()).hexdigest()
     if unresolved_append(path) and action not in ('cancel', 'reset'):
         raise RuntimeError('original model append is unresolved')
-    if append is not None and (state.get('owner') != owner or op in state['operations']):
+    prior = store.lookup(path, state, 'operations', op)
+    if append is not None and (state.get('owner') != owner or prior):
         raise AppendRejected('append requires the original active queue owner and a new operation UUID')
-    prior=state['operations'].get(op)
     if prior:
         if prior['sha256']!=digest:raise ValueError('operation ID conflict')
         if prior['state']=='DONE':return journal.operation_result(path,prior)
@@ -340,6 +345,7 @@ def execute(core,path,kind,action,body,*,append=None):
         if source['source_epoch']!=body['session_id'] or source.get('sky_time_mapping_id')!=hw['time_mapping_id'] or source['adc_origin']!=hw['first_reference_sample0']:raise ValueError('prepare the independent source schedule before commit')
     if action=='reset' and (hw['active'] or not hw['cancelled']):raise ValueError('reset requires confirmed cancelled and inactive consumer')
     if append is None:
+        state = store.prepare(path, state, action)
         record={'sha256':digest,'state':'STARTED','action':action,'command':kind,'request':body}
         state['operations'][op]=record;state.update(owner=owner,state='MUTATING');journal.save(path,state)
     else:
@@ -350,8 +356,18 @@ def execute(core,path,kind,action,body,*,append=None):
                 or not hw['initial_count']):
             raise AppendRejected('append queue identity differs')
         check_append_window(core, path, kind, window, hw, body)
-        journal.save(pending_path(path), {'operation_id':op})
-        journal.save(record_path, dict(receipt, state='STARTED'))
+        try:
+            journal.save(pending_path(path), {'operation_id':op})
+            journal.save(record_path, dict(receipt, state='STARTED'))
+        except OSError as error:
+            if error.errno != errno.ENOSPC:
+                raise
+            # No descriptor writes yet. Record a definite rejection if the
+            # reserve can still be used. Never turn a post-MMIO error into one.
+            store.release(record_path.parent.parent, 'append')
+            journal.save(record_path, dict(receipt, state='REJECTED',
+                         result={'code':'ENOSPC_BEFORE_DESCRIPTOR_WRITE'}))
+            return None
         try:
             check_append_window(core, path, kind, window, status(core, kind), body)
         except AppendRejected as error:

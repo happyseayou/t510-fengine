@@ -31,7 +31,7 @@
   <section><h2>模型维护</h2>
     <p><code>GET /api/v2/model-maintenance/{kind}/status</code> 一次读取接收或源队列、对应硬件计数器和板端启动身份。</p>
     <p><code>POST /api/v2/model-maintenance/{kind}/append</code> 校验队尾、启动身份和硬件截止后追加模型。</p>
-    <p><code>GET /api/v2/model-maintenance/operations/{operation}</code> 直接读回执。NOT_FOUND 只表示本机当前没有该原回执。</p>
+    <p><code>GET /api/v2/model-maintenance/operations/{operation}</code> 直接读回执。续填终态回执按批次回收，窗口为 4096 条，未决操作保留。EXPIRED 表示可能已回收，NOT_FOUND 表示未找到，均不可据此重放。</p>
     <p><code>POST /api/v2/model-maintenance/receiver/stop</code> 保存接收停止及排空回读。</p>
   </section>
 
@@ -55,7 +55,7 @@
       <tr><td><span class="method get">GET</span></td><td><code>/api/v2/status</code></td><td>一次性读取 core、board ID、streaming、LMK profile/SYSREF、reference watchdog、ADC/DAC MTS target 与实测 latency、half-band coefficient ID、PPS/QSFP、数据通路健康和累计 counters。</td></tr>
       <tr><td><span class="method get">GET</span></td><td><code>/api/v2/rfdc/calibration</code></td><td>读取八路 ADC 的 CalFreeze、OCB1/OCB2/GCB/TSCB 系数及固定顺序 SHA256。</td></tr>
       <tr><td><span class="method get">GET</span></td><td><code>/api/v2/rfdc/calibration/monitor</code></td><td>从常驻reference watchdog读取每秒更新的freeze mask、四类系数、SHA256和温度，不启动一次性硬件helper。</td></tr>
-      <tr><td><span class="method get">GET</span></td><td><code>/api/v2/telemetry/power-thermal?since_seq=N</code></td><td>读取常驻watchdog有界JSONL环中的1秒AMS、stream、RFDC tile、校准哈希和OCB1 DFT记录；epoch变化或sequence缺口用于立即否决正式run。</td></tr>
+      <tr><td><span class="method get">GET</span></td><td><code>/api/v2/telemetry/power-thermal?since_seq=N</code></td><td>读取常驻watchdog固定槽位环中的1秒AMS、stream、RFDC tile、校准哈希和OCB1 DFT记录；epoch变化或sequence缺口用于立即否决正式run。</td></tr>
       <tr><td><span class="method get">GET</span>/<span class="method post">POST</span></td><td><code>/api/v2/diagnostics/output-load</code></td><td>读取或在停流时切换160 MS/s SPEC_ONLY/TIME_SPEC负载；不执行MTS、NCO、时钟或PFB配置，START要求匹配事务ID。</td></tr>
       <tr><td><span class="method post">POST</span></td><td><code>/api/v2/diagnostics/output-load/restore</code></td><td>恢复负载事务之前的输出模式，并验证受保护配置指纹不变。</td></tr>
       <tr><td><span class="method get">GET</span></td><td><code>/api/v2/rfdc/power</code></td><td>读取XRFdc_GetIPStatus规范化后的四个ADC/DAC tile状态及诊断事务。</td></tr>
