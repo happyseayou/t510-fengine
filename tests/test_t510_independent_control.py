@@ -250,23 +250,26 @@ def source_request():
        'kind':'tone','rf_center_hz':200000000,'rf_frequency_hz':220000000,'amplitude_percent':25,'wiring_id':'eight-loopback','expected_source_epoch':'19'}
 
 @pytest.mark.parametrize('frequency',[180000000,220000000,240000000])
+@pytest.mark.parametrize('center,percent,peak',[(200000000,25,2048),(202000000,12.5,1024),(202000000,100,8192),(202000000,0.001,1)])
 @pytest.mark.parametrize('number_type',[int,float])
-def test_source_configuration_keeps_receiver_clock_and_control_untouched(tmp_path,monkeypatch,frequency,number_type):
+def test_source_configuration_keeps_receiver_clock_and_control_untouched(tmp_path,monkeypatch,frequency,number_type,center,percent,peak):
+    frequency+=center-200000000
     from python import t510_science_control as j
     core=setup();core.read_status=lambda:{'streaming':False,'science_sample_rate_msps':320}
-    core.read_rfdc_mixer_frequencies=lambda:{'available':True,'mixers':[{'kind':k,'frequency_mhz':200} for k in ('adc','dac') for _ in range(8)]}
-    source={'source_epoch':'19','output_enabled':False,'status':65,'baseband_frequency_hz':frequency-200000000,'peak_adu':j.PEAK_ADU}
+    core.read_rfdc_mixer_frequencies=lambda:{'available':True,'mixers':[{'kind':k,'frequency_mhz':center/1e6 if k=='dac' else 200} for k in ('adc','dac') for _ in range(8)]}
+    source={'source_epoch':'19','output_enabled':False,'status':65,'baseband_frequency_hz':frequency-center,'peak_adu':peak}
     monkeypatch.setattr(j,'source_status',lambda c:dict(source))
     def command(c,cmd):
         assert cmd==1;source['source_epoch']='20';return dict(source)
     monkeypatch.setattr(j,'source_command',command)
     monkeypatch.setattr(j,'require_source_prewarm',lambda c,epoch:dict(source))
     path=tmp_path/'source.json';body=source_request()
-    body.update(rf_center_hz=number_type(200000000),rf_frequency_hz=number_type(frequency))
+    body.update(rf_center_hz=number_type(center),amplitude_percent=percent,rf_frequency_hz=number_type(frequency))
     result=execute(core,path,'source','configure',body)
     assert result['source']['source_epoch']=='20'
     assert all((a&~255)==j.SOURCE for a,v in core.ctrl.writes)
-    assert (j.SOURCE+60,(frequency-200000000)&0xffffffff) in core.ctrl.writes
+    assert (j.SOURCE+60,(frequency-center)&0xffffffff) in core.ctrl.writes
+    assert (j.SOURCE+20,peak) in core.ctrl.writes
     assert all(type(value) is int for _,value in core.ctrl.writes)
     count=len(core.ctrl.writes);assert execute(core,path,'source','configure',body)==result
     assert len(core.ctrl.writes)==count
@@ -460,3 +463,12 @@ def test_append_enospc_before_pending_is_definitive_and_never_stages(tmp_path,mo
         assert result['state']=='REJECTED'
         assert result['result']['code']=='ENOSPC_BEFORE_DESCRIPTOR_WRITE'
     assert core.ctrl.writes==before
+
+@pytest.mark.parametrize('percent',[0,-1,100.1,True,None,float('nan'),float('inf')])
+def test_source_amplitude_rejected_before_mmio(tmp_path,percent):
+    core=setup()
+    body=dict(source_request(),amplitude_percent=percent)
+    with pytest.raises(ValueError,match='source configuration'):
+        execute(core,tmp_path/'source.json','source','configure',body)
+    assert not core.ctrl.writes
+    assert not (tmp_path/'source.json').exists()

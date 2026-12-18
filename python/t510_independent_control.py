@@ -276,16 +276,20 @@ def execute(core,path,kind,action,body,*,append=None):
             expected=ENVELOPE|{'kind','rf_center_hz','rf_frequency_hz','amplitude_percent','wiring_id','expected_source_epoch'}
             from .t510_rf_workpoints import capability
             contract=capability()
-            if set(body)!=expected or body['kind']!='tone' or body['rf_frequency_hz'] not in contract['source_tone_rf_hz'] or body['amplitude_percent']!=contract['source_amplitude_percent'] or not isinstance(body['wiring_id'],str) or not body['wiring_id']:raise ValueError('independent source configuration')
+            if set(body)!=expected or body['kind']!='tone' or not isinstance(body['wiring_id'],str) or not body['wiring_id']:
+                raise ValueError('independent source configuration')
+            center,rf,percent=(body[k] for k in ('rf_center_hz','rf_frequency_hz','amplitude_percent'))
+            if (any(type(v) not in (int,float) for v in (center,rf,percent))
+                    or rf-center not in contract['source_baseband_hz'] or not 0<percent<=100):
+                raise ValueError('invalid source configuration: DAC center, baseband offset or amplitude')
             rate=core.read_status().get('science_sample_rate_msps',0)*1_000_000
             profile=next((p for p in contract['profiles'] if p['sample_rate_hz']==rate),None)
-            center=body.get('rf_center_hz')
-            if set(body)!=expected or body['kind']!='tone' or not profile or not isinstance(center,(int,float)) or not profile['center_min_hz']<=center<=profile['center_max_hz'] or body['rf_frequency_hz'] not in contract['source_tone_rf_hz'] or abs(body['rf_frequency_hz']-center)>=rate/2 or body['amplitude_percent']!=contract['source_amplitude_percent'] or not isinstance(body['wiring_id'],str) or not body['wiring_id']:raise ValueError('independent source configuration')
+            if not profile or not profile['center_min_hz']<=center<=profile['center_max_hz']:
+                raise ValueError('invalid source configuration: DAC center outside profile')
             uint(body['expected_source_epoch'])
-            # JSON numbers may encode these exact integer Hz values as floats.
-            # Validate above, then encode before any MMIO or durable mutation.
-            # Keep the original request untouched for its receipt hash.
-            source_frequency_word=(int(body['rf_frequency_hz'])-int(body['rf_center_hz']))&0xffffffff
+            scale=contract['source_peak_adu']
+            source_peak=max(scale['min'],int(percent*scale['full_scale']/100+0.5))
+            source_frequency_word=int(rf-center)&0xffffffff
     elif action=='prepare':
         native=body.get('clock_domain')=='dac_native'
         fields={'clock_domain','sky_time_mapping_id','first_reference_sample0'} if native else {'physical_mapping_id','sky_time_mapping_id','first_reference_sample0'}
@@ -413,9 +417,9 @@ def execute(core,path,kind,action,body,*,append=None):
             after={**status(core,kind),'source':source}
         elif action=='configure':
             c.write(journal.SOURCE+16,9);c.write(journal.SOURCE+60,source_frequency_word)
-            c.write(journal.SOURCE+20,journal.PEAK_ADU);journal.write64(c,journal.SOURCE+24,uint(body['session_id']))
+            c.write(journal.SOURCE+20,source_peak);journal.write64(c,journal.SOURCE+24,uint(body['session_id']))
             journal.source_command(core,1);source=journal.require_source_prewarm(core,uint(body['session_id']))
-            if source['output_enabled'] or source['baseband_frequency_hz']!=body['rf_frequency_hz']-body['rf_center_hz'] or source['peak_adu']!=journal.PEAK_ADU:raise RuntimeError('source configuration readback differs')
+            if source['output_enabled'] or source['baseband_frequency_hz']!=body['rf_frequency_hz']-body['rf_center_hz'] or source['peak_adu']!=source_peak:raise RuntimeError('source configuration readback differs')
             state['source_configuration']=body;after={**status(core,kind),'source':source}
         elif action=='prepare':
             if native_clock is not None:
