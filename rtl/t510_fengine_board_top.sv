@@ -422,7 +422,9 @@ module t510_fengine_board_top (
     // Receiver operation does not depend on an enabled/ready DAC. This is
     // the existing PL clock/reset indication, not proof of GPSDO PLL lock.
     wire         ref_chain_locked = data_rst_n;
-    wire         pps_recent = pps_seen_latched && (pps_age_cycles < PPS_RECENT_TIMEOUT_CYCLES);
+    // A binary carry (especially 2^26) can glitch a combinational age
+    // comparison. Publish only the registered decision, with PPS priority.
+    logic        pps_recent = 1'b0;
 
     assign core_s_axi_awaddr_offset = core_s_axi_awaddr_full[17:0];
     assign core_s_axi_araddr_offset = core_s_axi_araddr_full[17:0];
@@ -444,6 +446,7 @@ module t510_fengine_board_top (
             pps_d <= 1'b0;
             pps_seen_latched <= 1'b0;
             pps_age_cycles <= PPS_RECENT_TIMEOUT_CYCLES;
+            pps_recent <= 1'b0;
             pps_blink_cycles <= 24'd0;
             tx_activity_latched <= 1'b0;
             tx_word_count <= 32'd0;
@@ -455,8 +458,12 @@ module t510_fengine_board_top (
             if (pps_sync[1] && !pps_d) begin
                 pps_seen_latched <= 1'b1;
                 pps_age_cycles <= 28'd0;
+                pps_recent <= 1'b1;
                 pps_blink_cycles <= PPS_BLINK_CYCLES;
             end else begin
+                // Compare the old age so expiry still coincides with age N.
+                if (pps_age_cycles >= PPS_RECENT_TIMEOUT_CYCLES - 28'd1)
+                    pps_recent <= 1'b0;
                 if (pps_age_cycles != PPS_RECENT_TIMEOUT_CYCLES) begin
                     pps_age_cycles <= pps_age_cycles + 28'd1;
                 end

@@ -63,7 +63,7 @@ install -m 0644 "${ROOT}/python/t510_fengine.py" "${STAGE}/python/t510_fengine.p
 install -m 0644 "${ROOT}/python/t510_scaling.py" "${STAGE}/python/t510_scaling.py"
 install -m 0644 "${ROOT}/python/t510_gain.py" "${STAGE}/python/t510_gain.py"
 install -m 0644 "${ROOT}/python/t510_correction.py" "${STAGE}/python/t510_correction.py"
-for module in t510_core_contract t510_science_wire t510_science_control t510_runtime_store t510_time_mapping t510_science_source t510_science_worker t510_independent_control t510_session t510_time_contract t510_routing t510_integrity; do
+for module in t510_core_contract t510_science_wire t510_science_control t510_runtime_store t510_time_mapping t510_science_source t510_science_worker t510_independent_control t510_session t510_time_contract t510_routing t510_integrity t510_rf_workpoints t510_source_clock; do
   install -m 0644 "${ROOT}/python/${module}.py" "${STAGE}/python/${module}.py"
 done
 install -m 0644 "${ROOT}/python/t510_mts_target.py" "${STAGE}/python/t510_mts_target.py"
@@ -78,7 +78,7 @@ install -m 0644 "${METADATA}" "${STAGE}/config/current_release.json"
 if [[ -n "${DIAGNOSTIC_REVIEW}" ]]; then
   install -m 0644 "${DIAGNOSTIC_REVIEW}" "${STAGE}/config/diagnostic-review.json"
 fi
-install -m 0644 "${ROOT}/config/contracts/current.json" "${STAGE}/config/contracts/current.json"
+install -m 0644 "${ROOT}/config/contracts/"*.json "${STAGE}/config/contracts/"
 install -m 0644 "${ROOT}/config/t510/qualification-template.json" "${STAGE}/config/qualification-template.json"
 install -m 0755 "${ROOT}/scripts/t510_current_release.py" "${STAGE}/scripts/t510_current_release.py"
 for helper in pynq_t510_mts_campaign.py t510_finalize_catalog.py \
@@ -92,6 +92,7 @@ install -m 0644 "${ROOT}/deploy/t510/t510-agent.service.d/center-hub.conf" "${ST
 install -m 0755 "${ROOT}/deploy/t510/install-on-board.sh" "${STAGE}/deploy/install-on-board.sh"
 python3 "${ROOT}/scripts/t510_runtime_identity.py" --python-root "${STAGE}" --metadata "${STAGE}/config/current_release.json" > "${STAGE}/config/python-identity.json"
 
+(cd "${STAGE}" && python3 -B -c 'from python import t510_rf_workpoints, t510_source_clock; t510_rf_workpoints.capability(); t510_source_clock.capability()')
 file "${STAGE}/bin/t510-board-agent" | grep -q 'ARM aarch64'
 if readelf -l "${STAGE}/bin/t510-board-agent" | grep -q 'Requesting program interpreter'; then
   echo "board Agent binary is dynamically linked; expected static musl" >&2

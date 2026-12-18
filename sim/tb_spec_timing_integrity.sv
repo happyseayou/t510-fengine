@@ -62,6 +62,17 @@ module tb_spec_timing_integrity;
         .s_axis_tvalid(out_valid),.s_axis_tready(out_ready),.wr_level_words(output_level),
         .m_clk(adc_clk),.m_rst_n(rst_n),.m_clear(1'b0),.m_axis_tdata(data),.m_axis_tside(side),
         .m_axis_tvalid(valid),.m_axis_tready(sink_ready));
+    wire [511:0] write_record,read_record;
+    feng_spec_fifo_integrity #(.STAGE(6)) write_probe(
+        .clk(clk),.rst_n(rst_n),.clear(1'b0),.new_observation(1'b0),.half_rate(1'b0),
+        .valid(out_valid),.ready(out_ready),.sample0(output_side[63:0]),.chan0(output_side[95:64]),
+        .model_id(output_side[192+:64]),.receive_session_id(output_side[704+:64]),
+        .sync_generation(64'd0),.record(write_record));
+    feng_spec_fifo_integrity #(.STAGE(7)) read_probe(
+        .clk(adc_clk),.rst_n(rst_n),.clear(1'b0),.new_observation(1'b0),.half_rate(1'b0),
+        .valid(valid),.ready(sink_ready),.sample0(side[63:0]),.chan0(side[95:64]),
+        .model_id(side[192+:64]),.receive_session_id(side[704+:64]),
+        .sync_generation(64'd0),.record(read_record));
     // Independent sample scoreboard at both sides of the input serializer.
     // A zero FIR keeps this a transport diagnostic, never FFT qualification.
     always @(posedge clk) if(rst_n && enable)begin
@@ -118,6 +129,8 @@ module tb_spec_timing_integrity;
         `TB_CHECK_EQ(xfft_errors,0,"no FFT transport errors")
         `TB_CHECK_EQ(filled,20*4096,"all numbered samples reached frame RAM")
         `TB_CHECK_EQ(cdc_seen,20*1024,"all numbered words crossed CDC exactly")
+        `TB_CHECK_EQ(write_record,512'd0,"healthy PFB output has no FIFO write faults")
+        `TB_CHECK_EQ(read_record,512'd0,"backpressure has no FIFO read faults")
         `TB_PASS("tb_spec_timing_integrity")
     end
     initial begin #1000000;$fatal(1,"PFB transport timeout sent %0d seen %0d",sent,seen);end

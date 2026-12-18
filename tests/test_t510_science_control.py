@@ -22,7 +22,7 @@ S, C = control.SOURCE, control.CAPTURE
 
 class FakeMMIO:
     def __init__(self):
-        self.values = {0: CURRENT_CORE_VERSION, 0x10: 7, S: 0x53524331, C: 0x43415031,
+        self.values = {0: CURRENT_CORE_VERSION, 0x10: 7, S: 0x53524332, C: 0x43415031,
                        0xec24: 0x534d4432, S+0x14: 777, S+0x10: 3}
         self.live = {S+8: 65, S+12: 0, S+0xd8: (512<<4)|3, S+0xb4: 1,
                      S+0x3c: 20_000_000, S+0x50: 1_000_000, S+0x78: 40, S+0x7c: 0x544f4e31}
@@ -64,6 +64,10 @@ class FakeMMIO:
             self.live[S+0x3c]=self.values.get(S+0x3c,20000000)
         elif command == 2:
             self.live[S+8] = 0
+        elif command == 128:
+            self.live[S+8] |= 1024
+        elif command == 256:
+            self.live[S+8] &= ~1024
         elif command == 8:
             target = self.get64(self.values, S+0x20)
             self.put64(self.live, S+0xbc, target)
@@ -188,6 +192,40 @@ class ScienceControlTransactions(unittest.TestCase):
         self.mmio.live[S+8] = 129
         self.assertEqual(control.require_source_prewarm(self.core, '1')['status'], 65)
         self.assert_no_source_mutation()
+
+    def test_output_gate_requires_owner_epoch_and_post_ack_readback(self):
+        from python import t510_independent_control as independent
+        owner = dict(owner_id='hub', owner_generation='1', observation_id='obs', session_id='1')
+        body = dict(owner, operation_id='open', expected_board_id=7, expected_source_epoch='1', enabled=True)
+        def switch(**changes):
+            return independent.execute(self.core, self.journal, 'source', 'output', dict(body, **changes))
+        with self.assertRaises(RuntimeError):
+            switch()
+        control.save(self.journal, dict(owner=owner, state='READY', operations={}))
+        with self.assertRaises(ValueError):
+            switch(expected_source_epoch='2')
+        with self.assertRaises(ValueError):
+            switch(enabled=1)
+        with self.assertRaises(RuntimeError):
+            switch(owner_id='other')
+        self.assertFalse(self.mmio.writes)
+        self.mmio.values[S] = 0x53524331
+        with self.assertRaisesRegex(RuntimeError, 'aperture'):
+            switch()
+        self.assertFalse(self.mmio.writes)
+        self.mmio.values[S] = control.SOURCE_FORMAT
+        opened = switch()
+        self.assertTrue(opened['source']['output_enabled'])
+        # Successful timing captures share this source journal.
+        control.save(self.journal, dict(control.load(self.journal), state='VERIFIED'))
+        self.assertFalse(switch(operation_id='close', enabled=False)['source']['output_enabled'])
+        self.assertEqual(switch(), opened)
+        self.assertFalse(control.source_status(self.core)['output_enabled'])
+        self.assertEqual([v for a,v in self.mmio.writes if v!=4], [128,256])
+        with patch.object(control, 'source_command', return_value=control.source_status(self.core)):
+            with self.assertRaisesRegex(RuntimeError, 'readback mismatch'):
+                switch(operation_id='unconfirmed')
+        self.assertEqual(control.load(self.journal)['state'], 'UNKNOWN')
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

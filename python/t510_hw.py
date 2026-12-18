@@ -4019,7 +4019,7 @@ def _maintenance(request, kind, append):
     return independent.maintenance_status(core, path, kind)
 
 _INDEPENDENT_READS={'independent-capabilities','independent-receiver-status','independent-source-status','independent-receiver-configuration','independent-pps-status','maintenance-receiver-status','maintenance-source-status'}
-_INDEPENDENT_WRITES={f'independent-{kind}-{action}' for kind in ('receiver','source') for action in ('load','commit','cancel','reset')}|{'independent-receiver-configure','independent-source-configure','independent-source-prepare','maintenance-receiver-append','maintenance-source-append'}
+_INDEPENDENT_WRITES={f'independent-{kind}-{action}' for kind in ('receiver','source') for action in ('load','commit','cancel','reset')}|{'independent-receiver-configure','independent-source-configure','independent-source-output','independent-source-prepare','maintenance-receiver-append','maintenance-source-append'}
 _FLOW_ROUTING_CONFIGURE = 'flow-routing-configure'
 _RF_WORKPOINT_WRITES = {'receiver-workpoint', 'source-workpoint'}
 

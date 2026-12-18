@@ -12,7 +12,7 @@ module tb_science_source_guards;
     wire [63:0] m_sample0,m_source_epoch,invalid_sample_count,sink_refusal_count;
     wire m_valid,m_history_short,m_expired,fault;
     wire [255:0] saturation_count_vec;
-    science_dac_source dut(.*);
+    science_dac_source dut(.output_enable(1'b1),.*);
     always @(posedge clk) if(rst_n) raw_sample0<=raw_sample0+4;
     task load;
         begin

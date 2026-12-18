@@ -36,6 +36,7 @@ pub fn supported(name: &str) -> bool {
             | "independent-receiver-status"
             | "independent-source-status"
             | "independent-source-configure"
+            | "independent-source-output"
             | "independent-source-prepare"
             | "independent-receiver-load"
             | "independent-receiver-commit"

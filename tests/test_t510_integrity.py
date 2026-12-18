@@ -34,11 +34,61 @@ class IntegrityTests(unittest.TestCase):
         result = integrity.snapshot(SimpleNamespace(ctrl=c))
         self.assertEqual(result["state"], "FAULT")
         self.assertFalse(result["science_qualified"])
+        self.assertEqual(result["schema"], "t510.integrity.v1")
+        self.assertFalse(result["spec_fifo_probes"])
+        self.assertEqual(len(result["records"]), 6)
         record = result["records"][3]
         self.assertEqual(record["expected_sample0"], str(value))
         self.assertEqual(record["actual_sample0"], str(value+40960))
         self.assertEqual(record["model_id"], str(0x1234567889abcdef))
         self.assertEqual(c.writes, [(integrity.BASE+4, 1)])
+
+    def test_fifo_snapshot_preserves_slot_identity_and_packet_position(self):
+        c = Registers()
+        c.values.update({integrity.BASE+20: 2, integrity.BASE+24: 8, integrity.BASE+32: 15})
+        for slot in (2, 6, 7):
+            base = integrity.RECORD_BASE + slot*64
+            if slot == 6:
+                continue
+            c.values[base] = 1 | 1 << 8 | slot << 16
+            c.values[base+16] = 123
+            c.values[base+20] = 1 << 31
+            c.values[base+24] = 123 + 44988
+            c.values[base+28] = 1 << 31
+            c.values[base+32] = (3840 << 16) | (13 if slot == 2 else 973)
+        result = integrity.snapshot(SimpleNamespace(ctrl=c))
+        self.assertEqual(result["schema"], "t510.integrity.v2")
+        self.assertTrue(result["spec_fifo_probes"])
+        self.assertEqual(result["state"], "FAULT")
+        self.assertEqual(len(result["records"]), 8)
+        write, read = result["records"][6:]
+        self.assertEqual(write["stage"], "spec_fifo_write")
+        self.assertFalse(write["fault"])
+        self.assertTrue(write["monitor_only"])
+        self.assertEqual(read["stage"], "spec_fifo_read")
+        self.assertTrue(read["monitor_only"])
+        self.assertEqual(read["frame_beat"], 973)
+        self.assertEqual(read["expected_chan0"], 3840)
+        for r in (read, result["records"][2]):
+            self.assertEqual((r["chan0"], r["packet_beat"]), (3840, 13))
+            self.assertEqual(r["actual_sample0"], str(2**63+123+44988))
+        self.assertEqual(c.writes, [(integrity.BASE+4, 1)])
+
+    def test_fifo_malformed_channel_and_invalid_cause(self):
+        words = [1 | 7 << 8 | 6 << 16] + [0]*15
+        words[8] = 0x401
+        self.assertIsNone(integrity.decode_record(words, 6)["chan0"])
+        words[0] = 1 | 6 << 8 | 6 << 16
+        with self.assertRaises(ValueError):
+            integrity.decode_record(words, 6)
+
+    def test_mixed_v1_and_v2_geometry_never_issues_request(self):
+        for slots, bits in ((6, 7), (6, 15), (8, 7)):
+            c = Registers()
+            c.values.update({integrity.BASE+20: 2, integrity.BASE+24: slots, integrity.BASE+32: bits})
+            with self.assertRaisesRegex(RuntimeError, "contract mismatch"):
+                integrity.snapshot(SimpleNamespace(ctrl=c))
+            self.assertEqual(c.writes, [])
 
     def test_unsupported_firmware_does_not_write(self):
         c = Registers(); c.values[integrity.BASE+16] = 0

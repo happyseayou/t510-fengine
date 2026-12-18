@@ -255,7 +255,7 @@ def test_source_configuration_keeps_receiver_clock_and_control_untouched(tmp_pat
     from python import t510_science_control as j
     core=setup();core.read_status=lambda:{'streaming':False,'science_sample_rate_msps':320}
     core.read_rfdc_mixer_frequencies=lambda:{'available':True,'mixers':[{'kind':k,'frequency_mhz':200} for k in ('adc','dac') for _ in range(8)]}
-    source={'source_epoch':'19','status':65,'baseband_frequency_hz':frequency-200000000,'peak_adu':j.PEAK_ADU}
+    source={'source_epoch':'19','output_enabled':False,'status':65,'baseband_frequency_hz':frequency-200000000,'peak_adu':j.PEAK_ADU}
     monkeypatch.setattr(j,'source_status',lambda c:dict(source))
     def command(c,cmd):
         assert cmd==1;source['source_epoch']='20';return dict(source)

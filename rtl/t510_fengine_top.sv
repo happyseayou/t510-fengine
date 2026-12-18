@@ -516,6 +516,7 @@ module t510_fengine_top (
     logic correction_receive_fault;
     wire [511:0] integrity_adc_record,integrity_coarse_record,integrity_packet_record;
     wire [511:0] integrity_cdc_record,integrity_fft_record,integrity_pack_record;
+    wire [511:0] integrity_fifo_write_record,integrity_fifo_read_record;
     wire integrity_adc_invalid,integrity_adc_fault,integrity_cdc_invalid,integrity_cdc_fault;
     wire [CORRECTION_EXTRA_W-1:0] integrity_cmac_extra;
     logic integrity_epoch_toggle;
@@ -556,7 +557,8 @@ module t510_fengine_top (
         .wr_data(independent_wr_data),.wr_strb(independent_wr_strb),.rd_data(integrity_rd_data),
         .adc_clk(clk),.adc_rst_n(rst_n),.cmac_clk(cmac_tx_clk),.cmac_rst_n(cmac_tx_rst_n),
         .adc_records({integrity_packet_record,integrity_coarse_record,integrity_adc_record}),
-        .cmac_records({integrity_pack_record,integrity_fft_record,integrity_cdc_record}));
+        .cmac_records({integrity_pack_record,integrity_fft_record,integrity_cdc_record}),
+        .fifo_write_record(integrity_fifo_write_record),.fifo_read_record(integrity_fifo_read_record));
 
     logic [31:0] correction_drop_previous;
     wire [CORRECTION_EXTRA_W-1:0] spec_feng_cdc_extra,spec_feng_cmac_extra;
@@ -983,6 +985,14 @@ module t510_fengine_top (
     (* ASYNC_REG = "TRUE" *) logic [31:0] tx_control_cmac;
     (* ASYNC_REG = "TRUE" *) logic [2:0] science_output_mode_cmac_meta;
     (* ASYNC_REG = "TRUE" *) logic [2:0] science_output_mode_cmac;
+    // Only the crossing is delayed. Keep the exact first-sample release on
+    // the ADC side. The input FIFO holds data until the PFB is configured.
+    // A low pulse at the CMAC synchronizer would reset the realtime XFFT.
+    (* DONT_TOUCH = "TRUE" *) logic spec_enable_adc_reg;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) spec_enable_adc_reg <= 1'b0;
+        else spec_enable_adc_reg <= spec_enable;
+    end
     (* ASYNC_REG = "TRUE" *) logic spec_enable_cmac_meta;
     (* ASYNC_REG = "TRUE" *) logic spec_enable_cmac;
     (* ASYNC_REG = "TRUE" *) logic pfb_enable_cmac_meta;
@@ -2002,7 +2012,7 @@ module t510_fengine_top (
             tx_control_cmac <= tx_control_cmac_meta;
             science_output_mode_cmac_meta <= science_output_mode;
             science_output_mode_cmac <= science_output_mode_cmac_meta;
-            spec_enable_cmac_meta <= spec_enable;
+            spec_enable_cmac_meta <= spec_enable_adc_reg;
             spec_enable_cmac <= spec_enable_cmac_meta;
             pfb_enable_cmac_meta <= pfb_enable_sync[1];
             pfb_enable_cmac <= pfb_enable_cmac_meta;
@@ -2872,6 +2882,25 @@ module t510_fengine_top (
         .packet_chan_count(pfb_packet_chan_count),
         .packet_time_count(pfb_packet_time_count)
     );
+
+    // Observe the exact two FIFO interfaces in their own clock domains.
+    // No stop, reset, permission or data path depends on these records.
+    feng_spec_fifo_integrity #(.STAGE(6)) u_spec_fifo_write_integrity(
+        .clk(cmac_tx_clk),.rst_n(cmac_local_rst_n[16]),
+        .clear(tx_clear_pulse_cmac || packet_stream_reset_pulse_cmac),
+        .new_observation(integrity_new_observation_cmac),.half_rate(integrity_rate_cmac==2'd1),
+        .valid(pfb_spec_cmac_tvalid),.ready(pfb_spec_cmac_tready),
+        .sample0(pfb_spec_cmac_sideband[0+:64]),.chan0(pfb_spec_cmac_sideband[64+:32]),
+        .model_id(pfb_spec_cmac_sideband[192+:64]),.receive_session_id(pfb_spec_cmac_sideband[704+:64]),
+        .sync_generation(64'd0),.record(integrity_fifo_write_record));
+    feng_spec_fifo_integrity #(.STAGE(7)) u_spec_fifo_read_integrity(
+        .clk(clk),.rst_n(rst_n),.clear(packet_stream_reset_pulse || pfb_clear_pulse),
+        .new_observation(integrity_new_observation),.half_rate(science_sample_rate_mode==2'd1),
+        .valid(pfb_spec_tvalid),.ready(pfb_spec_tready),
+        .sample0(pfb_spec_sideband[0+:64]),.chan0(pfb_spec_sideband[64+:32]),
+        .model_id(pfb_spec_sideband[192+:64]),.receive_session_id(pfb_spec_sideband[704+:64]),
+        .sync_generation(scheduled_sync_selected ? scheduled_sync_active_generation : 64'd0),
+        .record(integrity_fifo_read_record));
 
     axis_spec_descriptor_fifo #(.DEPTH(4096),.COUNT_W(13),.DESC_DEPTH(64),.SIDE_W(SPEC_SIDE_W)) u_spec_feng_output_cdc (
         .s_clk(cmac_tx_clk),

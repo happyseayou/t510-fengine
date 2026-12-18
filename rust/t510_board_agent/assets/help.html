@@ -209,6 +209,8 @@ DSA 改变后重新测量噪声，不按衰减倍数直接推算接收链底噪�
 <tr><td>POST</td><td><code>/api/v2/source/models/cancel</code></td><td>Independent source models cancel</td></tr>
 <tr><td>POST</td><td><code>/api/v2/source/models/reset</code></td><td>Independent source models reset</td></tr>
 <tr><td>GET / POST</td><td><code>/api/v2/source/configuration</code></td><td>Independent continuous tone; new source epoch; receiver lifetime unchanged</td></tr>
+<tr><td>GET</td><td><code>/api/v2/diagnostics/integrity</code></td><td>First errors by stage. Firmware v2 adds passive SPEC FIFO write/read records. Check spec_fifo_probes before interpreting empty slots. STOP preserves evidence.</td></tr>
+<tr><td>GET / POST</td><td><code>/api/v2/source/output</code></td><td>SRC2 starts muted. POST the source owner/session envelope, expected_source_epoch and boolean enabled. GET output_enabled reads the eight-channel gate. Explicitly enable for physical marker calibration.</td></tr>
 <tr><td>POST</td><td><code>/api/v2/source/prepare</code></td><td>Future source schedule with separate physical and sky time mapping identities</td></tr>
 <tr><td>GET / POST</td><td><code>/api/v2/receiver/configuration</code></td><td>Receiver input binding and hardware application status</td></tr>
 <tr><td>GET / POST</td><td><code>/api/v2/routing</code></td><td>停流后读写全部16个SPEC目的端点；保持源epoch和时间映射；写必须携带四个owner/operation头。所有端点保持enabled，X选择频段，不豁免硬件丢包。</td></tr>

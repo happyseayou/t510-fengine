@@ -6,7 +6,7 @@
 module science_dac_source #(
     parameter SINE_FILE="rtl/science_source_tone_quarter.mem"
 ) (
-    input wire clk,rst_n,enable,mode_wideband,
+    input wire clk,rst_n,enable,output_enable,mode_wideband,
     input wire [1:0] iq_mode,frequency_select,
     input wire calibration_marker,
     input wire [15:0] rms_adu, // legacy name; actual complex-voltage peak ADU
@@ -206,13 +206,16 @@ module science_dac_source #(
                         out_q=$signed(previous_data[oa*128+ob*32+16 +: 16]);
                         out_q_clipped=previous_clip_bits[oa*8+ob*2+1];
                     end
-                    if(out_good) begin
+                    // Mute only the final registered IQ. Keep history and diagnostics live.
+                    if(out_good && output_enable) begin
                         m_data[oa*128+ob*32 +: 16]<=previous_data[oa*128+ob*32 +: 16];
                         m_data[oa*128+ob*32+16 +: 16]<=out_q>32767 ? 16'h7fff : out_q[15:0];
+                    end else m_data[oa*128+ob*32 +: 32]<=0;
+                    if(out_good) begin
                         if(out_q>32767) oc=oc+1;
                         if(previous_clip_bits[oa*8+ob*2]) oc=oc+1;
                         if(out_q_clipped) oc=oc+1;
-                    end else m_data[oa*128+ob*32 +: 32]<=0;
+                    end
                 end
                 if(out_good) saturation_count_vec[oa*32 +: 32]<=saturation_count_vec[oa*32 +: 32]+oc;
             end

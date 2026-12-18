@@ -27,13 +27,15 @@ module science_source_controller #(
     output logic [63:0] invalid_start_adc,invalid_until_adc,
     output logic saturated
 );
-    localparam [31:0] FORMAT=32'h53524331;
+    localparam [31:0] FORMAT=32'h53524332;
     localparam [31:0] COEFF_ID=32'h544f4e31;
     // Commands: 1 configure/warm, 2 disable, 4 snapshot, 8 future start,
     // 16 qualify time map without resetting the source epoch or waveform.
     logic [31:0] shadow_flags,shadow_rms,shadow_uncertainty;
     logic [63:0] shadow_epoch,shadow_target_adc,shadow_offset,shadow_map_id,shadow_sky_map_id;
-    logic [6:0] command;
+    // SRC2: 128 unmutes, 256 mutes all eight channels. Snapshot bit 10.
+    logic [8:0] command;
+    logic output_enable;
     logic signed [31:0] shadow_frequency=32'sd20000000;
     logic request_toggle,ack_toggle;
     (* ASYNC_REG="TRUE" *) logic [1:0] ack_sync,req_sync;
@@ -56,8 +58,8 @@ module science_source_controller #(
             if(wr_en) begin
                 if(wr_strb!=4'hf || busy) ctrl_errors<=ctrl_errors+1;
                 else case(wr_addr)
-                    8'h04: if(wr_data==1 || wr_data==2 || wr_data==4 || wr_data==8 || wr_data==16 || wr_data==32 || wr_data==64) begin
-                        command<=wr_data[6:0];request_toggle<=!request_toggle;busy<=1;
+                    8'h04: if(wr_data==1 || wr_data==2 || wr_data==4 || wr_data==8 || wr_data==16 || wr_data==32 || wr_data==64 || wr_data==128 || wr_data==256) begin
+                        command<=wr_data[8:0];request_toggle<=!request_toggle;busy<=1;
                     end else ctrl_errors<=ctrl_errors+1;
                     8'h10: shadow_flags<=wr_data;
                     8'h14: shadow_rms<=wr_data;
@@ -174,7 +176,7 @@ module science_source_controller #(
     assign calibrating=marker;
     science_dac_source producer(
         .clk(dac_clk),.rst_n(dac_rst_n),.enable(enabled && !expired && !time_invalid),
-        .mode_wideband(wide),.iq_mode(iq),.frequency_select(frequency),.calibration_marker(marker),.rms_adu(amplitude),.raw_sample0(raw_counter),.source_epoch(epoch),
+        .output_enable(output_enable),.mode_wideband(wide),.iq_mode(iq),.frequency_select(frequency),.calibration_marker(marker),.rms_adu(amplitude),.raw_sample0(raw_counter),.source_epoch(epoch),
         .model_load(warm_load || take),.reference_sample0(raw_counter),
         .valid_until_sample0(take ? prepared_until : 64'hffffffffffffffff),
         .delay_q48_vec(warm_load ? 512'd0 : next_delay),.delay_rate_q48_vec(warm_load ? 512'd0 : next_delay_rate),
@@ -186,7 +188,7 @@ module science_source_controller #(
     always_ff @(posedge dac_clk or negedge dac_rst_n) begin
         if(!dac_rst_n) begin
             req_sync<=0;req_seen<=0;ack_toggle<=0;dac_errors<=0;
-            enabled<=0;wide<=0;marker<=0;frequency<=0;iq<=2;amplitude<=2048;epoch<=0;
+            output_enable<=0;enabled<=0;wide<=0;marker<=0;frequency<=0;iq<=2;amplitude<=2048;epoch<=0;
             target_adc<=0;source_offset<=0;map_id<=0;sky_map_id<=0;origin<=0;map_uncertainty<=0;
             mapping_valid<=0;armed<=0;active<=0;expired<=0;time_invalid<=0;raw_counter<=0;
             invalid_start_adc<=0;invalid_until_adc<=0;saturated<=0;
@@ -217,13 +219,13 @@ module science_source_controller #(
                           !shadow_flags[1] && (shadow_frequency==20000000 || shadow_frequency== -20000000 || shadow_frequency==40000000) &&
                           shadow_rms>0 && shadow_rms<=8192 && shadow_epoch!=0 &&
                           shadow_epoch!=epoch) begin
-                        enabled<=shadow_flags[0];wide<=shadow_flags[1];iq<=shadow_flags[3:2];amplitude<=shadow_rms[15:0];
+                        output_enable<=0;enabled<=shadow_flags[0];wide<=shadow_flags[1];iq<=shadow_flags[3:2];amplitude<=shadow_rms[15:0];
                         epoch<=shadow_epoch;warm_load_count<=3;mapping_valid<=0;marker<=0;sky_map_id<=0;
                         frequency<=shadow_frequency== -20000000 ? 1 : shadow_frequency==40000000 ? 2 : 0;
                         expired<=0;time_invalid<=0;segment_id<=0;tag<=0;source_id<=0;until_offset<=0;
                         invalid_start_adc<=0;invalid_until_adc<=0;saturated<=0;
                     end else dac_errors<=dac_errors+1;
-                    2:begin marker<=0;enabled<=0;armed<=0;active<=0;mapping_valid<=0;end
+                    2:begin output_enable<=0;marker<=0;enabled<=0;armed<=0;active<=0;mapping_valid<=0;end
                     4:begin end
                     8: if(enabled && !marker && !armed && !active && !expired && !time_invalid && mapping_valid &&
                           (!ABSOLUTE_TIME || shadow_sky_map_id!=0) &&
@@ -243,11 +245,15 @@ module science_source_controller #(
                         else dac_errors<=dac_errors+1;
                     64: if(enabled && !armed && !active && !expired && !time_invalid) marker<=0;
                         else dac_errors<=dac_errors+1;
+                    128: if(enabled && !expired && !time_invalid && !producer_fault)
+                             output_enable<=1;
+                         else dac_errors<=dac_errors+1;
+                    256: output_enable<=0;
                     default:dac_errors<=dac_errors+1;
                 endcase
                 // The response is a coherent pre-command snapshot. Host must
                 // issue SNAPSHOT after ACK to obtain post-command state.
-                snap_dac[0]<={22'd0,marker,producer_fault,history_short,data_valid,mapping_valid,time_invalid,expired,active,armed,enabled};
+                snap_dac[0]<={21'd0,output_enable,marker,producer_fault,history_short,data_valid,mapping_valid,time_invalid,expired,active,armed,enabled};
                 snap_dac[1]<=dac_errors;snap_dac[2]<=raw_counter[31:0];snap_dac[3]<=raw_counter[63:32];
                 snap_dac[4]<=segment_id[31:0];snap_dac[5]<=segment_id[63:32];snap_dac[6]<=tag[31:0];snap_dac[7]<=tag[63:32];
                 snap_dac[8]<=invalid_samples[31:0];snap_dac[9]<=invalid_samples[63:32];
@@ -268,6 +274,8 @@ module science_source_controller #(
                 snap_dac[42]<=frequency==1 ? -32'sd20000000 : frequency==2 ? 32'sd40000000 : 32'sd20000000;
                 snap_dac[43]<=sky_map_id[31:0];snap_dac[44]<=sky_map_id[63:32];
             end
+            if(expired || time_invalid || reset_sync[1]!=reset_seen || cancel_sync[1]!=cancel_seen)
+                output_enable<=0;
             if(reset_sync[1]!=reset_seen) begin
                 reset_seen<=reset_sync[1];armed<=0;active<=0;expired<=0;time_invalid<=0;
                 mapping_valid<=0;sky_map_id<=0;until_offset<=0;segment_id<=0;tag<=0;

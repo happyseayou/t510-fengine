@@ -475,7 +475,7 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
     features["data_origin"] = json!("hardware");
     features["component_contracts_sha256"] = json!(contracts_sha256);
     features["operations"]["common_time"] = common_time;
-    features["operations"]["integrity_diagnostics"] = json!({"path":"/api/v2/diagnostics/integrity","schema":"t510.integrity.v1","hardware_support":"read_magic_version_capability","science_qualified":false});
+    features["operations"]["integrity_diagnostics"] = json!({"path":"/api/v2/diagnostics/integrity","schema":"t510.integrity.v2","supported_schemas":["t510.integrity.v1","t510.integrity.v2"],"hardware_support":"read_magic_version_capability","science_qualified":false});
     features["diagnostic_only"] = json!(state.runtime.config.diagnostic_only);
     success(&state, features)
 }
@@ -1044,6 +1044,7 @@ async fn independent_receiver_cancel(State(s):State<AppState>,p:Result<Json<Valu
 async fn independent_receiver_reset(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-receiver-reset",p).await}
 async fn independent_source_status(State(s):State<AppState>,Query(q):Query<ModelStatusQuery>)->Result<Json<Value>,ApiError>{independent_status(s,"source",q).await}
 async fn independent_source_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-configure",p).await}
+async fn independent_source_output(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-output",p).await}
 async fn independent_source_prepare(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-prepare",p).await}
 async fn independent_source_load(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-load",p).await}
 async fn independent_source_commit(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"independent-source-commit",p).await}
@@ -1656,6 +1657,7 @@ pub fn app(state: AppState) -> Router {
             "/api/v2/source/configuration",
             get(source_status).post(independent_source_configure),
         )
+        .route("/api/v2/source/output", get(source_status).post(independent_source_output))
         .route("/api/v2/source/prepare", post(independent_source_prepare))
         .route("/api/v2/time/pps", get(independent_pps_status))
         .route("/api/v2/time/evidence", get(time_evidence))
@@ -2443,6 +2445,8 @@ mod tests {
             ("GET","/api/v2/source/models/status?operation_id=00000000-0000-0000-0000-000000000001","independent-source-status"),
             ("GET","/api/v2/source/configuration","source-status"),
             ("POST","/api/v2/source/configuration","independent-source-configure"),
+            ("GET","/api/v2/source/output","source-status"),
+            ("POST","/api/v2/source/output","independent-source-output"),
             ("POST","/api/v2/source/prepare","independent-source-prepare"),
             ("POST","/api/v2/diagnostics/timing/marker","timing-marker"),
             ("POST","/api/v2/diagnostics/timing","timing-capture"),

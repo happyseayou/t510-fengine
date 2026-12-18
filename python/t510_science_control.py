@@ -20,6 +20,7 @@ from .t510_time_mapping import MAPPING_FORMAT, CORRELATION_BASIS
 
 ENVELOPE = {'owner_id', 'owner_generation', 'operation_id', 'observation_id', 'expected_board_id'}
 SOURCE = 0xE700
+SOURCE_FORMAT = 0x53524332  # SRC2, muted on configure
 CAPTURE = 0xE800
 SOURCE_CLOCK_ANCHOR = 'T510_SOURCE_CLOCK_ANCHOR_V1'
 MASK64 = (1 << 64) - 1
@@ -143,13 +144,13 @@ def source_status(core):
     if version != CURRENT_CORE_VERSION:
         return dict(state='UNSUPPORTED', supported=False)
     c = core.ctrl
-    if int(c.read(SOURCE)) != 0x53524331: raise RuntimeError('source aperture identity mismatch')
+    if int(c.read(SOURCE)) != SOURCE_FORMAT: raise RuntimeError('source aperture identity mismatch')
     # Finish an interrupted command before requesting a fresh coherent view.
     handshake=source_wait(core)
     c.write(SOURCE+4, 4)
     source_wait(core, expected_ack=(handshake^2)&2)
     if int(c.read(SOURCE+124))!=WAVEFORM_ID: raise RuntimeError('tone waveform identity mismatch')
-    return dict(supported=True, kind='tone', marker_active=bool(c.read(SOURCE+8)&512), marker_id=MARKER_ID, amplitude_percent=((int(c.read(SOURCE+0xd8))>>4)&65535)*100/8192, peak_adu=(int(c.read(SOURCE+0xd8))>>4)&65535, status=int(c.read(SOURCE+8)), errors=int(c.read(SOURCE+12)),
+    return dict(supported=True, kind='tone', output_enabled=bool(c.read(SOURCE+8)&1024), marker_active=bool(c.read(SOURCE+8)&512), marker_id=MARKER_ID, amplitude_percent=((int(c.read(SOURCE+0xd8))>>4)&65535)*100/8192, peak_adu=(int(c.read(SOURCE+0xd8))>>4)&65535, status=int(c.read(SOURCE+8)), errors=int(c.read(SOURCE+12)),
                 core_version=f'0x{version:08x}',flags=int(c.read(SOURCE+0xd8))&15, rms_adu=(int(c.read(SOURCE+0xd8))>>4)&65535,
                 sky_time_mapping_id=str(read_u64(c,SOURCE+0xf8)),
                 source_epoch=str(read_u64(c, SOURCE+0xb4)),

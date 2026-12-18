@@ -63,10 +63,10 @@ module tb_t510_fengine_top_smoke;
     function automatic [255:0] make_subsample(input integer beat, input integer sub);
         begin
             make_subsample = {
-                64'h3000_0000_0000_0003 + (beat * 16) + (sub * 4),
-                64'h3000_0000_0000_0002 + (beat * 16) + (sub * 4),
-                64'h3000_0000_0000_0001 + (beat * 16) + (sub * 4),
-                64'h3000_0000_0000_0000 + (beat * 16) + (sub * 4)
+                64'h3000_0000_0000_0003 + (beat * 64'd16) + (sub * 64'd4),
+                64'h3000_0000_0000_0002 + (beat * 64'd16) + (sub * 64'd4),
+                64'h3000_0000_0000_0001 + (beat * 64'd16) + (sub * 64'd4),
+                64'h3000_0000_0000_0000 + (beat * 64'd16) + (sub * 64'd4)
             };
         end
     endfunction
@@ -819,6 +819,9 @@ module tb_t510_fengine_top_smoke;
             axi_write(16'h000c,32'd4);repeat(20)@(negedge clk);
             `TB_CHECK_EQ(dut.integrity_adc_record[255:128],first_record[255:128],"explicit STOP preserves first times")
             axi_read(16'hed10,rd);`TB_CHECK_EQ(rd,32'h494e5431,"top diagnostic magic")
+            axi_read(16'hed14,rd);`TB_CHECK_EQ(rd,32'd2,"top diagnostic version")
+            axi_read(16'hed18,rd);`TB_CHECK_EQ(rd,32'd8,"top diagnostic slots")
+            axi_read(16'hed20,rd);`TB_CHECK_EQ(rd,32'd15,"top diagnostic capabilities")
             axi_write(16'hed04,32'd1);polls=0;rd=0;
             while(rd!=2 && polls<50)begin axi_read(16'hed00,rd);polls=polls+1;end
             `TB_CHECK_EQ(rd,32'd2,"top coherent diagnostic snapshot acknowledges both domains")
@@ -829,7 +832,8 @@ module tb_t510_fengine_top_smoke;
             axi_write(16'h000c,32'd8);repeat(32)@(negedge clk);
             `TB_CHECK(!dut.integrity_adc_record[0] && !dut.integrity_coarse_record[0] &&
                 !dut.integrity_cdc_record[0] && !dut.integrity_fft_record[0] &&
-                !dut.integrity_pack_record[0] && !dut.integrity_packet_record[0],"explicit reset clears all fault domains")
+                !dut.integrity_pack_record[0] && !dut.integrity_packet_record[0] &&
+                !dut.integrity_fifo_write_record[0] && !dut.integrity_fifo_read_record[0],"explicit reset clears all fault domains")
             axi_write(16'h000c,32'd1);wait_for_state(4'd6);
             // Inject a post-CDC discontinuity directly at that boundary. This
             // proves the fault CDC/stop connection without loading a PFB table.

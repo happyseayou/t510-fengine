@@ -38,6 +38,8 @@ def capability(core):
     return {'supported':int(core.ctrl.read(0))==CORE,'data_origin':'hardware','component_contracts_sha256':contracts_sha256,'format':FORMAT,'queue_capacity':32,'segment_ticks':'640000000','descriptor_words':80,'independent_consumers':True,'operation_receipts':True,'lifecycle_receipts':True,'http_disconnect_preserves_execution':True,
         'protocol_version':6,'header_bytes':256,'time_kinds':['relative','simulated'],'real_utc_qualified':False,
         'rf_workpoints':__import__('python.t510_rf_workpoints',fromlist=['capability']).capability(),
+        'source_output_gate':{'supported':int(core.ctrl.read(0))==CORE and int(core.ctrl.read(journal.SOURCE))==journal.SOURCE_FORMAT,
+            'path':'/api/v2/source/output','default_enabled':False,'scope':'all_8_dac'},
         'source_clock':__import__('python.t510_source_clock',fromlist=['capability']).capability(),
         'model_maintenance':{'schema':MAINTENANCE,'path':'/api/v2/model-maintenance'},
         'pps_scheduler_snapshot':{'schema':'t510.pps-scheduler-snapshot.v1','path':'/api/v2/time/pps'},
@@ -242,7 +244,7 @@ def guarded_append(core, path, kind, body):
 
 
 def execute(core,path,kind,action,body,*,append=None):
-    if kind not in BASE or action not in ('configure','prepare','load','commit','cancel','reset'):raise ValueError('queue operation')
+    if kind not in BASE or action not in ('configure','output','prepare','load','commit','cancel','reset'):raise ValueError('queue operation')
     if not ENVELOPE<=set(body):raise ValueError('owner/session envelope missing')
     for key in ('owner_id','operation_id','observation_id'):
         if not isinstance(body[key],str) or not 1<=len(body[key])<=160:raise ValueError(key)
@@ -261,6 +263,11 @@ def execute(core,path,kind,action,body,*,append=None):
         for i,s in enumerate(segments):
             encoded.append(encode(s,kind,body['session_id'],body['time_mapping_id'],body['sample_rate_msps'],body['configuration_crc32']))
             if i and (s['reference_sample0']!=segments[i-1]['valid_until_sample0'] or uint(s['segment_id'])<=uint(segments[i-1]['segment_id'])):raise ValueError('batch sequence')
+    elif action=='output':
+        if kind!='source' or set(body)!=ENVELOPE|{'expected_source_epoch','enabled'} or type(body['enabled']) is not bool:
+            raise ValueError('source output contract')
+        if body['expected_source_epoch']!=body['session_id']:
+            raise ValueError('source output epoch differs from session')
     elif action=='configure':
         if kind=='receiver':
             if set(body)!=ENVELOPE|{'input_kind','time_kind','time_mapping','source_session_id'} or body['input_kind'] not in ('external','dac_loopback') or body['time_kind'] not in ('relative','simulated','tai'):raise ValueError('receiver configuration')
@@ -301,6 +308,14 @@ def execute(core,path,kind,action,body,*,append=None):
     if state.get('state') in ('MUTATING','UNKNOWN','FAULT') and action!='cancel':raise RuntimeError('queue requires reconciliation')
     hw=status(core,kind)
     if hw['session_id'] not in ('0',body['session_id']):raise RuntimeError('hardware session differs; cancel/reconcile previous session')
+    if action=='output':
+        if state.get('owner')!=owner or state.get('state') not in ('READY','VERIFIED'):
+            raise RuntimeError('source output requires the current source owner')
+        source=journal.source_status(core)
+        if source['source_epoch']!=body['expected_source_epoch']:
+            raise ValueError('stale source output epoch')
+        if body['enabled'] and (not source['status']&1 or source['status']&(8|16|256)):
+            raise ValueError('source unavailable for output')
     input_before=None
     if action=='configure' and kind=='receiver':
         input_before=receiver_configuration(core)
@@ -391,11 +406,16 @@ def execute(core,path,kind,action,body,*,append=None):
             if actual!=packed_context or t['errors']!=context_errors:raise RuntimeError('receiver time binding rejected or differs from request')
             applied=receiver_configuration(core)
             after={**status(core,kind),'receiver_configuration':applied,'time_kind':body['time_kind']}
+        elif action=='output':
+            source=journal.source_command(core,128 if body['enabled'] else 256)
+            if source['source_epoch']!=body['expected_source_epoch'] or source['output_enabled'] is not body['enabled']:
+                raise RuntimeError('source output readback mismatch')
+            after={**status(core,kind),'source':source}
         elif action=='configure':
             c.write(journal.SOURCE+16,9);c.write(journal.SOURCE+60,source_frequency_word)
             c.write(journal.SOURCE+20,journal.PEAK_ADU);journal.write64(c,journal.SOURCE+24,uint(body['session_id']))
             journal.source_command(core,1);source=journal.require_source_prewarm(core,uint(body['session_id']))
-            if source['baseband_frequency_hz']!=body['rf_frequency_hz']-body['rf_center_hz'] or source['peak_adu']!=journal.PEAK_ADU:raise RuntimeError('source configuration readback differs')
+            if source['output_enabled'] or source['baseband_frequency_hz']!=body['rf_frequency_hz']-body['rf_center_hz'] or source['peak_adu']!=journal.PEAK_ADU:raise RuntimeError('source configuration readback differs')
             state['source_configuration']=body;after={**status(core,kind),'source':source}
         elif action=='prepare':
             if native_clock is not None:

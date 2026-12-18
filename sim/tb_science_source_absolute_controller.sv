@@ -15,6 +15,22 @@ module tb_science_source_absolute_controller;
     wire[255:0]saturation_counts;wire[255:0]applied_identity;
     logic[31:0]memory[0:8191];
     science_source_controller #(.MIN_MAP_LEAD_TICKS(64'd128),.ABSOLUTE_TIME(1)) dut(.*);
+    // Identical model and clock, but ignore mute commands in the reference.
+    wire [1023:0] reference_data;
+    wire [63:0] reference_sample0;
+    science_source_controller #(.MIN_MAP_LEAD_TICKS(64'd128),.ABSOLUTE_TIME(1)) reference_source(
+        .ctrl_clk(ctrl_clk),.dac_clk(dac_clk),.ctrl_rst_n(ctrl_rst_n),.dac_rst_n(dac_rst_n),
+        .wr_en(wr_en),.wr_addr(wr_addr),.wr_strb(wr_strb),.rd_addr(rd_addr),
+        .wr_data(wr_addr==4 && wr_data==256 ? 32'd4 : wr_data),
+        .published_gray(published_gray),.arm_toggle(arm_toggle),.cancel_toggle(cancel_toggle),
+        .reset_toggle(reset_toggle),.model_rd_data(model_rd_data),.sink_ready(sink_ready),
+        .data(reference_data),.data_sample0(reference_sample0));
+    logic gate_at_edge;
+    always @(posedge dac_clk) gate_at_edge<=dut.output_enable;
+    always @(negedge dac_clk) if(selected && data_valid) begin
+        if(data_sample0!==reference_sample0) $fatal(1,"gate altered sample time");
+        if(data!==(gate_at_edge ? reference_data : 1024'd0)) $fatal(1,"IQ gate mismatch");
+    end
     // Independent peer for the production three-clock model RAM interface.
     logic [31:0] model_pipe0,model_pipe1;
     always @(posedge dac_clk) begin
@@ -48,9 +64,13 @@ module tb_science_source_absolute_controller;
         write('h10,1);write('h14,512);write('h18,55);command(1);
         repeat(30)@(negedge dac_clk);
         if(!selected || !data_valid || active || time_invalid)$fatal(1,"zero-geometry warmup did not start");
+        if(data!==0 || dut.output_enable)$fatal(1,"unmuted prewarm");
         epoch_before=data_epoch;
         command(32);repeat(15)@(negedge dac_clk);
         if(!calibrating || data_epoch!=epoch_before)$fatal(1,"marker start reset source");
+        command(128);command(4);rd_addr=8;#1;
+        if(!rd_data[10] || !data)$fatal(1,"marker unmute failed");
+        command(256);
         command(64);repeat(15)@(negedge dac_clk);
         if(calibrating || data_epoch!=epoch_before)$fatal(1,"marker stop reset source");
         // Qualify a measured offset independently of selecting the future run.
@@ -89,9 +109,16 @@ module tb_science_source_absolute_controller;
             $fatal(1,"source execution confused physical mapping with sky mapping");
         command(4);rd_addr='h30;#1;if(rd_data!=1234)$fatal(1,"physical timing identity was overwritten");
         rd_addr='hf8;#1;if(rd_data!=5678)$fatal(1,"sky timing identity readback differs");
+        command(128);repeat(30)@(negedge dac_clk);
+        if(!data)$fatal(1,"active unmute failed");
+        command(256);command(4);rd_addr=8;#1;
+        if(rd_data[10] || data!==0 || !data_valid)$fatal(1,"active mute failed");
         while(raw_counter<8208)@(negedge dac_clk);
         if(!active || dut.segment_id!=2 || expired || time_invalid)$fatal(1,"source segment rollover failed");
         if(data_epoch!=epoch_before)$fatal(1,"model rollover reset epoch");
+        if(data!==0 || !reference_data)$fatal(1,"muted rollover failed");
+        command(128);repeat(30)@(negedge dac_clk);
+        if(!data || !active || !dut.mapping_valid)$fatal(1,"resume failed");
         while(raw_counter<12312)@(negedge dac_clk);
         if(!expired || active || !selected)$fatal(1,"source expiry did not mute without fallback");
         command(4);rd_addr='h0c;#1;if(rd_data!=0)$fatal(1,"unexpected mailbox errors %d",rd_data);

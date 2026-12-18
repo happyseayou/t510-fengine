@@ -12,7 +12,7 @@ module tb_science_dac_source;
     wire [63:0] m_sample0,m_source_epoch,invalid_sample_count,sink_refusal_count;
     wire m_valid,m_history_short,m_expired,fault;
     wire [255:0] saturation_count_vec;
-    science_dac_source dut(.*);
+    science_dac_source dut(.output_enable(1'b1),.*);
     integer i,n,fd,wide_arg,mode_arg,cycles,rate_arg,endpoint_arg,frequency_arg,marker_arg,zero_arg;
     string output_path;
     initial begin

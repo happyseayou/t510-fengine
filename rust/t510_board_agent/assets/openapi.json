@@ -2057,7 +2057,7 @@
         }
       },
       "post": {
-        "summary": "Configure independent eight-channel continuous tone source",
+        "summary": "Configure independent eight-channel tone source with output muted",
         "description": "Core3a only. Requires owner/session envelope, kind tone, rf_center_hz 200000000, rf_frequency_hz 180000000/220000000/240000000, amplitude_percent 25, wiring_id, expected_source_epoch (decimal string). session_id must be newer than the actual epoch; source queue must be empty/inactive. Linked loopback receiver must be stopped. Does not reconfigure RFDC or reset receiver time.",
         "responses": {
           "200": {
@@ -2073,6 +2073,131 @@
             "application/json": {
               "schema": {
                 "type": "object"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Science-Owner",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "All four headers required together; mandatory for an observation-owned board."
+          },
+          {
+            "in": "header",
+            "name": "X-Science-Generation",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "All four headers required together; mandatory for an observation-owned board."
+          },
+          {
+            "in": "header",
+            "name": "X-Science-Observation",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "All four headers required together; mandatory for an observation-owned board."
+          },
+          {
+            "in": "header",
+            "name": "X-Science-Operation",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "All four headers required together; mandatory for an observation-owned board."
+          }
+        ]
+      }
+    },
+    "/api/v2/diagnostics/integrity": {
+      "get": {
+        "summary": "Read a coherent first-error snapshot per clock domain",
+        "description": "The firmware selects t510.integrity.v1 (six slots) or v2 (adds passive spec_fifo_write and spec_fifo_read). STOP preserves records. A clean snapshot does not grant science qualification.",
+        "responses": {
+          "200": {
+            "description": "Snapshot including schema, spec_fifo_probes and records, or UNSUPPORTED if the aperture is absent"
+          },
+          "409": {
+            "description": "Hardware contract or snapshot conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/source/output": {
+      "get": {
+        "summary": "Read the source and its hardware output_enabled bit",
+        "description": "The gate controls all eight science DAC channels. The readback describes digital gating, not analog signal power.",
+        "responses": {
+          "200": {
+            "description": "Verified hardware result or status"
+          },
+          "409": {
+            "description": "Owner, model, timing, pending outcome or hardware conflict"
+          }
+        }
+      },
+      "post": {
+        "summary": "Set the eight-channel science DAC output gate",
+        "description": "SRC2 starts muted. Explicitly enable for marker calibration or observation. Use the current source owner/session envelope and expected_source_epoch equal to session_id. Read source.output_enabled in the receipt. Replaying an operation returns its original receipt.",
+        "responses": {
+          "200": {
+            "description": "Verified hardware result or status"
+          },
+          "409": {
+            "description": "Owner, model, timing, pending outcome or hardware conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "owner_id": {
+                    "type": "string"
+                  },
+                  "owner_generation": {
+                    "type": "string"
+                  },
+                  "observation_id": {
+                    "type": "string"
+                  },
+                  "session_id": {
+                    "type": "string"
+                  },
+                  "expected_source_epoch": {
+                    "type": "string"
+                  },
+                  "expected_board_id": {
+                    "type": "integer"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "operation_id",
+                  "owner_id",
+                  "owner_generation",
+                  "observation_id",
+                  "session_id",
+                  "expected_source_epoch",
+                  "expected_board_id",
+                  "enabled"
+                ],
+                "additionalProperties": false
               }
             }
           }

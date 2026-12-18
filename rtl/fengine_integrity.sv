@@ -117,6 +117,54 @@ module feng_fft_integrity # (parameter integer STAGE=4)(
     end
 endmodule
 
+// Passive SPEC6 FIFO boundary probe. Each local handshake transfers four bins.
+// 16 packets x 64 beats form a spectrum. Track position independently of the
+// DUT's packet counter and descriptor selection. Nothing feeds back into AXIS.
+module feng_spec_fifo_integrity #(parameter integer STAGE=6)(
+    input wire clk,rst_n,clear,new_observation,
+    input wire valid,ready,half_rate,
+    input wire [63:0] sample0,model_id,receive_session_id,sync_generation,
+    input wire [31:0] chan0,
+    output wire [511:0] record
+);
+    // Sample locally before comparing. A clear on the next cycle must not
+    // discard the last accepted beat. A new observation discards old history.
+    logic transfer;
+    logic [63:0] stamp,model,session,generation;
+    logic [31:0] channel;
+    logic half;
+    always_ff @(posedge clk) begin
+        stamp<=sample0; channel<=chan0; half<=half_rate;
+        model<=model_id; session<=receive_session_id; generation<=sync_generation;
+    end
+    logic [9:0] beat;
+    logic seen;
+    logic [63:0] previous,expected;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin transfer<=0;beat<=0;seen<=0;end
+        else begin
+            transfer<=valid && ready && !clear && !new_observation;
+            if(new_observation || clear) begin beat<=0;seen<=0;end
+            else if(transfer) begin beat<=beat+1'b1;seen<=1;end
+        end
+    end
+    always_ff @(posedge clk) if(transfer) begin
+        previous<=stamp;
+        if(!seen) expected<=stamp;
+        else if(&beat) expected<=expected+(half ? 64'd8192 : 64'd4096);
+    end
+    wire bad_time=seen && stamp!=expected;
+    wire bad_channel=channel!={20'd0,beat[9:6],8'd0};
+    feng_integrity_latch #(.STAGE(STAGE)) first_error(
+        .clk(clk),.rst_n(rst_n),.new_observation(new_observation),
+        .event_valid(transfer && (bad_time || bad_channel)),
+        .cause(bad_time ? 8'd1 : 8'd7),
+        .previous_time(seen ? previous : stamp),.expected_time(seen ? expected : stamp),
+        .actual_time(stamp),.detail({channel[15:0],5'd0,|channel[31:16],beat}),
+        .model_id(model),.receive_session_id(session),.sync_generation(generation),
+        .fault(),.record(record));
+endmodule
+
 // Two clock-domain snapshots are individually coherent. ACK is synchronized
 // only after the source has frozen its bundle. They share a request sequence,
 // but are not claimed to have been taken on the same physical clock edge.
@@ -127,29 +175,33 @@ module feng_integrity_registers #(parameter integer ADC_SLOTS=3,CMAC_SLOTS=3)(
     output logic [31:0] rd_data,
     input wire adc_clk,adc_rst_n,cmac_clk,cmac_rst_n,
     input wire [ADC_SLOTS*512-1:0] adc_records,
-    input wire [CMAC_SLOTS*512-1:0] cmac_records
+    input wire [CMAC_SLOTS*512-1:0] cmac_records,
+    input wire [511:0] fifo_write_record,fifo_read_record
 );
-    localparam integer SLOTS=ADC_SLOTS+CMAC_SLOTS;
+    localparam integer SLOTS=ADC_SLOTS+CMAC_SLOTS+2;
     logic request,adc_ack,cmac_ack,valid;
     logic [31:0] sequence_number,errors;
     (* ASYNC_REG="TRUE" *) logic [1:0] adc_req_sync,cmac_req_sync;
     (* ASYNC_REG="TRUE" *) logic [1:0] adc_ack_sync,cmac_ack_sync;
-    logic [ADC_SLOTS*512-1:0] adc_held,adc_snapshot;
-    logic [CMAC_SLOTS*512-1:0] cmac_held,cmac_snapshot;
+    logic [(ADC_SLOTS+1)*512-1:0] adc_held,adc_snapshot;
+    logic [(CMAC_SLOTS+1)*512-1:0] cmac_held,cmac_snapshot;
     wire busy=adc_ack_sync[1]!=request || cmac_ack_sync[1]!=request;
-    wire [SLOTS*512-1:0] snapshot={cmac_snapshot,adc_snapshot};
+    // Append the two probes without renumbering the original six slots.
+    wire [SLOTS*512-1:0] snapshot={
+        adc_snapshot[ADC_SLOTS*512+:512],cmac_snapshot[CMAC_SLOTS*512+:512],
+        cmac_snapshot[CMAC_SLOTS*512-1:0],adc_snapshot[ADC_SLOTS*512-1:0]};
     always_ff @(posedge adc_clk or negedge adc_rst_n)begin
         if(!adc_rst_n)begin adc_req_sync<=0;adc_ack<=0;adc_held<=0;end
         else begin
             adc_req_sync<={adc_req_sync[0],request};
-            if(adc_req_sync[1]!=adc_ack)begin adc_held<=adc_records;adc_ack<=adc_req_sync[1];end
+            if(adc_req_sync[1]!=adc_ack)begin adc_held<={fifo_read_record,adc_records};adc_ack<=adc_req_sync[1];end
         end
     end
     always_ff @(posedge cmac_clk or negedge cmac_rst_n)begin
         if(!cmac_rst_n)begin cmac_req_sync<=0;cmac_ack<=0;cmac_held<=0;end
         else begin
             cmac_req_sync<={cmac_req_sync[0],request};
-            if(cmac_req_sync[1]!=cmac_ack)begin cmac_held<=cmac_records;cmac_ack<=cmac_req_sync[1];end
+            if(cmac_req_sync[1]!=cmac_ack)begin cmac_held<={fifo_write_record,cmac_records};cmac_ack<=cmac_req_sync[1];end
         end
     end
     always_ff @(posedge ctrl_clk or negedge ctrl_rst_n)begin
@@ -177,10 +229,10 @@ module feng_integrity_registers #(parameter integer ADC_SLOTS=3,CMAC_SLOTS=3)(
             8'h08:rd_data=sequence_number;
             8'h0c:rd_data=errors;
             8'h10:rd_data=32'h494e5431; // INT1
-            8'h14:rd_data=32'd1;
+            8'h14:rd_data=32'd2;
             8'h18:rd_data=SLOTS;
             8'h1c:rd_data=32'd64;
-            8'h20:rd_data=32'd7; // time, full bin/TLAST, packet binding
+            8'h20:rd_data=32'd15; // time, full bin/TLAST, packet binding, SPEC FIFO probes
             default:begin end
         endcase
         else if(rd_addr>=16'hee00 && rd_addr<16'hee00+SLOTS*64 && rd_addr[1:0]==0)begin

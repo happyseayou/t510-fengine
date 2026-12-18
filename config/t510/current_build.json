@@ -15,6 +15,6 @@
     240000000
   ],
   "source_amplitude_percent": 25,
-  "candidate_scope": "Integrity diagnostic build: complete 11-case structural gates and physical timing/routing gates passed; real XFFT numeric, MTS for this SHA, multiboard synchronization/phase and FX/FB qualification remain pending. Diagnostic use only.",
-  "bitstream_sha256": "90a1521af19a9f6b0d64c913a5980f1a47d0abb63b02d0e4bf708cdcee3ccb4e"
+  "candidate_scope": "PPS and SPEC enable CDC diagnostic build with integrity v2 and SRC2: complete 11-case structural gates and physical timing/routing gates passed; real XFFT numeric, MTS for this SHA, multiboard synchronization/phase and FX/FB qualification remain pending. Diagnostic use only.",
+  "bitstream_sha256": "9dead5926a28e1d96b089bbcafc8198c6c0a229f0e55722e5fb693c803f997c0"
 }

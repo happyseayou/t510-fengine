@@ -2,7 +2,7 @@
   "schema_version": 1,
   "bitstream_id": "fengine-current",
   "core_version": "0x0001003a",
-  "bitstream_sha256": "90a1521af19a9f6b0d64c913a5980f1a47d0abb63b02d0e4bf708cdcee3ccb4e",
+  "bitstream_sha256": "9dead5926a28e1d96b089bbcafc8198c6c0a229f0e55722e5fb693c803f997c0",
   "scaling_profile": "qmc16383of8192-pfb16-fft0556-gainq12",
   "pfb_output_shift": 16,
   "coefficient_fraction_bits": 17,

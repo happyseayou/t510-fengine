@@ -31,11 +31,16 @@ module tb_feng_integrity;
     wire [31:0] rd_data;
     reg [63:0] live_counter=0;
     always @(posedge cmac_clk)if(rst_n)live_counter<=live_counter+1;
-    feng_integrity_registers #(.ADC_SLOTS(1),.CMAC_SLOTS(1)) registers(
+    wire [511:0] write_record,read_record;
+    wire write_done,read_done;
+    tb_spec_fifo_probe #(.STAGE(6)) write_case(cmac_clk,rst_n,write_record,write_done);
+    tb_spec_fifo_probe #(.STAGE(7)) read_case(clk,rst_n,read_record,read_done);
+    feng_integrity_registers registers(
         .ctrl_clk(ctrl_clk),.ctrl_rst_n(rst_n),.wr_en(wr_en),.wr_addr(wr_addr),
         .rd_addr(rd_addr),.wr_data(wr_data),.wr_strb(4'hf),.rd_data(rd_data),
         .adc_clk(clk),.adc_rst_n(rst_n),.cmac_clk(cmac_clk),.cmac_rst_n(rst_n),
-        .adc_records(record),.cmac_records({8{live_counter}}));
+        .adc_records({1024'd0,record}),.cmac_records({1024'd0,{8{live_counter}}}),
+        .fifo_write_record(write_record),.fifo_read_record(read_record));
     task automatic send(input [63:0] value);
         @(negedge clk);sample0=value;accept=1;
         @(negedge clk);accept=0;
@@ -111,9 +116,9 @@ module tb_feng_integrity;
             rd_addr=16'hee00+w*4;#1;
             if(rd_data!==held_record[w*32+:32])$fatal(1,"snapshot changed a first-error word");
         end
-        rd_addr=16'hee40;#1;expected_word=rd_data;
+        rd_addr=16'heec0;#1;expected_word=rd_data;
         for(integer w=0;w<8;w=w+1)begin
-            rd_addr=16'hee40+w*8;#1;
+            rd_addr=16'heec0+w*8;#1;
             if(rd_data!==expected_word)$fatal(1,"torn CMAC bundle");
         end
         @(negedge cmac_clk);cmac_run=0;snapshot();
@@ -145,8 +150,78 @@ module tb_feng_integrity;
         if(fft_record[15:8]!=1 || fft_record[191:128]!=5096 || fft_record[255:192]!=46056)
             $fatal(1,"FFT frame time jump was not captured exactly");
         if(!raw_done)$fatal(1,"first-record timing test did not finish");
+        wait(write_done && read_done);
+        snapshot();repeat(15)@(negedge ctrl_clk);
+        if(rd_data!==2)$fatal(1,"probe snapshot not acknowledged");
+        rd_addr=16'hed14;#1;if(rd_data!==2)$fatal(1,"wrong diagnostic version");
+        rd_addr=16'hed18;#1;if(rd_data!==8)$fatal(1,"wrong diagnostic geometry");
+        rd_addr=16'hed20;#1;if(rd_data!==15)$fatal(1,"missing FIFO capability");
+        for(integer w=0;w<16;w=w+1)begin
+            rd_addr=16'hef80+w*4;#1;
+            if(rd_data!==write_record[w*32+:32])$fatal(1,"write snapshot word %d",w);
+            rd_addr=16'hefc0+w*4;#1;
+            if(rd_data!==read_record[w*32+:32])$fatal(1,"read snapshot word %d",w);
+        end
+        $display("PASS SPEC FIFO probes: independent rates, stalls, wrap, frame and packet jumps, channel geometry, STOP and snapshots");
         $display("PASS integrity guards: exact time/identity, wrap, stalls, sticky first error, full FFT bin/TLAST, coherent snapshots and clock loss; speculative payload stays hidden and freezes on the original event");
         $finish;
     end
     initial begin #100000;$fatal(1,"integrity guard timeout");end
+endmodule
+
+// Drive the two interfaces independently, including a pending accepted beat
+// when STOP arrives. No data is forced into the production RTL.
+module tb_spec_fifo_probe #(parameter integer STAGE=6)(
+    input wire clk,rst_n,output wire [511:0] record,output reg done=0
+);
+    localparam HALF=(STAGE==7);
+    localparam [63:0] STRIDE=HALF ? 8192 : 4096;
+    localparam [63:0] BASE=HALF ? 64'd6668386304 : 64'd2188386304;
+    localparam [63:0] DELTA=HALF ? 44988 : 45000;
+    localparam integer BAD_BEAT=960+(HALF ? 13 : 15);
+    reg clear=0,new_obs=0,valid=0,ready=1;
+    reg [63:0] stamp=0;
+    reg [31:0] channel=0;
+    feng_spec_fifo_integrity #(.STAGE(STAGE)) probe(
+        .clk(clk),.rst_n(rst_n),.clear(clear),.new_observation(new_obs),
+        .valid(valid),.ready(ready),.half_rate(HALF),.sample0(stamp),.chan0(channel),
+        .model_id(stamp+64'd1),.receive_session_id(64'd37),.sync_generation(64'd11),.record(record));
+    task automatic beat(input [63:0] t,input [31:0] ch);
+        valid=1;ready=1;stamp=t;channel=ch;
+        @(negedge clk);
+    endtask
+    task automatic restart;
+        valid=0;new_obs=1;@(negedge clk);new_obs=0;
+        if(record!==0)$fatal(1,"probe %d epoch reset failed",STAGE);
+    endtask
+    initial begin
+        wait(rst_n);@(negedge clk);
+        for(integer n=0;n<2048;n=n+1)begin
+            if(n%101==0)begin
+                valid=0;stamp='1;channel='1;@(negedge clk);
+                valid=1;ready=0;stamp=n<1024 ? -STRIDE : 0;channel=(n>>6 & 15)<<8;
+                repeat(2)@(negedge clk);
+            end
+            beat(n<1024 ? -STRIDE : 0,(n>>6 & 15)<<8);
+        end
+        valid=0;@(negedge clk);
+        if(record!==0)$fatal(1,"probe %d false alarm on normal frames",STAGE);
+        beat(STRIDE+40960,0);valid=0;@(negedge clk);
+        if(record[191:128]!==STRIDE || record[255:192]!==STRIDE+40960 || !record[0])
+            $fatal(1,"probe %d missed whole-frame jump",STAGE);
+        restart();beat(BASE,0);beat(BASE,32'h10000);valid=0;@(negedge clk);
+        if(record[15:8]!==7 || record[287:256]!==32'h401)$fatal(1,"probe %d missed channel error",STAGE);
+        restart();
+        for(integer n=0;n<BAD_BEAT;n=n+1)beat(BASE,(n>>6)<<8);
+        beat(BASE+DELTA,3840);
+        valid=0;clear=1;stamp=0;channel=0;@(negedge clk);clear=0;
+        if(record[23:16]!==STAGE || record[15:8]!==1 || record[63:32]!==1 ||
+           record[127:64]!==BASE || record[191:128]!==BASE || record[255:192]!==BASE+DELTA ||
+           record[287:256]!==((3840<<16)|BAD_BEAT) || record[351:288]!==BASE+DELTA+1 ||
+           record[415:352]!==37 || record[479:416]!==11)
+            $fatal(1,"probe %d wrong first error after STOP: %h",STAGE,record);
+        beat(0,0);beat(1,0);valid=0;@(negedge clk);
+        if(record[63:32]!==2 || record[255:192]!==BASE+DELTA)$fatal(1,"probe %d first error overwritten",STAGE);
+        done=1;
+    end
 endmodule
