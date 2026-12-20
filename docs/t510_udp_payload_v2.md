@@ -14,7 +14,7 @@ TIME 保持128-byte头；current SPEC v6使用256-byte头。历史SPEC v2/v3、v
 | IPv4 header | 20 | IHL=5，protocol=UDP |
 | UDP header | 8 | checksum 当前为0 |
 | T510 header | TIME 128 / SPEC v6 256 | 16 / 32 个64-bit word |
-| TIME 或 SPEC payload | 8192 | IQ16 数据 |
+| TIME 或 SPEC payload | 8192 / 4096 / 2048 | TIME 固定 IQ16，SPEC 可选 IQ16、IQ8、IQ4 |
 
 TIME 与历史 SPEC v2/v3 满足：
 
@@ -22,11 +22,11 @@ TIME 与历史 SPEC v2/v3 满足：
 - UDP datagram（含 UDP header）：`8328 B`
 - Ethernet frame（不含 FCS）：`8362 B`
 
-current SPEC v6：UDP payload为`8448 B`，UDP datagram为`8456 B`，Ethernet frame不含FCS为`8490 B`。接收机必须启用足以容纳该帧的 jumbo MTU。TIME 默认使用 UDP 端口
+默认 IQ16 的 SPEC v6 UDP payload为`8448 B`，UDP datagram为`8456 B`，Ethernet frame不含FCS为`8490 B`。接收机必须启用足以容纳该帧的 jumbo MTU。TIME 默认使用 UDP 端口
 `4300..4307`，SPEC 默认使用 `4308..4323`；端口属于部署路由配置，不改变下面的
 payload 布局。
 
-## 128-byte 公共头
+## 128-byte 公共头（默认 IQ16）
 
 头由16个64-bit word组成。每个 word 在线上按 little-endian 字节顺序发送；下表的
 位段则按读成 little-endian `u64` 后的逻辑位号表示。也就是说，应先用
@@ -103,7 +103,57 @@ TIME 接收机应同时检查 `seq_no`、`frame_id` 和上述 `sample0` 增量�
 
 ## SPEC payload
 
-当前唯一接受的 SPEC 产品为 `FENGINE_IQ16 (product_id=0xf101)`：
+### SPEC6 输出量化 v1
+
+包头固定 256 B。每块板的 16 个端点使用相同位宽，频道、输入、时间、身份和补偿标志沿用原布局。
+每个 ADC 的 I/Q 共用右移量。以下按 little-endian u64 解释。
+
+| 格式 | Word 7 低 16 位 | Word 9 高 16 位 | 数据字节 | UDP 载荷字节 | 单个复数 |
+|---|---:|---:|---:|---:|---|
+| IQ16 | 0 | 0xf101 | 8192 | 8448 | 小端 i16 I 后接小端 i16 Q |
+| IQ8 | 1 | 0xf102 | 4096 | 4352 | i8 I 后接 i8 Q |
+| IQ4 | 2 | 0xf103 | 2048 | 2304 | 单字节，低四位 I，高四位 Q，均为补码 |
+
+IQ16 使用原始尺度字段。IQ8 和 IQ4 将 Word 11[31:16] 的 scale_mode 设为 0x0101。
+Word 8[63:32] 的 scale_id 等于八个四位移位量拼接，ADC0 在最低四位，ADC7 在最高四位。
+Word 11[15:8] 为本包量化饱和掩码，位 8 对应 ADC0，位 15 对应 ADC7。其余保留位为零。
+掩码可逐包变化，不参与尺度身份，不改变补偿有效性。时间流保持原格式。
+接收端应同时验证格式、产品、尺度模式、维度和实际长度。当前 Hub 合同和原 IQ16 接收机只允许默认格式。
+
+对原有相位补偿后的有符号 IQ16 分量 x，令 s 为本路移位量。
+取绝对值除以 2^s 并四舍五入，半整数远离零，恢复符号，饱和至 [-128,127] 或 [-8,7]。
+s 为零时只执行饱和。复数偏移为 `256 + (local_bin*8+adc)*(4 >> payload_format)`。
+低位宽使用 T510_DIGITAL_SCALING_V3，SPEC 电压增益除以 2^s，TIME 增益不变。
+恢复原 IQ16 名义单位时，电压乘以 2^s，基线 i,j 的可见度乘以 2^(s_i+s_j)。
+量化误差和饱和损失无法逆转。不同位宽或移位量的观测需重新确认标定和背景身份。
+
+### 控制与回执
+
+从 `GET /api/v2/interferometer/capabilities` 查询 spec_quantization。
+在已有 `POST /api/v2/receiver/configuration` 的完整请求中加入以下可选字段，沿用原控制权和操作身份。
+
+```json
+{"spec_quantization":{"bits":8,"shift_bits":[4,4,5,4,3,4,5,4]}}
+```
+
+省略整个字段时提交 IQ16 和八个零。显式配置要求八个 0..15 整数，IQ16 仅允许零。
+接收停止、解除预约、清空模型队列后方可配置。GET 同路径读取硬件生效参数与 clipped_complex 快照。
+每路 64 位饱和计数使用十进制字符串，I 或 Q 超界时该复数计一次，新观测清零。
+写入超时按原 operation_id 对账。硬件回读仅代表板内生效，外部收包和观测质量需分别核验。
+
+| AXI-Lite 偏移 | 含义 |
+|---|---|
+| 0xD100 | 只读能力标识 0x53515131，缺失时仅支持 IQ16 |
+| 0xD104 / 0xD108 | 影子格式编号和八路移位量 |
+| 0xD10C | 写 1 提交，写 2 采集计数快照。读 bit0 忙、bit1 允许配置、bit2 确认翻转 |
+| 0xD110 / 0xD114 | 数据时钟域生效格式和移位量 |
+| 0xD118 | 控制拒绝计数 |
+| 0xD140..0xD17C | ADC0..7 的快照，每路低 32 位在前 |
+
+标准测试向量见 `tests/test_t510_spec_quant.py`。极值 I/Q 的 IQ16 字节为 00 80 ff 7f，
+零移位饱和后的 IQ8 为 80 7f，IQ4 为 78。RTL 测试使用 `scale_id=0xfecba980` 与完整 16 块递增字节流。
+
+### 默认 IQ16 产品 FENGINE_IQ16
 
 - `nchan=4096`
 - `block_count=16`
@@ -129,7 +179,7 @@ payload 顺序是 time-major、channel-major、input-minor。对
 
 ```text
 complex_index = (time_idx * chan_count + chan_idx) * ninput + input
-byte_offset   = 128 + complex_index * 4
+byte_offset   = header_bytes + complex_index * 4
 I             = le_i16(byte_offset + 0)
 Q             = le_i16(byte_offset + 2)
 ```
@@ -216,7 +266,7 @@ currentd的正式任务使用100 ms或1 s的`sample0`分桶，一次累计八路
 
 ## 当前数值身份
 
-历史 `CORE_VERSION=0x00010037` 使用 v2/v3 头。current `0x0001003a` 保持IQ16 payload和默认数字尺度，SPEC使用v6的256-byte头。`fft_shift`
+历史 `CORE_VERSION=0x00010037` 使用 v2/v3 头。current `0x0001003a` 默认使用IQ16 payload和原数字尺度，SPEC使用v6的256-byte头。`fft_shift`
 仍是实际 XFFT 缩放调度 `0x0556`，不能用它编码 PFB 增益。新 core 的 8-tap 系数仍为
 Q1.17，FIR 累加器在 IQ16 对称舍入前右移 16 位；相对 v34，此处电压尺度增加 2 倍。
 RFDC 八路 QMC 使用增益 `16383/8192`、禁用相位校正、零偏置，并通过 TILE 事件更新。
@@ -251,7 +301,7 @@ flags：`1=VALID`、`2=TRANSITION`、`4=HISTORY_SHORT`、`8=SATURATED`、`16=FAU
 16块必须共享板号、模型编号、tag、CRC、effective_sample0、sample0；不得跨模型拼谱。
 不同块的饱和标志可不同，接收机排除对应无效数据；正式测量遇到无效帧或身份变化则报告失败。
 
-SPEC数据偏移始终由实际`header_bytes`计算：v6为256、v5为192、v4为160、v2/v3为128：
+IQ16 SPEC数据偏移由实际`header_bytes`计算：v6为256、v5为192、v4为160、v2/v3为128：
 `byte_offset = header_bytes + (local_bin * 8 + adc) * 4`。
 PFB 跨模型窗口仍发送，包号与时间连续；公共4100有效样本等待只增加处理延迟，
 `sample0` 仍表示补偿后共同逻辑参考时间，单位为320 MS/s原始 tick。

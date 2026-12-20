@@ -12,6 +12,7 @@ import time
 import zlib
 from typing import Any, Iterable, Mapping, Optional
 
+from . import t510_spec_quant
 from .t510_scaling import CURRENT_CORE_VERSION, qmc_settings, scaling_identity
 from .t510_core_contract import GAIN_CORE_VERSIONS, spec_contract
 
@@ -631,7 +632,7 @@ class T510FEngine:
     FENGINE_DEFAULT_FFT_SHIFT: int = 0x5556
     FENGINE_FFT_ONLY_DEFAULT_FFT_SHIFT: int = 0x0556
     PRODUCTION_SCOPE = {
-        "data_streams": "TIME native 512b + SPEC/F-engine FENGINE_IQ16 fixed 8-tap RTL PFB 4096-channel science streams",
+        "data_streams": "TIME native 512b + SPEC/F-engine IQ16/IQ8/IQ4 fixed 8-tap RTL PFB 4096-channel science streams",
         "control_preview": "Jupyter notebook 00_t510_fengine_control.ipynb",
         "production_preview": "mode-selective RF reconstructed waveform and/or 4096-bin PFB spectrum",
         "production_modes": (
@@ -642,7 +643,7 @@ class T510FEngine:
             "320MS/s SPEC_ONLY",
         ),
         "convergence_gate": "fresh-download board counters plus mode-sized Rust/Web receive at the mode full rate",
-        "spec_contract": "4096 channels, 16 blocks x 256 channels x 1 spectrum-time x 8 inputs x IQ16, 8192B payload",
+        "spec_contract": "4096 channels, 16 blocks x 256 channels x 1 spectrum-time x 8 inputs x IQ16/IQ8/IQ4",
         "pfb_contract": "fixed 8-tap Hamming Q1.17 coefficient bank, stopped/idle commit only",
         "rate_contract": "RFDC 320MS/s complex base path; PL 55-tap half-band decim2 for 160MS/s",
         "fixed_runtime_contract": (
@@ -3075,9 +3076,11 @@ class T510FEngine:
             for block in range(2):
                 rows.append(dict(tile=tile, block=block,
                                  qmc=dict(self.rfdc.adc_tiles[tile].blocks[block].QMCSettings)))
+        q = t510_spec_quant.read(self.ctrl) if int(self.ctrl.read(self.regs.CORE_VERSION)) == CURRENT_CORE_VERSION else None
+        quantization = {k:q[k] for k in ('bits','shift_bits')} if q and q['bits'] != 16 else None
         result = scaling_identity(int(self.ctrl.read(self.regs.CORE_VERSION)),
                                   int(self.ctrl.read(self.regs.PFB_FFT_SHIFT)), rows,
-                                  self.read_gain_settings() if int(self.ctrl.read(self.regs.CORE_VERSION)) in GAIN_CORE_VERSIONS else None)
+                                  self.read_gain_settings() if int(self.ctrl.read(self.regs.CORE_VERSION)) in GAIN_CORE_VERSIONS else None, quantization)
         if require and not result["ok"]:
             raise RuntimeError(f"DIGITAL_SCALING_MISMATCH: {result['errors']}")
         return result
@@ -3682,27 +3685,20 @@ class T510FEngine:
         mode_name, mode_code = cls._normalize_science_output_mode(output_mode)
         rate_config = cls.SCIENCE_SAMPLE_RATES[sample_rate_msps]
         sample_rate_hz = float(rate_config["sample_rate_hz"])
-        full_stream_factor = 0.0
         full_time = mode_code in (1, 3, 4)
         full_spec = mode_code in (2, 3)
         monitor_spec = mode_code == 4
-        if full_time:
-            full_stream_factor += 1.0
-        if full_spec:
-            full_stream_factor += 1.0
-        if monitor_spec:
-            full_stream_factor += 1.0 / 64.0
-
-        block_mask = 0
-        if sample_rate_msps == 320 and mode_code == 3:
-            block_mask |= 1 << 0
-        payload_bps = sample_rate_hz * int(ninput) * 2.0 * int(iq_bits) * full_stream_factor
-        payload_mbps = payload_bps / 1_000_000.0
-        packet_rate = 0.0 if payload_bytes <= 0 else (payload_bps / 8.0) / float(payload_bytes)
-        # Ethernet/IP/UDP + T510 header + preamble/FCS/IFG estimate. This is a
-        # planning number; pcap validation remains the real gate.
-        wire_bytes = float(payload_bytes + 128 + 42 + 24)
-        wire_mbps_est = payload_mbps * (wire_bytes / max(float(payload_bytes), 1.0))
+        if iq_bits not in (4,8,16) or payload_bytes != 8192:
+            raise ValueError("expected SPEC IQ4/8/16 and 8192-byte uncompressed payload")
+        block_mask = int(sample_rate_msps == 320 and mode_code == 3)
+        # Packet cadence is set by spectral coverage. TIME always carries IQ16.
+        spec_bytes = 512 * iq_bits
+        base_pps = sample_rate_hz * ninput * 4 / payload_bytes
+        time_pps = base_pps * full_time
+        spec_pps = base_pps * (full_spec + monitor_spec / 64)
+        packet_rate = time_pps + spec_pps
+        payload_mbps = (time_pps * payload_bytes + spec_pps * spec_bytes) * 8e-6
+        wire_mbps_est = payload_mbps + (time_pps * (128+66) + spec_pps * (256+66)) * 8e-6
         return {
             "sample_rate_msps": sample_rate_msps,
             "sample_rate_code": int(rate_config["code"]),
@@ -3719,7 +3715,9 @@ class T510FEngine:
             "payload_mbps": payload_mbps,
             "wire_mbps_est": wire_mbps_est,
             "packet_rate_est": packet_rate,
-            "payload_bytes": int(payload_bytes),
+            "payload_bytes": spec_bytes if full_spec and not full_time else payload_bytes,
+            "spec_payload_bytes": spec_bytes,
+            "time_payload_bytes": payload_bytes,
             "allowed": block_mask == 0,
             "block_reason_mask": block_mask,
             "block_reasons": cls._science_block_names(block_mask),
@@ -3780,7 +3778,7 @@ class T510FEngine:
             "cmac_live_ready": (raw_status >> 5) & 0x1,
         }
         estimate_mode = (raw_mode & 0x7) if (raw_mode & 0x7) in self.SCIENCE_OUTPUT_MODE_NAMES else 0
-        status["estimate"] = self.estimate_science_payload_rate(sample_rate_msps, estimate_mode)
+        status["estimate"] = self.estimate_science_payload_rate(sample_rate_msps, estimate_mode, iq_bits=t510_spec_quant.read(self.ctrl)["bits"])
         return status
 
     def read_time_ddr_ring_status(self) -> dict[str, Any]:
@@ -3823,7 +3821,7 @@ class T510FEngine:
         apply_stream_mode: bool = True,
         validate_live_ready: bool = True,
     ) -> dict[str, Any]:
-        estimate = self.estimate_science_payload_rate(sample_rate_msps, output_mode)
+        estimate = self.estimate_science_payload_rate(sample_rate_msps, output_mode, iq_bits=t510_spec_quant.read(self.ctrl)["bits"])
         if not estimate["allowed"]:
             raise ValueError(
                 f"science output mode rejected: {', '.join(estimate['block_reasons'])}"
@@ -3998,8 +3996,8 @@ class T510FEngine:
             raise ValueError(f"SPEC endpoints must stay within 0..{self.TX_ENDPOINT_COUNT - 1}")
         if int(spec_chan_count) <= 0 or int(spec_time_count) <= 0:
             raise ValueError("SPEC chan/time counts must be positive")
-        if int(spec_chan_count) * int(spec_time_count) * 8 * 4 != 8192:
-            raise ValueError("SPEC payload must remain 8192 bytes")
+        if int(spec_chan_count) != 256 or int(spec_time_count) != 1:
+            raise ValueError("SPEC requires 256 channels and one spectrum")
         last_chan = (int(spec_route_count) - 1) * int(spec_chan0_stride) + int(spec_chan_count)
         if last_chan > 4096:
             raise ValueError("SPEC route windows must stay within 0..4095")
@@ -4051,7 +4049,7 @@ class T510FEngine:
         if current_active_mask != adc_active_mask:
             self.set_adc_active_mask(adc_active_mask)
 
-        estimate = self.estimate_science_payload_rate(sample_rate_msps, mode_code)
+        estimate = self.estimate_science_payload_rate(sample_rate_msps, mode_code, iq_bits=t510_spec_quant.read(self.ctrl)["bits"])
         sample_rate_code = int(estimate["sample_rate_code"])
         sample_rate_hz = float(estimate["sample_rate_hz"])
         flow_count = int(time_flow_count)
@@ -4453,13 +4451,15 @@ class T510FEngine:
 
         rate_scale = 0.5 if sample_rate_msps == 160 else 1.0
         spec_header_bytes = spec_protocol["header_bytes"]
+        quant = t510_spec_quant.read(self.ctrl)
+        product = f"FENGINE_IQ{quant['bits']}"
         result.update(
             {
                 "science_status": self.read_science_output_status(),
                 "tx_status": self.read_tx_status(),
                 "channelizer_status": self.read_channelizer_status(),
                 "contract": "current",
-                "science_product": "FENGINE_IQ16_COMPLEX_VOLTAGE_8TAP_RTL_PFB",
+                "science_product": product + "_COMPLEX_VOLTAGE_8TAP_RTL_PFB",
                 "production_scope": dict(self.PRODUCTION_SCOPE),
                 "convergence_target": "FIVE_PRODUCTION_COMBINATIONS_FULL_RATE_BOARD_AND_HOST",
                 "fengine_nchan": 4096,
@@ -4475,10 +4475,10 @@ class T510FEngine:
                     "spec_pps": 1_250_000.0 * rate_scale if expects_spec else 0.0,
                     "combined_t510_udp_payload_mbps": 1_250_000.0 * rate_scale * 8 / 1e6 * (
                         ((8192 + 128) if expects_time else 0) +
-                        ((8192 + spec_header_bytes) if expects_spec else 0)),
+                        ((quant["payload_bytes"] + spec_header_bytes) if expects_spec else 0)),
                 },
                 "payload_contract": {
-                    "product": "FENGINE_IQ16",
+                    "product": product,
                     "time_header_bytes": 128,
                     "spec_header_bytes": spec_header_bytes,
                     "spec_header_version": spec_protocol["version"],
@@ -4487,8 +4487,8 @@ class T510FEngine:
                     "chan_count": 256,
                     "time_count": 1,
                     "ninput": 8,
-                    "iq_bits": 16,
-                    "payload_bytes": 8192,
+                    "iq_bits": quant["bits"],
+                    **quant,
                     "pfb_taps": 8,
                 },
                 "started": bool(start_requested),
@@ -4635,9 +4635,10 @@ class T510FEngine:
             "time_pps": float(deltas["time_packet_count"]) / elapsed,
             "spec_pps": float(deltas["spec_packet_count"]) / elapsed,
         }
+        spec_size = 256 + t510_spec_quant.read(self.ctrl)["payload_bytes"]
         rates["combined_t510_udp_payload_mbps"] = (
-            float(deltas["time_packet_count"] + deltas["spec_packet_count"])
-            * 8320.0 * 8.0 / elapsed / 1_000_000.0
+            (8320 * deltas["time_packet_count"] + spec_size * deltas["spec_packet_count"])
+            * 8.0 / elapsed / 1_000_000.0
         )
         errors: list[str] = []
         blockers: list[str] = []
@@ -4715,7 +4716,7 @@ class T510FEngine:
         if not expects_time and deltas["time_packet_count"] != 0:
             errors.append("TIME_PACKETS_PRESENT_IN_SPEC_ONLY")
         pps_min = 593_750.0 if sample_rate_msps == 160 else 1_187_500.0
-        payload_mbps_min = pps_min * (int(expects_time) + int(expects_spec)) * 8320.0 * 8.0 / 1_000_000.0
+        payload_mbps_min = pps_min * (8320 * int(expects_time) + spec_size * int(expects_spec)) * 8.0 / 1_000_000.0
         if expects_time and rates["time_pps"] < pps_min:
             errors.append(f"TIME_PPS_LOW {rates['time_pps']:.3f} < {pps_min:.3f}")
         if expects_spec and rates["spec_pps"] < pps_min:

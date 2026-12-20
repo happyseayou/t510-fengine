@@ -105,7 +105,7 @@ def test_source_configuration_accepts_an_independently_tuned_adc(monkeypatch, tm
                  expected_board_id=1,session_id=session,kind='tone',rf_center_hz=200_000_000,rf_frequency_hz=220_000_000,
                  amplitude_percent=25,wiring_id='physical-wiring',expected_source_epoch=source['source_epoch'])
     monkeypatch.setattr(journal,'source_command',lambda *args:None)
-    monkeypatch.setattr(journal,'require_source_prewarm',lambda *args:dict(source,baseband_frequency_hz=20_000_000,peak_adu=journal.PEAK_ADU))
+    monkeypatch.setattr(journal,'require_source_prewarm',lambda *args:dict(source,output_enabled=False,baseband_frequency_hz=20_000_000,peak_adu=journal.PEAK_ADU))
     result=independent.execute(core,tmp_path/'source.json','source','configure',request)
     assert result['source']['baseband_frequency_hz']==20_000_000
     assert not writes

@@ -41,6 +41,7 @@ module feng_ctrl_axi #(
     output wire [31:0] tracking_wr_data,
     output wire [3:0] tracking_wr_strb,
     input wire [31:0] tracking_rd_data,
+    input wire [1:0] spec_format,
     output wire independent_wr_en,
     output wire [15:0] independent_wr_addr,independent_rd_addr,
     output wire [31:0] independent_wr_data,
@@ -378,7 +379,7 @@ module feng_ctrl_axi #(
     assign tracking_wr_strb = write_exec_strb;
     assign tracking_rd_addr = read_addr[7:0];
     assign independent_wr_en = write_exec_valid && !s_axi_bvalid &&
-        (write_exec_addr[17:8]==10'he9 || write_exec_addr[17:8]==10'hea || write_exec_addr[17:8]==10'heb || write_exec_addr[17:8]==10'hec || write_exec_addr[17:8]==10'hed || write_exec_addr[17:8]==10'hee || write_exec_addr[17:8]==10'hef);
+        (write_exec_addr[17:8]==10'hd1 || write_exec_addr[17:8]==10'he9 || write_exec_addr[17:8]==10'hea || write_exec_addr[17:8]==10'heb || write_exec_addr[17:8]==10'hec || write_exec_addr[17:8]==10'hed || write_exec_addr[17:8]==10'hee || write_exec_addr[17:8]==10'hef);
     assign independent_wr_addr = write_exec_addr[15:0];
     assign independent_wr_data = write_exec_data;
     assign independent_wr_strb = write_exec_strb;
@@ -491,7 +492,7 @@ module feng_ctrl_axi #(
 
     function automatic [3:0] read_bank_for_addr(input logic [17:0] addr);
         begin
-            if (addr[17:8] == 10'he6 || addr[17:8] == 10'he7 || addr[17:8] == 10'he8 ||
+            if (addr[17:8] == 10'hd1 || addr[17:8] == 10'he6 || addr[17:8] == 10'he7 || addr[17:8] == 10'he8 ||
                 addr[17:8]==10'he9 || addr[17:8]==10'hea || addr[17:8]==10'heb || addr[17:8]==10'hec ||
                 addr[17:8]==10'hed || addr[17:8]==10'hee || addr[17:8]==10'hef)
                 read_bank_for_addr = READ_BANK_CONTINUOUS;
@@ -724,9 +725,9 @@ module feng_ctrl_axi #(
     );
         begin
             case (out_mode)
-                SCIENCE_MODE_TIME_ONLY,
-                SCIENCE_MODE_SPEC_ONLY: science_payload_rate_mbps = science_single_stream_mbps(bw_mode);
-                SCIENCE_MODE_TIME_SPEC: science_payload_rate_mbps = science_single_stream_mbps(bw_mode) << 1;
+                SCIENCE_MODE_TIME_ONLY: science_payload_rate_mbps = science_single_stream_mbps(bw_mode);
+                SCIENCE_MODE_SPEC_ONLY: science_payload_rate_mbps = science_single_stream_mbps(bw_mode) >> spec_format;
+                SCIENCE_MODE_TIME_SPEC: science_payload_rate_mbps = science_single_stream_mbps(bw_mode) + (science_single_stream_mbps(bw_mode) >> spec_format);
                 SCIENCE_MODE_TIME_MONITOR_SPEC: science_payload_rate_mbps =
                     science_single_stream_mbps(bw_mode) + science_monitor_spec_mbps(bw_mode);
                 default: science_payload_rate_mbps = 32'd0;
@@ -1421,7 +1422,7 @@ module feng_ctrl_axi #(
                     8'he6: read_data_next=tracking_rd_data;
                     8'he7: read_data_next=source_rd_data;
                     8'he8: read_data_next=capture_rd_data;
-                    8'he9,8'hea,8'heb,8'hec,8'hed,8'hee,8'hef: read_data_next=independent_rd_data;
+                    8'hd1,8'he9,8'hea,8'heb,8'hec,8'hed,8'hee,8'hef: read_data_next=independent_rd_data;
                     default: read_data_next=0;
                 endcase
                 READ_BANK_CORRECTION: read_data_next = correction_rd_data;

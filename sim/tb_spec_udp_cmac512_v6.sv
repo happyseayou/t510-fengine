@@ -1,10 +1,26 @@
 `include "tb_common.svh"
 
-module tb_spec_udp_cmac512_v6;
+module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
+    localparam integer BYTES=8192>>FMT;
+    localparam [31:0] SHIFTS=32'hfecba980;
+    wire [511:0] clips_out;
+    function automatic integer expected(input integer offset);
+        integer lo,x,k,r,m;
+        begin
+            lo=offset&255;
+            x=$signed({8'(lo+1),lo[7:0]});
+            k=SHIFTS[((offset/4)%8)*4+:4];
+            r=((x<0 ? -x : x)+(1<<k)/2)>>>k;
+            if(x<0) r=-r;
+            m=FMT==1 ? 128 : 8;
+            expected=r < -m ? -m : r>=m ? m-1 : r;
+        end
+    endfunction
+
 
     localparam integer N_ENDPOINTS = 24;
     localparam integer N_SPEC_ROUTES = 16;
-    localparam integer FRAME_BEATS = 133;
+    localparam integer FRAME_BEATS = 5+BYTES/64;
     localparam integer CAPTURE_PACKETS = 16;
     localparam integer CAPTURE_BEATS = FRAME_BEATS * CAPTURE_PACKETS;
     localparam logic [63:0] SYNC_GENERATION = 64'h0123_4567_89ab_cdef;
@@ -219,7 +235,7 @@ module tb_spec_udp_cmac512_v6;
         .sync_observation_tag(SYNC_OBSERVATION),
         .sync_metadata(SYNC_METADATA),
         .sync_status(SYNC_STATUS),
-        .quant_mode(16'd0),
+        .spec_quant({FMT[1:0],SHIFTS}),.spec_clips(clips_out),.quant_mode(16'd0),
         .scale_mode(16'd2),
         .scale_id(32'h1234_5678),
         .spec_chan0(spec_chan0),
@@ -362,8 +378,30 @@ module tb_spec_udp_cmac512_v6;
             end
             check_frame_byte(packet,102,8'd1,"SPEC time_count intact");
             check_frame_byte(packet,103,8'd0,"SPEC time_count high intact");
-            for (integer byte_index=0;byte_index<8192;byte_index=byte_index+1)
-                check_frame_byte(packet,298+byte_index,byte_index[7:0],"SPEC IQ payload intact across header/payload boundaries");
+            for(integer n=0;n<2048;n++) begin
+                if(FMT==0) begin
+                    for(integer z=0;z<4;z++) check_frame_byte(packet,298+n*4+z,n*4+z,"IQ16");
+                end else if(FMT==1) begin
+                    check_frame_byte(packet,298+n*2,expected(n*4),"I8");
+                    check_frame_byte(packet,299+n*2,expected(n*4+2),"Q8");
+                end else check_frame_byte(packet,298+n,(expected(n*4)&15)|(expected(n*4+2)<<4),"IQ4");
+            end
+            if(FMT!=0) begin
+                check_frame_byte(packet,132,1,"scale mode");
+                check_frame_byte(packet,133,1,"scale mode");
+                for(integer z=0;z<4;z++) check_frame_byte(packet,110+z,SHIFTS[z*8+:8],"shifts");
+                check_frame_byte(packet,131,FMT==1 ? 1 : 31,"clip mask");
+            end
+            begin
+                integer sum;
+                reg [511:0] first;
+                first=captured[packet*FRAME_BEATS];
+                sum=0;
+                for(integer z=14;z<34;z+=2) sum=sum+{first[8*z+:8],first[8*z+8+:8]};
+                sum=(sum&65535)+(sum>>16);
+                if(((sum&65535)+(sum>>16))!=65535) begin for(integer k=14;k<34;k++) $display("%d %x",k,frame_byte_at(packet,k)); $fatal(1,"IP checksum packet %d sum %h",packet,sum); end
+                if({first[304+:8],first[312+:8]}!=264+BYTES) $fatal(1,"UDP length");
+            end
         end
 
         check_frame_byte(0, 34, 8'h0f, "SPEC packet0 src port high");
@@ -380,18 +418,18 @@ module tb_spec_udp_cmac512_v6;
         check_frame_byte(0, 46, 8'h30, "SPEC T510 magic byte0");
         check_frame_byte(0, 49, 8'h54, "SPEC T510 magic byte3");
         check_frame_byte(0, 56, 8'hbb, "SPEC board byte");
-        check_frame_byte(0, 98, 8'h00, "SPEC quant low");
+        check_frame_byte(0, 98, FMT, "SPEC quant low");
         check_frame_byte(0, 100, 8'h08, "SPEC ninput low");
         check_frame_byte(0, 102, 8'h01, "SPEC time_count low");
         check_frame_byte(0, 104, 8'h00, "SPEC chan_count low");
         check_frame_byte(0, 105, 8'h01, "SPEC chan_count high");
         check_frame_byte(0, 106, 8'h00, "SPEC payload bytes byte0");
-        check_frame_byte(0, 107, 8'h20, "SPEC payload bytes byte1");
+        check_frame_byte(0, 107, BYTES/256, "SPEC payload bytes byte1");
         check_frame_byte(0, 114, 8'h10, "SPEC block_count low");
         check_frame_byte(0, 116, 8'h00, "SPEC block_index low");
         check_frame_byte(0, 118, 8'h00, "SPEC nchan byte0");
         check_frame_byte(0, 119, 8'h10, "SPEC nchan byte1");
-        check_frame_byte(0, 120, 8'h01, "SPEC product byte0");
+        check_frame_byte(0, 120, 1+FMT, "SPEC product byte0");
         check_frame_byte(0, 121, 8'hf1, "SPEC product byte1");
         check_frame_byte(0, 122, 8'h00, "SPEC status byte0");
         check_frame_byte(0, 123, 8'h01, "SPEC FFT-only status byte1");
@@ -404,13 +442,13 @@ module tb_spec_udp_cmac512_v6;
         check_frame_byte(0, 187, 8'h10, "correction effective sample0");
         check_frame_byte(0, 194, 8'h01, "correction flags");
         check_frame_byte(0, 198, 8'h78, "correction CRC");
-        check_frame_byte(0, 298, 8'h00, "SPEC payload byte0");
-        check_frame_byte(0, 298 + 8191, 8'hff, "SPEC payload final byte");
+        if(FMT==0) check_frame_byte(0, 298, FMT, "SPEC payload byte0");
+        if(FMT==0) check_frame_byte(0, 298 + 8191, 8'hff, "SPEC payload final byte");
 
         `TB_CHECK_EQ(packet_count, 32'd16, "SPEC packet_count");
-        `TB_CHECK_EQ(udp_byte_count, 32'd135168, "SPEC UDP byte count");
+        `TB_CHECK_EQ(udp_byte_count, 16*(256+BYTES), "SPEC UDP byte count");
         `TB_CHECK_EQ(frame_built_count, 32'd16, "SPEC frame built count");
-        `TB_CHECK_EQ(frame_byte_count, 32'd135840, "SPEC frame byte count");
+        `TB_CHECK_EQ(frame_byte_count, 16*(298+BYTES), "SPEC frame byte count");
         `TB_CHECK_EQ(frame_dropped_count, 32'd0, "SPEC no frame drops");
         `TB_CHECK_EQ(route_miss_count, 32'd0, "SPEC no route miss");
         `TB_CHECK_EQ(route_error_count, 32'd0, "SPEC no route error");
@@ -428,6 +466,8 @@ module tb_spec_udp_cmac512_v6;
         `TB_CHECK_EQ(backpressure_cycles, 32'd0, "SPEC continuous input has no packet-boundary backpressure");
         `TB_CHECK(m_stall_cycles > 0, "SPEC output exercises randomized downstream backpressure");
 
+        if(FMT!=0 && clips_out[63:0]!==4096) $fatal(1,"ADC0 counter");
+        if(clips_out[511:448]!==0) $fatal(1,"ADC7 counter");
         // Clear an actively selected, incomplete SPEC frame and prove that a
         // new frame can cross both domains immediately afterwards.
         random_m_backpressure = 1'b0;
@@ -467,7 +507,9 @@ module tb_spec_udp_cmac512_v6;
         `TB_CHECK_EQ(output_frame_count, 32'd1, "SPEC output frame counter restarts after clear");
         `TB_CHECK(!fifo_full, "SPEC FIFO is not left full after clear/restart");
 
-        `TB_PASS("tb_spec_udp_cmac512_v6")
+        if(FMT==1) `TB_PASS("tb_spec_iq8")
+        else if(FMT==2) `TB_PASS("tb_spec_iq4")
+        else `TB_PASS("tb_spec_udp_cmac512_v6")
     end
 
 endmodule

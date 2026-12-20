@@ -72,7 +72,8 @@ def validate_build(build):
             raise ValueError("dedicated cascade gate did not pass")
     if sha(artifacts / "t510_fengine_board_top.bit") != review["bitstream_sha256"]:
         raise ValueError("reviewed bitstream changed")
-    changed = check_source_binding(json.loads((build / "sources.json").read_text()), fingerprint())
+    profile = json.loads((build / "preflight.json").read_text()).get("profile")
+    changed = check_source_binding(json.loads((build / "sources.json").read_text()), fingerprint(profile))
     return review, changed
 
 

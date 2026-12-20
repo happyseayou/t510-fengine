@@ -10,6 +10,7 @@ import time
 import uuid
 from pathlib import Path
 from . import t510_science_control as journal, t510_runtime_store as store
+from . import t510_spec_quant as quant
 from .t510_session import FORMAT, MAGIC, encode
 from .t510_science_wire import uint
 
@@ -36,6 +37,8 @@ def capability(core):
     from .t510_integrity import capability as integrity_capability
     contracts_sha256=hashlib.sha256((Path(__file__).resolve().parents[1]/'config/contracts/current.json').read_bytes()).hexdigest()
     return {'supported':int(core.ctrl.read(0))==CORE,'data_origin':'hardware','component_contracts_sha256':contracts_sha256,'format':FORMAT,'queue_capacity':32,'segment_ticks':'640000000','descriptor_words':80,'independent_consumers':True,'operation_receipts':True,'lifecycle_receipts':True,'http_disconnect_preserves_execution':True,
+        'spec_quantization':{'bits':list(quant.BITS) if quant.supported(core.ctrl) else [16],
+            'shift_range':[0,15],'default_bits':16,'path':'/api/v2/receiver/configuration'},
         'protocol_version':6,'header_bytes':256,'time_kinds':['relative','simulated'],'real_utc_qualified':False,
         'rf_workpoints':__import__('python.t510_rf_workpoints',fromlist=['capability']).capability(),
         'source_output_gate':{'supported':int(core.ctrl.read(0))==CORE and int(core.ctrl.read(journal.SOURCE))==journal.SOURCE_FORMAT,
@@ -90,12 +93,12 @@ def wait_context(core,valid):
         if time.monotonic()>deadline:raise RuntimeError('receiver time binding acknowledgement unknown')
         time.sleep(.001)
 
-def receiver_configuration(core):
+def receiver_configuration(core, snapshot=False):
     if int(core.ctrl.read(0))!=CORE:raise RuntimeError('independent queues require core3a')
     c=core.ctrl
     if int(c.read(INPUT_BASE+0x24))!=0x494e5032:raise RuntimeError('receiver input aperture identity mismatch')
     flags=int(c.read(INPUT_BASE));applied=int(c.read(INPUT_BASE+8))
-    return {'input_kind':'dac_loopback' if flags&1 else 'external','requires_pps':bool(flags&2),
+    return {'spec_quantization':quant.read(c, snapshot),'input_kind':'dac_loopback' if flags&1 else 'external','requires_pps':bool(flags&2),
         'flags':flags,'applied_flags':applied,'applied':flags==applied,
         'writable':bool(c.read(INPUT_BASE+12)),'errors':int(c.read(INPUT_BASE+4)),
         'tai_mapping_qualified':False,'time_context':time_context(core)}
@@ -270,7 +273,7 @@ def execute(core,path,kind,action,body,*,append=None):
             raise ValueError('source output epoch differs from session')
     elif action=='configure':
         if kind=='receiver':
-            if set(body)!=ENVELOPE|{'input_kind','time_kind','time_mapping','source_session_id'} or body['input_kind'] not in ('external','dac_loopback') or body['time_kind'] not in ('relative','simulated','tai'):raise ValueError('receiver configuration')
+            if set(body)-{'spec_quantization'}!=ENVELOPE|{'input_kind','time_kind','time_mapping','source_session_id'} or body['input_kind'] not in ('external','dac_loopback') or body['time_kind'] not in ('relative','simulated','tai'):raise ValueError('receiver configuration')
             packed_context=context_words(body)
         else:
             expected=ENVELOPE|{'kind','rf_center_hz','rf_frequency_hz','amplitude_percent','wiring_id','expected_source_epoch'}
@@ -322,6 +325,7 @@ def execute(core,path,kind,action,body,*,append=None):
             raise ValueError('source unavailable for output')
     input_before=None
     if action=='configure' and kind=='receiver':
+        qcfg=quant.validate(core.ctrl,body)
         input_before=receiver_configuration(core)
         if not input_before['writable']:raise ValueError('receiver configuration requires an empty, inactive queue')
     if action=='configure' and kind=='source':
@@ -399,6 +403,7 @@ def execute(core,path,kind,action,body,*,append=None):
         if action=='configure' and kind=='receiver':
             flags=int(body['input_kind']=='dac_loopback')|2*int(body['time_kind']=='tai')
             context_errors=time_context(core)['errors'];c.write(TIME_BASE+4,2);wait_context(core,False)
+            quant.apply(c,qcfg)
             c.write(INPUT_BASE,flags);deadline=time.monotonic()+.5
             while int(c.read(INPUT_BASE+8))!=flags:
                 if time.monotonic()>deadline:raise RuntimeError('receiver input binding acknowledgement unknown')

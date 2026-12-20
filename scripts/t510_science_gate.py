@@ -21,12 +21,14 @@ XENGINE=ROOT.parent/'X-engine'
 sys.path.insert(0,str(ROOT))
 
 
-def fingerprint():
+def fingerprint(rtl_only=False):
     result={}
     selections=[(ROOT,('rtl','sim','python','tests','scripts','config/t510','rust/t510_board_agent/src','rust/t510_board_agent/assets','rust/t510_board_agent/Cargo.toml','rust/t510_board_agent/Cargo.lock','rust/t510_time_rx/src','rust/t510_time_rx/cuda','rust/t510_time_rx/Cargo.toml','rust/t510_time_rx/Cargo.lock')),
                 (HUB,('science','crates','web/src','scripts','deploy','compose.yaml','.dockerignore','web/Dockerfile','docs/science-wire-contract-v1.json','Cargo.toml','Cargo.lock','web/package.json','web/package-lock.json')),
                 (XENGINE,('apps','crates','src','scripts','tests','configs','Cargo.lock','Cargo.toml','proto'))]
     for root,folders in selections:
+        if rtl_only and root != ROOT:
+            continue
         for relative in folders:
             path=root/relative
             for item in ([path] if path.is_file() else path.rglob('*') if path.exists() else []):
@@ -124,13 +126,13 @@ def aa_vectors(output):
 
 def run(output,rtl_only=False):
     output.mkdir(parents=True,exist_ok=False)
-    frozen=fingerprint()
+    frozen=fingerprint(rtl_only)
     (output/'sources.json').write_text(json.dumps(frozen,indent=2)+'\n')
     state=dict(status='RUNNING',phase='preflight',pid=os.getpid(),steps=[],started_unix_s=time.time())
     def save():
         temp=output/'queue-state.tmp';temp.write_text(json.dumps(state,indent=2)+'\n');temp.replace(output/'queue-state.json')
     def execute(name,cmd,cwd=ROOT,requires_pass=False,extra_env=None):
-        if fingerprint()!=frozen: raise RuntimeError('source changed during complete science gate')
+        if fingerprint(rtl_only)!=frozen: raise RuntimeError('source changed during complete science gate')
         state['phase']=name;step=dict(name=name,state='RUNNING',command=[str(v) for v in cmd]);state['steps'].append(step);save()
         env=os.environ.copy();env['CARGO_BUILD_JOBS']='4';env.update(extra_env or {})
         with (output/(name+'.log')).open('w') as log:
@@ -145,7 +147,7 @@ def run(output,rtl_only=False):
         python=ROOT/'build/test-venv/bin/python';hub_python=HUB/'.venv-science/bin/python'
         tool=ROOT/'build/science-source-tools/iverilog/usr'
         compiler=tool/'bin/iverilog';vvp=tool/'bin/vvp';base=tool/'lib/x86_64-linux-gnu/ivl'
-        for path in (python,hub_python,compiler,vvp):
+        for path in ((compiler,vvp) if rtl_only else (python,hub_python,compiler,vvp)):
             if not path.is_file(): raise RuntimeError('required local offline tool absent: '+str(path))
         if not rtl_only:
             execute('f-python',[python,'-m','unittest',
@@ -197,7 +199,7 @@ def run(output,rtl_only=False):
             execute(top,[vvp,output/(top+'.vvp')],output,requires_pass=True)
         execute('source-complete',[python,ROOT/'scripts/t510_science_source_check.py','--extended',
                 '--output',output/'source','--iverilog',compiler,'--iverilog-base',base,'--vvp',vvp])
-        if fingerprint()!=frozen: raise RuntimeError('source changed during science gate')
+        if fingerprint(rtl_only)!=frozen: raise RuntimeError('source changed during science gate')
         state.update(status='PASS',phase='complete',finished_unix_s=time.time());save()
     except Exception as error:
         state.update(status='FAIL',error=str(error),finished_unix_s=time.time());save();raise
@@ -211,6 +213,6 @@ if __name__=='__main__':
     parser.add_argument('--fingerprint',action='store_true')
     parser.add_argument('--rtl-only',action='store_true',help='Run FPGA numerical/source gates; software checks are separate')
     args=parser.parse_args()
-    if args.fingerprint: print(json.dumps(fingerprint(),sort_keys=True,separators=(',',':')))
+    if args.fingerprint: print(json.dumps(fingerprint(args.rtl_only),sort_keys=True,separators=(',',':')))
     elif args.output: run(args.output.resolve(),rtl_only=args.rtl_only)
     else: parser.error('--output required')

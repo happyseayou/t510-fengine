@@ -217,7 +217,7 @@ module tb_spec_udp_cmac512;
         .sync_observation_tag(SYNC_OBSERVATION),
         .sync_metadata(SYNC_METADATA),
         .sync_status(SYNC_STATUS),
-        .quant_mode(16'd0),
+        .spec_quant(34'd0),.quant_mode(16'd0),
         .scale_mode(16'd2),
         .scale_id(32'h1234_5678),
         .spec_chan0(spec_chan0),

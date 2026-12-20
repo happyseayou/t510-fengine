@@ -79,7 +79,7 @@ def check_validation_reuse(directory,profile,reset_clock):
     directory=Path(directory).resolve()
     if read_status(directory,profile)!='PASS':raise ValueError('numeric evidence is not complete PASS')
     old=json.loads((directory/'sources.json').read_text())
-    changed=check_reuse_sources(old,fingerprint())
+    changed=check_reuse_sources(old,fingerprint(profile))
     state=json.loads((directory/'queue-state.json').read_text())
     if state.get('reset_clock')!=reset_clock:raise ValueError('numeric evidence reset clock differs')
     digital=check_proof(directory/'digital',required_top_load='bus' if profile=='qualification' else None)
@@ -169,15 +169,35 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def fingerprint():
+def fingerprint(profile='qualification'):
     files = [p for folder in ('rtl', 'sim', 'xdc') for p in (ROOT/folder).iterdir() if p.is_file()]
     files += [ROOT/'scripts'/name for name in BUILD_SCRIPTS]
     files += [IP, IP_CONFIG, ROOT/'config/t510/current_release.json', ROOT/'python/t510_task_status.py']
     result={str(p.relative_to(ROOT)):sha(p) for p in sorted(files)}
     if (ROOT/'config/t510/current_build.json').exists():
         from scripts.t510_science_gate import fingerprint as science_fingerprint
-        result.update(science_fingerprint())
+        result.update(science_fingerprint(rtl_only=profile=='iteration'))
     return result
+
+
+def await_proof(proof, unchanged):
+    """Wait read-only for the original digital worker. Never restart it."""
+    path = proof/'queue-state.json'
+    pid = None
+    while True:
+        state = json.loads(path.read_text())
+        if state['status']=='PASS':
+            return  # caller must validate every source, result and log
+        if state['status']!='RUNNING' or (pid is not None and pid!=state['pid']):
+            raise RuntimeError('original digital gate failed or changed: '+str(path))
+        pid = state['pid']
+        proc = Path('/proc')/str(pid)/'cmdline'
+        if not proc.exists() or str(proof).encode() not in proc.read_bytes().split(b'\0'):
+            if json.loads(path.read_text())['status']=='PASS':
+                return
+            raise RuntimeError('original digital worker unavailable: '+str(path))
+        unchanged()
+        time.sleep(10)
 
 
 def check_proof(proof,required_top_load=None):
@@ -309,12 +329,14 @@ def clock_check(vivado, output):
         state.update(status='FAIL',error=str(error),finished_unix_s=time.time());save();raise
 
 
-def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clock='paused', baseline=None,reuse_verified=None):
+def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clock='paused', baseline=None,reuse_verified=None,await_digital=None):
+    if await_digital and (not run_digital or profile!='iteration'):
+        raise ValueError('pending digital evidence requires an iteration digital gate')
     if run_digital and reuse_verified is not None:raise ValueError('fresh digital and reused validation are mutually exclusive')
     ready=preflight(vivado,None if run_digital else proof,profile,reset_clock,reuse_verified)
     output.mkdir(parents=True,exist_ok=False)
     atomic(output/'preflight.json',ready)
-    frozen=fingerprint()
+    frozen=fingerprint(profile)
     atomic(output/'sources.json',frozen)
     state=dict(status='RUNNING',phase='prepare',pid=os.getpid(),results={},started_unix_s=time.time(),
                profile=profile,reset_clock=reset_clock,release_qualified=False,timings_s={})
@@ -322,7 +344,7 @@ def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clo
         state.update(fields,updated_unix_s=time.time())
         atomic(output/'queue-state.json',state)
     def unchanged():
-        if fingerprint() != frozen:
+        if fingerprint(profile) != frozen:
             raise RuntimeError('sources changed after real-IP queue submission')
     def execute(phase, args):
         unchanged()
@@ -376,12 +398,24 @@ def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clo
         if run_digital:
             save(phase='digital-rtl')
             unchanged()
-            proof=output/'digital'
-            with (output/'digital-driver.log').open('w') as f:
-                completed=subprocess.run([sys.executable,str(ROOT/'scripts/t510_correction_rtl_check.py'),
-                    '--output',str(proof),'--top-load','stream' if profile=='iteration' else 'bus'],cwd=ROOT,stdout=f,stderr=subprocess.STDOUT)
-            if completed.returncode:
-                raise RuntimeError('digital RTL gate failed; see digital/queue-state.json and digital-driver.log')
+            if await_digital:
+                proof=await_digital.resolve()
+                save(pending_digital=str(proof))
+                await_proof(proof, unchanged)
+                check_proof(proof)
+                local = output/"digital"
+                local.mkdir()
+                for item in proof.iterdir():
+                    if item.is_file() and item.suffix in (".json", ".log"):
+                        shutil.copy2(item, local/item.name)
+                proof = local
+            else:
+                proof=output/'digital'
+                with (output/'digital-driver.log').open('w') as f:
+                    completed=subprocess.run([sys.executable,str(ROOT/'scripts/t510_correction_rtl_check.py'),
+                        '--output',str(proof),'--top-load','stream' if profile=='iteration' else 'bus'],cwd=ROOT,stdout=f,stderr=subprocess.STDOUT)
+                if completed.returncode:
+                    raise RuntimeError('digital RTL gate failed; see digital/queue-state.json and digital-driver.log')
             unchanged()
             check_proof(proof)
             atomic(output/'preflight.json',preflight(vivado,proof,profile,reset_clock))
@@ -452,6 +486,7 @@ def main():
     p.add_argument('--vivado',type=Path,default=Path('/run/media/astrolab/data/xilinx-ep/Vivado/2022.2'))
     p.add_argument('--proof',type=Path,default=ROOT/'build/correction-rtl')
     p.add_argument('--output',type=Path)
+    p.add_argument('--await-digital',type=Path)
     p.add_argument('--run-digital',action='store_true',help='run the complete digital gate before real IP')
     p.add_argument('--profile',choices=PROFILES,default='iteration',
                    help='iteration: one combined eight-lane/two-frame case; qualification: both cases required before release')
@@ -466,7 +501,7 @@ def main():
     group.add_argument('--clock-check',action='store_true',help='short real-IP pause/reset/configuration guard check')
     a=p.parse_args()
     if a.fingerprint:
-        print(json.dumps(fingerprint(),sort_keys=True,separators=(',',':')))
+        print(json.dumps(fingerprint(a.profile),sort_keys=True,separators=(',',':')))
     elif a.status:
         print(read_status(a.status,a.profile))
     elif a.preflight:
@@ -477,6 +512,6 @@ def main():
     else:
         if a.output is None:p.error('--output is required to start the real-IP queue')
         run(a.vivado.resolve(),a.proof.resolve(),a.output.resolve(),a.run_digital,a.profile,a.reset_clock,
-            a.compare_fixtures.resolve() if a.compare_fixtures else None,a.reuse_verified)
+            a.compare_fixtures.resolve() if a.compare_fixtures else None,a.reuse_verified,a.await_digital)
 
 if __name__=='__main__':main()

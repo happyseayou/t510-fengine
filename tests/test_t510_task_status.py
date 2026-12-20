@@ -143,7 +143,7 @@ def test_process_identity_reads_actual_start_time():
     assert actual and actual['pid'] == os.getpid() and actual['start_ticks'].isdigit()
 
 
-@pytest.mark.parametrize('suite,count', [('all',50),('core',2),('integration',10),('packetizer',5)])
+@pytest.mark.parametrize('suite,count', [('all',56),('core',2),('integration',10),('packetizer',11)])
 def test_public_plan_covers_exactly_the_executed_queue(suite,count):
     plan = queue_plan(suite)
     assert len(plan) == count and len({s['id'] for s in plan}) == count

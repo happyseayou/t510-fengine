@@ -20,7 +20,7 @@ module tb_spec_packet_integrity;
         .board_id(16'd1),.global_input0(16'd0),.epoch_mode(16'd2),.packet_flags(16'd0),
         .unix_seconds(64'd0),.pps_count(64'd1),.sync_generation(64'd11),
         .sync_observation_tag(64'd12),.sync_metadata(64'd0),.sync_status(64'd0),
-        .quant_mode(16'd0),.scale_mode(16'd0),.scale_id(32'd1),
+        .spec_quant(34'd0),.quant_mode(16'd0),.scale_mode(16'd0),.scale_id(32'd1),
         .spec_chan0(chan0),.spec_chan_count(16'd256),.spec_time_count(16'd1),
         .spec_nchan(16'd4096),.spec_taps(16'd8),.spec_fft_shift(16'd0),
         .spec_sample_rate_hz(32'd320000000),.spec_status_flags(32'd0),.chan_split(32'd2048),

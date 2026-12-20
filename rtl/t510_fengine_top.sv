@@ -2734,7 +2734,12 @@ module t510_fengine_top (
         .clk(cmac_tx_clk), .rst_n(cmac_local_rst_n[10]), .request(correction_snapshot_request),
         .live_counts(correction_clip_counts), .held_counts(correction_held_counts), .ack(correction_snapshot_ack)
     );
+    wire [511:0] spec_clips;
+    wire [33:0] spec_quant;
+    wire [1:0] ctrl_format;
     independent_control_plane u_independent_control_plane (
+        .spec_clips(spec_clips),.spec_quant(spec_quant),.ctrl_format(ctrl_format),
+        .spec_busy(armed || tracking_armed || tracking_active || waiting_for_epoch),
         .ctrl_clk(ctrl_clk),.ctrl_rst_n(ctrl_rst_n),
         .wr_en(tracking_wr_en || independent_wr_en),
         .wr_addr(tracking_wr_en ? {8'he6,tracking_wr_addr} : independent_wr_addr),
@@ -2951,6 +2956,7 @@ module t510_fengine_top (
         .TOKEN_FIFO_DEPTH(64),
         .TOKEN_COUNT_W(7)
     ) u_spec_udp_cmac512 (
+        .spec_quant(spec_quant),.spec_clips(spec_clips),
         .integrity_new_observation(integrity_new_observation),.integrity_record(integrity_packet_record),
         .correction_extra(pfb_spec_sideband[192+:512]),.independent_extra(pfb_spec_sideband[704+:512]),
         .s_clk(clk),
@@ -3386,7 +3392,7 @@ module t510_fengine_top (
         .sync_mode(ctrl_sync_mode),
         .clock_ref(ctrl_clock_ref),
         .sample_rate_hz(ctrl_sample_rate_hz),
-        .quant_mode(ctrl_quant_mode),
+        .spec_format(ctrl_format),.quant_mode(ctrl_quant_mode),
         .scale_mode(ctrl_scale_mode),
         .scale_id(ctrl_scale_id),
         .time_payload_nsamp(ctrl_time_payload_nsamp),

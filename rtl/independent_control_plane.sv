@@ -24,6 +24,8 @@ module independent_control_plane (
     output wire source_arm,source_cancel,source_reset,
     input wire receiver_active,receiver_expired,receiver_time_invalid,
     input wire source_active,source_expired,source_time_invalid,
+    input wire [511:0] spec_clips,input wire spec_busy,
+    output wire [33:0] spec_quant,output wire [1:0] ctrl_format,
     output wire [63:0] receiver_first_reference,source_first_reference
 );
     wire [31:0] receiver_registers,source_registers,pps_registers,time_registers;
@@ -36,8 +38,15 @@ module independent_control_plane (
     (* ASYNC_REG="TRUE" *) logic [1:0] flags_meta,flags_sync;
     (* ASYNC_REG="TRUE" *) logic [1:0] applied_meta,applied_sync;
     wire queue_configurable;
+    wire [31:0] qread;
+    (* ASYNC_REG="TRUE" *) logic [1:0] busy_sync;
+    always_ff @(posedge ctrl_clk) busy_sync<={busy_sync[0],spec_busy};
+
     (* ASYNC_REG="TRUE" *) logic [1:0] receiver_running_sync;
     wire receiver_configurable=queue_configurable && !receiver_running_sync[1];
+    spec_quant_control quant_control(ctrl_clk,ctrl_rst_n,adc_clk,adc_rst_n,
+        wr_en && wr_addr[15:8]==8'hd1, receiver_configurable && !busy_sync[1],
+        receiver_running || spec_busy,wr_addr[7:0],rd_addr[7:0],wr_strb,wr_data,qread,spec_clips,spec_quant,ctrl_format);
     always_ff @(posedge ctrl_clk or negedge ctrl_rst_n)
         if(!ctrl_rst_n)begin receiver_flags<=0;config_errors<=0;applied_meta<=0;applied_sync<=0;receiver_running_sync<=0;end
         else begin
@@ -99,6 +108,7 @@ module independent_control_plane (
         .identity(source_query_identity),.found(source_query_found));
     always_comb begin
         case(rd_addr[15:8])
+            8'hd1:rd_data=qread;
             8'he6:rd_data=receiver_registers;
             8'he9:rd_data=pps_registers;
             8'hea:case(rd_addr[7:0])
@@ -116,3 +126,68 @@ module independent_control_plane (
     end
 endmodule
 `default_nettype wire
+
+// D100: bundled command, held through the synchronized return acknowledgement.
+// Both command and reply travel one synchronizer stage ahead of their toggles.
+module spec_quant_control(
+    input wire ctrl_clk,ctrl_rst_n,adc_clk,adc_rst_n,
+    input wire wr_en,configurable,running,
+    input wire [7:0] wr_addr,rd_addr,
+    input wire [3:0] strb,input wire [31:0] data,
+    output logic [31:0] rd_data,
+    input wire [511:0] counts,output logic [33:0] applied,
+    output wire [1:0] ctrl_format
+);
+    logic [33:0] shadow;
+    logic [34:0] command;
+    logic request,ack;
+    logic [31:0] errors;
+    logic [511:0] snapshot;
+    (* ASYNC_REG="TRUE" *) logic [34:0] cmd_meta,cmd_sync;
+    (* ASYNC_REG="TRUE" *) logic [2:0] req_sync,ack_sync;
+    (* ASYNC_REG="TRUE" *) logic [545:0] reply_meta,reply;
+    wire busy=request!=ack_sync[2];
+    assign ctrl_format=reply[33:32];
+    always_ff @(posedge ctrl_clk or negedge ctrl_rst_n)
+        if(!ctrl_rst_n) begin
+            shadow<=0;command<=0;request<=0;errors<=0;ack_sync<=0;reply_meta<=0;reply<=0;
+        end else begin
+            ack_sync<={ack_sync[1:0],ack};
+            reply_meta<={snapshot,applied};reply<=reply_meta;
+            if(wr_en) begin
+                if(busy || strb!=15) errors<=errors+1;
+                else if(wr_addr==12 && data==2) begin
+                    command<={1'b1,shadow};request<=!request;
+                end else if(!configurable) errors<=errors+1;
+                else if(wr_addr==4 && data<=2) shadow[33:32]<=data[1:0];
+                else if(wr_addr==8) shadow[31:0]<=data;
+                else if(wr_addr==12 && data==1 && (shadow[33:32]!=0 || shadow[31:0]==0)) begin
+                    command<={1'b0,shadow};request<=!request;
+                end else errors<=errors+1;
+            end
+        end
+    always_ff @(posedge adc_clk or negedge adc_rst_n)
+        if(!adc_rst_n) begin
+            req_sync<=0;cmd_meta<=0;cmd_sync<=0;ack<=0;applied<=0;snapshot<=0;
+        end else begin
+            req_sync<={req_sync[1:0],request};
+            cmd_meta<=command;cmd_sync<=cmd_meta;
+            if(req_sync[2]!=ack) begin
+                if(cmd_sync[34]) snapshot<=counts;
+                else if(!running) applied<=cmd_sync[33:0];
+                ack<=req_sync[2];
+            end
+        end
+    always_comb begin
+        case(rd_addr)
+            0:rd_data=32'h53515131;
+            4:rd_data={30'd0,shadow[33:32]};
+            8:rd_data=shadow[31:0];
+            12:rd_data={29'd0,ack_sync[2],configurable,busy};
+            16:rd_data={30'd0,ctrl_format};
+            20:rd_data=reply[31:0];
+            24:rd_data=errors;
+            default:rd_data=rd_addr[7:6]==1 ? reply[34+rd_addr[5:2]*32+:32] : 0;
+        endcase
+    end
+endmodule

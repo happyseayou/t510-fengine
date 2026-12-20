@@ -1360,6 +1360,8 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
             digital_scaling = core.read_digital_scaling(require=False)
         except Exception as exc:
             digital_scaling = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
+    from python import t510_spec_quant
+    quant = t510_spec_quant.read(core.ctrl) if int(status.get('core_version',0))==0x1003a else {}
     live_mts = _mts_summary(core, core_version=core_version)
     mts = (
         live_mts
@@ -1442,6 +1444,7 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
             "evidence": "hardware_register_readback",
             "scale_id": status.get("scale_id"),
             "scale_mode": status.get("scale_mode"),
+            **quant,
             "fft_shift": status.get("pfb_fft_shift"),
             "actual_packet_identity_observed": False,
         },
@@ -3999,7 +4002,7 @@ def _independent_operation(request,action):
     from python import t510_independent_control as independent
     core=_controller(request).require_core()
     if action=='independent-capabilities':return independent.capability(core)
-    if action=='independent-receiver-configuration':return independent.receiver_configuration(core)
+    if action=='independent-receiver-configuration':return independent.receiver_configuration(core, snapshot=True)
     if action=='independent-pps-status':return independent.pps_status(core)
     kind,operation=action.removeprefix('independent-').split('-',1)
     if operation=='status':

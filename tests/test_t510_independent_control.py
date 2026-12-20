@@ -472,3 +472,44 @@ def test_source_amplitude_rejected_before_mmio(tmp_path,percent):
         execute(core,tmp_path/'source.json','source','configure',body)
     assert not core.ctrl.writes
     assert not (tmp_path/'source.json').exists()
+
+@pytest.mark.parametrize('bits,fmt', [(4,2),(8,1),(16,0)])
+def test_spec_quantization_fenced_commit_and_replay(tmp_path,bits,fmt):
+    from python.t510_spec_quant import BASE as q, MAGIC
+    core=setup()
+    c=core.ctrl
+    c.reg.update({q:MAGIC,q+12:2,q+16:1,q+20:0xffffffff})
+    write=c.write
+    def mmio(a,v):
+        if a & ~255 != q:
+            return write(a,v)
+        c.writes.append((a,v))
+        if a==q+12:
+            c.reg[a]^=4
+            if v==1:
+                c.reg[q+16]=c.reg[q+4]
+                c.reg[q+20]=c.reg[q+8]
+        else:
+            c.reg[a]=v
+    c.write=mmio
+    body=configuration_request('external','relative')
+    if fmt:
+        body['spec_quantization']=dict(bits=bits,shift_bits=list(range(8)))
+    path=tmp_path/'receiver.json'
+    result=execute(core,path,'receiver','configure',body)
+    actual=result['receiver_configuration']['spec_quantization']
+    assert actual['bits']==bits and actual['payload_bytes']==8192>>fmt
+    assert c.reg[q+20]==(0x76543210 if fmt else 0)
+    before=c.writes.copy()
+    assert execute(core,path,'receiver','configure',body)==result and c.writes==before
+    assert receiver_configuration(core,snapshot=True)['spec_quantization']['clipped_complex']==['0']*8
+
+
+@pytest.mark.parametrize('bits,shifts', [(8,[0]*8),(16,[1]*8),(4,[True]*8),(4,[16]*8),(4,[0]*7),(12,[0]*8)])
+def test_spec_reject_legacy_or_bad_shift_before_write(tmp_path,bits,shifts):
+    core=setup()
+    body=configuration_request('external','relative')
+    body['spec_quantization']=dict(bits=bits,shift_bits=shifts)
+    with pytest.raises(ValueError):
+        execute(core,tmp_path/'receiver.json','receiver','configure',body)
+    assert not core.ctrl.writes

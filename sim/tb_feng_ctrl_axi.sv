@@ -327,7 +327,7 @@ module tb_feng_ctrl_axi;
         .sync_mode(sync_mode),
         .clock_ref(clock_ref),
         .sample_rate_hz(sample_rate_hz),
-        .quant_mode(quant_mode),
+        .spec_format(2'd0),.quant_mode(quant_mode),
         .scale_mode(scale_mode),
         .scale_id(scale_id),
         .time_payload_nsamp(time_payload_nsamp),

@@ -46,7 +46,7 @@ proc ::t510_correction_build::diagnostic_python {args} {
 }
 proc ::t510_correction_build::unchanged {} {
     variable fingerprint
-    if {[python --fingerprint] ne $fingerprint} {error "sources changed after submission; queue stopped"}
+    if {[python --fingerprint --profile $::t510_correction_build::verification_profile] ne $fingerprint} {error "sources changed after submission; queue stopped"}
 }
 proc ::t510_correction_build::failed_status {status} {
     return [regexp -nocase {error|fail|cancel} $status]
@@ -328,7 +328,7 @@ proc ::t510_correction_build::prepare_and_launch {} {
         state FAILED "$detail\n[dict get $options -errorinfo]"
     }
 }
-proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {run_digital 0} {profile iteration} {reset_clock paused} {reuse_verified {}}} {
+proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {run_digital 0} {profile iteration} {reset_clock paused} {reuse_verified {}} {pending_digital {}}} {
     variable root; variable out; variable armed; variable jobs; variable worker_pids
     variable fingerprint; variable plan; variable helper_options; variable memory_run
     variable verification_profile
@@ -353,6 +353,12 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
     set verification_profile $profile
     set helper_options [list --vivado $vivado_dir --profile $profile --reset-clock $reset_clock]
     if {$run_digital} {lappend helper_options --run-digital} else {lappend helper_options --proof $proof_dir}
+    if {$pending_digital ne {}} {
+        if {!$run_digital || $profile ne "iteration" || ![file isfile [file join $pending_digital queue-state.json]]} {
+            error "pending digital gate requires an existing iteration digital queue"
+        }
+        lappend helper_options --await-digital [file normalize $pending_digital]
+    }
     if {$reuse_verified ne {}} {lappend helper_options --reuse-verified [file normalize $reuse_verified]}
     if {$profile eq "diagnostic"} {
         if {$run_digital} {set ready [diagnostic_python --preflight --fresh]} \
@@ -360,7 +366,7 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
     } else {
         set ready [python --preflight {*}$helper_options]
     }
-    set fingerprint [python --fingerprint]
+    set fingerprint [python --fingerprint --profile $::t510_correction_build::verification_profile]
     file mkdir $out
     set f [open [file join $out sources.json] w]; puts $f $fingerprint; close $f
     set f [open [file join $out preflight.json] w]; puts $f $ready; close $f

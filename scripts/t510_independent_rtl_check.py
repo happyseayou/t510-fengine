@@ -8,6 +8,9 @@ from python.t510_session import encode,SEGMENT_TICKS
 from python.t510_task_status import register,atomic_json
 
 COMPLETION_MARKERS={
+    'tb_spec_quant':'PASS: tb_spec_quant',
+    'tb_spec_iq4':'PASS: tb_spec_iq4',
+    'tb_spec_iq8':'PASS: tb_spec_iq8',
     'tb_feng_static_context':'PASS: tb_feng_static_context',
     'tb_independent_controls':'PASS independent queues: atomic descriptors, separate lifetime, refill and source continuity',
     'tb_pps_sample_capture':'PASS PPS atomic capture, fixed synchronization latency and reference loss',
@@ -35,6 +38,9 @@ COMPLETION_MARKERS={
 }
 
 CASE_LABELS={
+    'tb_spec_quant':'SPEC 量化全值域及跨时钟域回读',
+    'tb_spec_iq4':'SPEC IQ4',
+    'tb_spec_iq8':'SPEC IQ8',
     'tb_feng_static_context':'固定补偿的v6时间身份与背压',
     'tb_independent_controls':'独立模型队列与续传',
     'tb_pps_sample_capture':'PPS与当前采样时间捕获',
@@ -62,7 +68,7 @@ CASE_LABELS={
 }
 
 def suite_tops(suite):
-    if suite=='packetizer':return ['tb_spec_udp_cmac512','tb_spec_udp_cmac512_v6']
+    if suite=='packetizer':return ['tb_spec_quant','tb_spec_iq4','tb_spec_iq8','tb_spec_udp_cmac512','tb_spec_udp_cmac512_v6']
     if suite=='integration':return ['tb_feng_ctrl_axi','tb_rfdc_adc_axis_adapter','tb_rfdc_adc_axis_adapter_continuous','tb_independent_control_plane']
     if suite=='core':return []
     if suite=='v6':return [top for top in COMPLETION_MARKERS if top.startswith('tb_independent') or top.endswith('_v6') or top.startswith('tb_science_source') or top in ('tb_science_effective','tb_science_pfb_metadata','tb_pps_sample_capture','tb_feng_static_context')]

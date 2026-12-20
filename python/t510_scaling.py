@@ -19,7 +19,7 @@ def qmc_settings() -> dict:
                 OffsetCorrectionFactor=0, EventSource=2)
 
 
-def scaling_identity(core_version: int, fft_shift: int, blocks: list[dict], gain: dict | None = None) -> dict:
+def scaling_identity(core_version: int, fft_shift: int, blocks: list[dict], gain: dict | None = None, spec_quantization=None) -> dict:
     """Validate all physical ADC readbacks; never infer gain from a label alone."""
     errors = []
     v37 = core_version in (0x00010037, *HISTORICAL_GAIN_CORE_VERSIONS)
@@ -71,12 +71,21 @@ def scaling_identity(core_version: int, fft_shift: int, blocks: list[dict], gain
             result['time_voltage_gain_by_adc'] = [gains[a]*channels[a]['time_code']/4096 for a in range(8)]
             result['spec_voltage_gain_by_adc'] = [2*gains[a]*channels[a]['spec_code']/4096 for a in range(8)]
             result['gain_configuration_sha256'] = configuration_hash(gain)
+    if spec_quantization is not None:
+        from .t510_spec_quant import encode
+        fmt, _ = encode(spec_quantization)
+        if not fmt or core_version != CURRENT_CORE_VERSION:
+            raise ValueError('invalid low-width scale identity')
+        result.update(format='T510_DIGITAL_SCALING_V3', spec_quantization=spec_quantization)
+        if not errors:
+            result['spec_voltage_gain_by_adc'] = [
+                g / (1 << s) for g, s in zip(result['spec_voltage_gain_by_adc'], spec_quantization['shift_bits'])]
     return result
 
 
 def manifest_metadata(identity: dict) -> dict[str, str]:
     """Attach the actual readback to the receiver's existing string metadata map."""
-    checked = scaling_identity(int(identity['core_version'], 0), identity['fft_shift'], identity['blocks'], identity.get('gain'))
+    checked = scaling_identity(int(identity['core_version'], 0), identity['fft_shift'], identity['blocks'], identity.get('gain'), identity.get('spec_quantization'))
     if not checked['ok'] or checked != identity:
         raise ValueError("refusing unverified or inconsistent amplitude identity")
     return dict(core_version=checked['core_version'], scaling_profile=checked['profile'],
