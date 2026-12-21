@@ -4,7 +4,7 @@ module tb_spec_udp_cmac512;
 
     localparam integer N_ENDPOINTS = 24;
     localparam integer N_SPEC_ROUTES = 16;
-    localparam integer FRAME_BEATS = 132;
+    localparam integer FRAME_BEATS = 133;
     localparam integer CAPTURE_PACKETS = 16;
     localparam integer CAPTURE_BEATS = FRAME_BEATS * CAPTURE_PACKETS;
     localparam logic [63:0] SYNC_GENERATION = 64'h0123_4567_89ab_cdef;
@@ -201,6 +201,7 @@ module tb_spec_udp_cmac512;
         .TOKEN_FIFO_DEPTH(64),
         .TOKEN_COUNT_W(7)
     ) dut (
+        .independent_extra(512'd0),
         .correction_extra({64'd44,64'd33,64'hffffffffffffffff,64'd4096,32'd1,32'h12345678,64'd4096,64'd22,64'd7}),
         .s_clk(s_clk),
         .s_rst_n(s_rst_n),
@@ -353,7 +354,7 @@ module tb_spec_udp_cmac512;
             check_frame_byte(packet,102,8'd1,"SPEC time_count intact");
             check_frame_byte(packet,103,8'd0,"SPEC time_count high intact");
             for (integer byte_index=0;byte_index<8192;byte_index=byte_index+1)
-                check_frame_byte(packet,234+byte_index,byte_index[7:0],"SPEC IQ payload intact across header/payload boundaries");
+                check_frame_byte(packet,298+byte_index,byte_index[7:0],"SPEC IQ payload intact across header/payload boundaries");
         end
 
         check_frame_byte(0, 34, 8'h0f, "SPEC packet0 src port high");
@@ -365,8 +366,8 @@ module tb_spec_udp_cmac512;
         check_frame_byte(15, 36, 8'h10, "SPEC packet15 dst port high");
         check_frame_byte(15, 37, 8'he3, "SPEC packet15 dst port low");
 
-        check_frame_byte(0, 42, 8'hc0, "SPEC T510 header bytes low");
-        check_frame_byte(0, 44, 8'h05, "SPEC T510 version low");
+        check_frame_byte(0, 42, 8'h00, "SPEC T510 header bytes low");
+        check_frame_byte(0, 44, 8'h07, "SPEC T510 version low");
         check_frame_byte(0, 46, 8'h30, "SPEC T510 magic byte0");
         check_frame_byte(0, 49, 8'h54, "SPEC T510 magic byte3");
         check_frame_byte(0, 56, 8'hbb, "SPEC board byte");
@@ -394,13 +395,13 @@ module tb_spec_udp_cmac512;
         check_frame_byte(0, 187, 8'h10, "correction effective sample0");
         check_frame_byte(0, 194, 8'h01, "correction flags");
         check_frame_byte(0, 198, 8'h78, "correction CRC");
-        check_frame_byte(0, 234, 8'h00, "SPEC payload byte0");
-        check_frame_byte(0, 234 + 8191, 8'hff, "SPEC payload final byte");
+        check_frame_byte(0, 298, 8'h00, "SPEC payload byte0");
+        check_frame_byte(0, 298 + 8191, 8'hff, "SPEC payload final byte");
 
         `TB_CHECK_EQ(packet_count, 32'd16, "SPEC packet_count");
-        `TB_CHECK_EQ(udp_byte_count, 32'd134144, "SPEC UDP byte count");
+        `TB_CHECK_EQ(udp_byte_count, 32'd135168, "SPEC UDP byte count");
         `TB_CHECK_EQ(frame_built_count, 32'd16, "SPEC frame built count");
-        `TB_CHECK_EQ(frame_byte_count, 32'd134816, "SPEC frame byte count");
+        `TB_CHECK_EQ(frame_byte_count, 32'd135840, "SPEC frame byte count");
         `TB_CHECK_EQ(frame_dropped_count, 32'd0, "SPEC no frame drops");
         `TB_CHECK_EQ(route_miss_count, 32'd0, "SPEC no route miss");
         `TB_CHECK_EQ(route_error_count, 32'd0, "SPEC no route error");

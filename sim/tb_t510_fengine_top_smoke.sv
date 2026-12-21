@@ -683,7 +683,7 @@ module tb_t510_fengine_top_smoke;
                          dut.cmac_mux_axis_tvalid, dut.cmac_mux_axis_tready,
                          cmac_tx_axis_tvalid, dut.cmac_tx_axis_tready);
             end
-            `TB_CHECK_EQ(seen, 5, "top production SPEC v6 CMAC header beats observed")
+            `TB_CHECK_EQ(seen, 5, "top production SPEC v7 CMAC header beats observed")
             `TB_CHECK_EQ(beat0[0*8 +: 8], 8'h08, "top production SPEC dst mac byte0")
             `TB_CHECK_EQ(beat0[5*8 +: 8], 8'hb2, "top production SPEC dst mac byte5")
             `TB_CHECK_EQ(beat0[12*8 +: 8], 8'h08, "top production SPEC ethertype high")
@@ -694,7 +694,7 @@ module tb_t510_fengine_top_smoke;
             `TB_CHECK_EQ(beat0[37*8 +: 8], 8'hd4, "top production SPEC udp dst port low")
             `TB_CHECK_EQ(beat0[42*8 +: 8], 8'h00, "top production SPEC T510 header bytes low")
             `TB_CHECK_EQ(beat0[43*8 +: 8], 8'h01, "top production SPEC T510 header bytes high")
-            `TB_CHECK_EQ(beat0[44*8 +: 8], 8'h06, "top production SPEC T510 version low")
+            `TB_CHECK_EQ(beat0[44*8 +: 8], 8'h07, "top production SPEC T510 version low")
             `TB_CHECK_EQ(beat0[46*8 +: 8], 8'h30, "top production SPEC T510 magic byte0")
             `TB_CHECK_EQ(beat0[49*8 +: 8], 8'h54, "top production SPEC T510 magic byte3")
             `TB_CHECK_EQ(beat1[(98-64)*8 +: 8], 8'h00, "top production SPEC quant low")

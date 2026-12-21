@@ -643,7 +643,7 @@ class T510FEngine:
             "320MS/s SPEC_ONLY",
         ),
         "convergence_gate": "fresh-download board counters plus mode-sized Rust/Web receive at the mode full rate",
-        "spec_contract": "4096 channels, 16 blocks x 256 channels x 1 spectrum-time x 8 inputs x IQ16/IQ8/IQ4",
+        "spec_contract": "4096 channels, 16 blocks x 256 channels x 1/2/4 spectrum-times x 8 inputs x IQ16/IQ8/IQ4",
         "pfb_contract": "fixed 8-tap Hamming Q1.17 coefficient bank, stopped/idle commit only",
         "rate_contract": "RFDC 320MS/s complex base path; PL 55-tap half-band decim2 for 160MS/s",
         "fixed_runtime_contract": (
@@ -3692,13 +3692,14 @@ class T510FEngine:
             raise ValueError("expected SPEC IQ4/8/16 and 8192-byte uncompressed payload")
         block_mask = int(sample_rate_msps == 320 and mode_code == 3)
         # Packet cadence is set by spectral coverage. TIME always carries IQ16.
-        spec_bytes = 512 * iq_bits
+        spectra = 16 // iq_bits
+        spec_bytes = 8192
         base_pps = sample_rate_hz * ninput * 4 / payload_bytes
         time_pps = base_pps * full_time
-        spec_pps = base_pps * (full_spec + monitor_spec / 64)
+        spec_pps = base_pps * (full_spec + monitor_spec / 64) / spectra
         packet_rate = time_pps + spec_pps
         payload_mbps = (time_pps * payload_bytes + spec_pps * spec_bytes) * 8e-6
-        wire_mbps_est = payload_mbps + (time_pps * (128+66) + spec_pps * (256+66)) * 8e-6
+        wire_mbps_est = payload_mbps + (time_pps * (128+66) + spec_pps * (128+128*spectra+66)) * 8e-6
         return {
             "sample_rate_msps": sample_rate_msps,
             "sample_rate_code": int(rate_config["code"]),
@@ -4452,6 +4453,8 @@ class T510FEngine:
         rate_scale = 0.5 if sample_rate_msps == 160 else 1.0
         spec_header_bytes = spec_protocol["header_bytes"]
         quant = t510_spec_quant.read(self.ctrl)
+        if quant["configurable"]:
+            spec_header_bytes = quant["header_bytes"]
         product = f"FENGINE_IQ{quant['bits']}"
         result.update(
             {
@@ -4472,10 +4475,10 @@ class T510FEngine:
                 "host_flow_count": (8 if expects_time else 0) + (16 if expects_spec else 0),
                 "expected_packet_rates": {
                     "time_pps": 1_250_000.0 * rate_scale if expects_time else 0.0,
-                    "spec_pps": 1_250_000.0 * rate_scale if expects_spec else 0.0,
+                    "spec_pps": 1_250_000.0 * rate_scale / quant["spectra_per_packet"] if expects_spec else 0.0,
                     "combined_t510_udp_payload_mbps": 1_250_000.0 * rate_scale * 8 / 1e6 * (
                         ((8192 + 128) if expects_time else 0) +
-                        ((quant["payload_bytes"] + spec_header_bytes) if expects_spec else 0)),
+                        ((quant["payload_bytes"] + spec_header_bytes) / quant["spectra_per_packet"] if expects_spec else 0)),
                 },
                 "payload_contract": {
                     "product": product,
@@ -4485,7 +4488,7 @@ class T510FEngine:
                     "nchan": 4096,
                     "block_count": 16,
                     "chan_count": 256,
-                    "time_count": 1,
+                    "time_count": quant["spectra_per_packet"],
                     "ninput": 8,
                     "iq_bits": quant["bits"],
                     **quant,
@@ -4635,7 +4638,7 @@ class T510FEngine:
             "time_pps": float(deltas["time_packet_count"]) / elapsed,
             "spec_pps": float(deltas["spec_packet_count"]) / elapsed,
         }
-        spec_size = 256 + t510_spec_quant.read(self.ctrl)["payload_bytes"]
+        spec_size = t510_spec_quant.read(self.ctrl)["udp_payload_bytes"]
         rates["combined_t510_udp_payload_mbps"] = (
             (8320 * deltas["time_packet_count"] + spec_size * deltas["spec_packet_count"])
             * 8.0 / elapsed / 1_000_000.0

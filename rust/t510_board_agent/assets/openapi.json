@@ -3443,7 +3443,7 @@
             "type": "object",
             "properties": {
               "authority": {
-                "const": "observed_SPEC_V6_header"
+                "const": "observed_SPEC_V7_header"
               },
               "register_context_is_output_proof": {
                 "const": false

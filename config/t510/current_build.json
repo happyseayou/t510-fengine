@@ -2,7 +2,7 @@
   "schema_version": 1,
   "product": "fengine-current",
   "target_core_version": "0x0001003a",
-  "spec_header_version": 6,
+  "spec_header_version": 7,
   "spec_header_bytes": 256,
   "tracking_format": "T510_MODEL_V2",
   "state": "PHYSICAL_REVIEW_PASS",
@@ -15,6 +15,6 @@
     240000000
   ],
   "source_amplitude_percent": 25,
-  "candidate_scope": "SPEC6 IQ16/IQ8/IQ4 iteration. External 10 MHz commissioning only. Formal qualification pending.",
-  "bitstream_sha256": "e92596aff9703a470272116d502bc8611efeec476cda1032284191ab1df03b2d"
+  "candidate_scope": "SPEC7 IQ16x1 IQ8x2 IQ4x4. Offline candidate for commissioning. Qualification pending.",
+  "bitstream_sha256": "913dbd7c40eee6070934ff199fffc79da0948324eef5a489c3788906cdb3e842"
 }

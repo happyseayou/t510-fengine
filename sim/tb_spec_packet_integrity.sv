@@ -13,7 +13,7 @@ module tb_spec_packet_integrity;
     reg [16*32-1:0] route_chan0=0;
     reg [16*8-1:0] route_endpoint=0;
     integer scenario=0,token_count=0;
-    spec_udp_cmac512 #(.HEADER_VERSION(6),.N_ENDPOINTS(24),.N_SPEC_ROUTES(16)) dut(
+    spec_udp_cmac512 #(.N_ENDPOINTS(24),.N_SPEC_ROUTES(16)) dut(
         .s_clk(clk),.s_rst_n(rst_n),.s_clear(clear),.enable(1'b1),.drop_on_route_miss(1'b1),
         .integrity_new_observation(new_observation),.integrity_record(first_error),
         .correction_extra(correction),.independent_extra(independent),

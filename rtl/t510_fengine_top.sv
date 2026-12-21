@@ -2735,10 +2735,11 @@ module t510_fengine_top (
         .live_counts(correction_clip_counts), .held_counts(correction_held_counts), .ack(correction_snapshot_ack)
     );
     wire [511:0] spec_clips;
+    wire [223:0] aggregation_stats;
     wire [33:0] spec_quant;
     wire [1:0] ctrl_format;
     independent_control_plane u_independent_control_plane (
-        .spec_clips(spec_clips),.spec_quant(spec_quant),.ctrl_format(ctrl_format),
+        .aggregation_stats(aggregation_stats),.spec_clips(spec_clips),.spec_quant(spec_quant),.ctrl_format(ctrl_format),
         .spec_busy(armed || tracking_armed || tracking_active || waiting_for_epoch),
         .ctrl_clk(ctrl_clk),.ctrl_rst_n(ctrl_rst_n),
         .wr_en(tracking_wr_en || independent_wr_en),
@@ -2948,7 +2949,7 @@ module t510_fengine_top (
     assign inactive_spec_chan0 = 32'd0;
 
     spec_udp_cmac512 #(
-        .HEADER_VERSION(6),.DATA_W(SCIENCE_DATA_W),
+        .DATA_W(SCIENCE_DATA_W),
         .N_ENDPOINTS(TX_ENDPOINTS),
         .N_SPEC_ROUTES(TX_SPEC_ROUTES),
         .DATA_FIFO_DEPTH(1024),
@@ -2956,7 +2957,7 @@ module t510_fengine_top (
         .TOKEN_FIFO_DEPTH(64),
         .TOKEN_COUNT_W(7)
     ) u_spec_udp_cmac512 (
-        .spec_quant(spec_quant),.spec_clips(spec_clips),
+        .spec_quant(spec_quant),.aggregation_stats(aggregation_stats),.spec_clips(spec_clips),
         .integrity_new_observation(integrity_new_observation),.integrity_record(integrity_packet_record),
         .correction_extra(pfb_spec_sideband[192+:512]),.independent_extra(pfb_spec_sideband[704+:512]),
         .s_clk(clk),

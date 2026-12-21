@@ -446,6 +446,8 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
         });
     features["operations"]["spec_quantization"] = json!({
         "path":"/api/v2/receiver/configuration","capabilities":"/api/v2/interferometer/capabilities",
+        "protocol_version":7,"spectra_per_packet_by_bits":{"16":1,"8":2,"4":4},
+        "header_bytes_by_bits":{"16":256,"8":384,"4":640},"payload_bytes":8192,
         "field":"spec_quantization","default_bits":16,"requires_stopped_disarmed":true});
     features["rf_workpoints"] = json!({"schema":"t510.rf-workpoints.v1",
         "sha256":format!("{:x}",Sha256::digest(include_bytes!("../../../config/contracts/rf-workpoints-v1.json"))),

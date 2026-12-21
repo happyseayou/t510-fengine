@@ -676,7 +676,7 @@ class FEngineConfigTests(unittest.TestCase):
                 self.assertEqual(result["host_flow_count"], 8 if mode == "time_only" else (16 if mode == "spec_only" else 24))
 
     def test_low_level_packet_contract_uses_actual_core_and_rejects_unknown_before_write(self):
-        for version, wire, size in ((0x10038,4,160),(0x10039,5,192),(0x1003a,6,256)):
+        for version, wire, size in ((0x10038,4,160),(0x10039,5,192),(0x1003a,7,256)):
             core=FakeFEngineFEngine();core.ctrl.values[core.regs.CORE_VERSION]=version
             result=core.configure_science(output_mode='spec_only',start=False)
             self.assertEqual(result['payload_contract']['spec_header_version'],wire)

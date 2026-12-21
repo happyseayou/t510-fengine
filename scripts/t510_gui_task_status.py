@@ -22,7 +22,11 @@ def emit(directory,phase,detail,pid,impl_status='',synth_status='',verification_
     if not(directory/'task.json').exists():
         import hashlib
         scope='同一已attach GUI自动执行资源／数字检查→综合→实现→bitstream；生成后待用户确认并复核，未自动发布或上板。'
-        title='core3a／SPEC v6 · FPGA完整构建'
+        title='F-engine · FPGA完整构建'
+        manifest=ROOT/'config/t510/current_build.json'
+        if manifest.is_file():
+            candidate=read_json(manifest)
+            title=f"core{int(candidate['target_core_version'],16)&0xffff:x}／SPEC v{candidate['spec_header_version']} · FPGA完整构建"
         if verification_profile=='diagnostic':
             title='F-engine完整性诊断 · FPGA构建'
             scope={'verification_profile':'diagnostic','real_xfft_executed':False,'numeric_qualified':False,

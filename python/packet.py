@@ -104,6 +104,17 @@ class T510PacketHeader:
         self.product_id = word9 >> 48
         self.scale_mode = (word11 >> 16) & 65535
         self.quant_clip_mask = (word11 >> 8) & 255
+        if self.version == 7:
+            fmt = self.payload_format
+            if (fmt not in (0, 1, 2) or self.product_id != 0xf101 + fmt
+                    or (self.chan_count, self.time_count, self.ninput) != (256, 1 << fmt, 8)
+                    or self.payload_bytes != 8192 or self.chan0 % 256 or self.chan0 >= 4096
+                    or word9 & 0xffffffffffff != (4096 << 32 | self.chan0//256 << 16 | 16)
+                    or word11 >> 32 not in (160000000, 320000000)
+                    or (fmt and self.scale_mode != 0x101)
+                    or (not fmt and self.quant_clip_mask)):
+                raise ValueError('inconsistent SPEC7 contract')
+            return
         if self.payload_format:
             if (self.payload_format not in (1, 2) or self.product_id != 0xf101 + self.payload_format
                     or self.scale_mode != 0x101 or self.payload_bytes != 8192 >> self.payload_format
@@ -113,9 +124,9 @@ class T510PacketHeader:
             raise ValueError('inconsistent IQ16 SPEC6 contract')
 
     def decode_spec_iq(self, payload: bytes):
-        """Channel-major tuples of signed integer I,Q in transmitted units."""
-        if self.version != 6 or self.stream_type != STREAM_SPEC or len(payload) != self.payload_bytes:
-            raise ValueError('expected one SPEC6 data block without header')
+        """Time, channel, ADC ordered tuples of signed integer I,Q in transmitted units."""
+        if self.version not in (6, 7) or self.stream_type != STREAM_SPEC or len(payload) != self.payload_bytes:
+            raise ValueError('expected one SPEC data block without header')
         if self.product_id != 0xf101 + self.payload_format:
             raise ValueError('wrong SPEC product')
         if self.payload_format == QUANT_INT4:
@@ -289,12 +300,12 @@ class T510PacketHeader:
         )
         if header.magic != MAGIC:
             raise ValueError(f"bad T510 packet magic in AXIS words: 0x{header.magic:08x}")
-        if header.version not in (2, 3, 4, 5, 6):
+        if header.version not in (2, 3, 4, 5, 6, 7):
             raise ValueError(f"unsupported AXIS packet header version: {header.version}")
-        if header.version in (4, 5, 6):
+        if header.version in (4, 5, 6, 7):
             if len(axis_words) < 20 or header.stream_type != STREAM_SPEC:
                 raise ValueError('v4 requires 20 SPEC header words')
-            if header.version == 6:
+            if header.version >= 6:
                 header._spec_scale(axis_words[9], axis_words[11])
             header.correction_id = axis_words[16]
             header.correction_model_tag = axis_words[17]
@@ -306,10 +317,10 @@ class T510PacketHeader:
                 raise ValueError('v5 requires 24 SPEC header words')
             (header.model_reference_sample0, header.model_valid_until_sample0,
              header.source_epoch, header.source_model_id) = axis_words[20:24]
-        if header.version == 6:
+        if header.version >= 6:
             if len(axis_words) < 32: raise ValueError('v6 requires 32 SPEC header words')
             (header.receive_session_id, header.time_mapping_id, header.time_anchor_sample0, header.time_anchor_tai_seconds, header.time_anchor_tai_fraction_ns, header.source_reference_sample0, header.source_valid_until_sample0, header.independent_quality) = axis_words[24:32]
-        if header.header_bytes != ({4: SPEC_HEADER_BYTES_V4, 5: SPEC_HEADER_BYTES_V5, 6: SPEC_HEADER_BYTES_V6}.get(header.version, HEADER_BYTES)):
+        if header.header_bytes != ({4: SPEC_HEADER_BYTES_V4, 5: SPEC_HEADER_BYTES_V5, 6: SPEC_HEADER_BYTES_V6, 7: 128*(1+header.time_count)}.get(header.version, HEADER_BYTES)):
             raise ValueError(f"unexpected AXIS packet header size: {header.header_bytes}")
         return header
 
@@ -317,6 +328,11 @@ class T510PacketHeader:
     def from_bytes(cls, raw: bytes) -> "T510PacketHeader":
         if len(raw) < 8:
             raise ValueError("header too short: need at least 8 bytes")
+        size, wire, magic = struct.unpack_from('<HHI', raw)
+        if wire == 7 and magic == MAGIC:
+            if size not in (256, 384, 640) or len(raw) < size:
+                raise ValueError('truncated SPEC7 header')
+            return cls.from_axis_words(struct.unpack_from('<32Q', raw))
         if raw[:8] == struct.pack('<HHI',256,6,MAGIC):
             if len(raw)<256:
                 raise ValueError('truncated SPEC6 packet')
@@ -401,6 +417,29 @@ class T510PacketHeader:
         raise ValueError(f"unsupported T510 packet header version: {version}")
 
 
+def decode_spec7(raw: bytes):
+    """Return (per-time metadata, 256 x 8 signed IQ pairs) for each slot."""
+    base = T510PacketHeader.from_bytes(raw)
+    if base.version != 7 or len(raw) != base.header_bytes + 8192:
+        raise ValueError("expected a complete SPEC7 UDP payload")
+    words = list(struct.unpack_from('<32Q', raw))
+    step = 4096 if words[11] >> 32 == 320000000 else 8192
+    iq = base.decode_spec_iq(raw[base.header_bytes:])
+    result = []
+    for i in range(base.time_count):
+        if i:
+            ext = struct.unpack_from('<16Q', raw, 128*(1+i))
+            words[1] = (words[1] & ~0xffffffff) | (ext[0] & 0xffffffff)
+            words[15] = (words[15] & ~0xffffffff) | (ext[0] >> 32)
+            words[2:4], words[10:12] = ext[1:3], ext[3:5]
+            words[16:24], words[29:32] = ext[5:13], ext[13:16]
+            words[4] = base.sample0 + i*step
+            if words[11] >> 32 != (320000000 if step == 4096 else 160000000):
+                raise ValueError("SPEC7 rate changed within packet")
+        result.append((T510PacketHeader.from_axis_words(words), iq[i*2048:(i+1)*2048]))
+    return result
+
+
 def _mac_to_str(value: int) -> str:
     return ":".join(f"{(value >> shift) & 0xFF:02x}" for shift in range(40, -1, -8))
 
@@ -483,12 +522,12 @@ class EthernetIPv4UDPFrame:
         t510_header = None
         if len(payload) >= HEADER_BYTES:
             header_size = int.from_bytes(payload[:2], 'little')
-            if header_size not in (128,160,192,256) or len(payload)<header_size:
+            if header_size not in (128,160,192,256,384,640) or len(payload)<header_size:
                 raise ValueError('invalid or truncated T510 AXIS header')
             axis_words = struct.unpack('<' + str(header_size//8) + 'Q', payload[:header_size])
             t510_header = T510PacketHeader.from_axis_words(axis_words)
-            if t510_header.version == 6 and len(payload) != header_size + t510_header.payload_bytes:
-                raise ValueError('SPEC6 frame length mismatch')
+            if t510_header.version >= 6 and len(payload) != header_size + t510_header.payload_bytes:
+                raise ValueError('SPEC frame length mismatch')
         return cls(
             dst_mac=dst_mac,
             src_mac=src_mac,

@@ -30,7 +30,7 @@ def test_cadence(bits):
     estimate=T510FEngine.estimate_science_payload_rate
     for rate in (160,320):
         status=estimate(rate,'spec_only',iq_bits=bits)
-        assert status['packet_rate_est']==1250000*rate/320
+        assert status['packet_rate_est']==1250000*rate/320*bits/16
         assert status['payload_mbps']==5120*bits*rate/320
     assert estimate(160,'time_spec',iq_bits=bits)['payload_mbps']==40960+2560*bits
     assert not estimate(320,'time_spec',iq_bits=bits)['allowed']
@@ -44,3 +44,44 @@ def test_gain_readback():
     assert identity['spec_voltage_gain_by_adc'][7]==identity['spec_voltage_gain_by_adc'][0]/128
     assert identity['time_voltage_gain_by_adc'][7]==identity['time_voltage_gain_by_adc'][0]
     manifest_metadata(identity)
+
+
+@pytest.mark.parametrize("fmt", range(3))
+def test_spec7_rtl_udp_vector(fmt):
+    from pathlib import Path
+    from python.packet import decode_spec7
+    bits = 16 >> fmt
+    raw = (Path(__file__).parent / 'data' / f'spec7-iq{bits}.bin').read_bytes()
+    slots = decode_spec7(raw)
+    assert len(slots) == 1 << fmt
+    assert len(raw) == 8320 + 128*len(slots)
+    for t, (h, iq) in enumerate(slots):
+        assert h.sample0 == (1 << 37) + t*4096
+        assert h.correction_id == 7+t and h.receive_session_id == 20
+        assert h.quant_clip_mask == (0, 1, 31)[fmt]
+        expected = []
+        for i in range(4096):
+            lo = (t*32+i*2) % 256
+            x = int.from_bytes(bytes([lo, lo+1]), 'little', signed=True)
+            s = (0xfecba980 >> (i//2%8*4)) & 15 if fmt else 0
+            y = (abs(x)+(1<<s)//2) >> s
+            limit = 1 << (bits-1)
+            expected.append(max(-limit, min(limit-1, -y if x < 0 else y)))
+        assert iq == list(zip(expected[::2], expected[1::2]))
+    with pytest.raises(ValueError):
+        decode_spec7(raw[:-1])
+    for idx in (0, 2, 56, 60, 64, 78):
+        broken = bytearray(raw)
+        broken[idx] ^= 1
+        with pytest.raises(ValueError):
+            decode_spec7(broken)
+    # Mark a single transition at a 160 MS/s working point.
+    updated = bytearray(raw)
+    struct.pack_into('<I', updated, 92, 160000000)
+    for j in range(1, len(slots)):
+        struct.pack_into('<I', updated, 128*(1+j)+36, 160000000)
+    if fmt:
+        struct.pack_into('<I', updated, 256+8*8, 2)
+    for j, (h, _) in enumerate(decode_spec7(updated)):
+        assert h.sample0 == (1 << 37) + 8192*j
+        assert h.correction_flags == (2 if j == 1 else 1)

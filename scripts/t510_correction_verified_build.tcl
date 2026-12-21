@@ -384,7 +384,7 @@ proc ::t510_correction_build::start {output proof_dir vivado_dir {jobs_arg 8} {r
     if {$profile eq "qualification"} {set plan "real-XFFT-unity -> official-model -> $plan"}
     if {[file exists [file join $root config t510 current_build.json]]} {
         if {$profile eq "iteration"} {set science_plan FPGA-science-numerical-and-complete-source-gates} else {set science_plan three-component-science-and-complete-source-gates}
-        set plan "$science_plan -> independent-v6-RTL -> $plan"
+        set plan "$science_plan -> independent-SPEC7-RTL -> $plan"
     }
     if {$run_digital} {
         if {$profile eq "iteration"} {set loader stream-PFB-table} else {set loader per-word-AXI-PFB-table}

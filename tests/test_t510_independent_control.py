@@ -10,6 +10,12 @@ class Control:
     def write(self,a,v):
         if self.fail_at is not None and len(self.writes)==self.fail_at:raise OSError('lost MMIO transaction')
         self.writes.append((a,v));base=a&~255;offset=a&255
+        if a==0xd10c:
+            self.reg[a]^=4
+            if v==1:
+                self.reg[0xd110]=self.read(0xd104)
+                self.reg[0xd114]=self.read(0xd108)
+            return
         if a==INPUT_BASE:
             self.reg[INPUT_BASE]=v;self.reg[INPUT_BASE+8]=v
             return
@@ -40,6 +46,8 @@ class Control:
 
 def setup():
     c=Control()
+    from python.t510_spec_quant import BASE as q, MAGIC as magic
+    c.reg.update({q:magic,q+12:2})
     from python.t510_session import MAGIC
     for kind,b in BASE.items():c.reg[b+36]=MAGIC[kind]
     c.reg.update({INPUT_BASE+36:0x494e5032,INPUT_BASE+12:1,TIME_BASE+12:0x54494d32})
@@ -186,7 +194,7 @@ def test_receiver_input_configuration_is_durable_and_has_no_source_write(tmp_pat
     assert result['receiver_configuration']['applied'] and not result['receiver_configuration']['tai_mapping_qualified']
     writes=list(core.ctrl.writes)
     assert writes[0]==(TIME_BASE+4,2) and writes[-1]==(TIME_BASE+4,1)
-    assert all((a&~255) in (TIME_BASE,INPUT_BASE) for a,v in writes)
+    assert all((a&~255) in (TIME_BASE,INPUT_BASE,0xd100) for a,v in writes)
     assert result['receiver_configuration']['time_context']['anchor_sample0']=='9223372036854775820'
     assert execute(core,path,'receiver','configure',body)==result
     assert core.ctrl.writes==writes
@@ -208,7 +216,7 @@ def test_receiver_unknown_configuration_write_is_not_replayed(tmp_path):
     assert receiver_configuration(core)['input_kind']=='dac_loopback'
     with pytest.raises(RuntimeError,match='unknown'):
         execute(core,path,'receiver','configure',body)
-    assert core.ctrl.writes==[(TIME_BASE+4,2),(INPUT_BASE,1)]
+    assert core.ctrl.writes==[(TIME_BASE+4,2),(0xd104,0),(0xd108,0),(0xd10c,1),(INPUT_BASE,1)]
 
 def test_pps_snapshot_has_precise_identity_but_does_not_claim_utc_qualification():
     core=setup();core.ctrl.reg.update({PPS_BASE+36:0x50505332,PPS_BASE:14,PPS_BASE+8:17,PPS_BASE+12:0x80000000,
@@ -498,7 +506,8 @@ def test_spec_quantization_fenced_commit_and_replay(tmp_path,bits,fmt):
     path=tmp_path/'receiver.json'
     result=execute(core,path,'receiver','configure',body)
     actual=result['receiver_configuration']['spec_quantization']
-    assert actual['bits']==bits and actual['payload_bytes']==8192>>fmt
+    assert actual['bits']==bits and actual['payload_bytes']==8192
+    assert actual['spectra_per_packet']==1<<fmt
     assert c.reg[q+20]==(0x76543210 if fmt else 0)
     before=c.writes.copy()
     assert execute(core,path,'receiver','configure',body)==result and c.writes==before
@@ -508,6 +517,7 @@ def test_spec_quantization_fenced_commit_and_replay(tmp_path,bits,fmt):
 @pytest.mark.parametrize('bits,shifts', [(8,[0]*8),(16,[1]*8),(4,[True]*8),(4,[16]*8),(4,[0]*7),(12,[0]*8)])
 def test_spec_reject_legacy_or_bad_shift_before_write(tmp_path,bits,shifts):
     core=setup()
+    core.ctrl.reg[0xd100]=0x53515131
     body=configuration_request('external','relative')
     body['spec_quantization']=dict(bits=bits,shift_bits=shifts)
     with pytest.raises(ValueError):

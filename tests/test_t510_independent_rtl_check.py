@@ -8,7 +8,7 @@ def test_checksum_subtest_does_not_hide_packetizer_assertion():
            '[18519000] CHECK FAILED: v6 receiver session\n'
            'Error: v6 receiver session\n')
     with pytest.raises(RuntimeError, match='simulation error'):
-        validate_simulation_log('tb_spec_udp_cmac512_v6', log)
+        validate_simulation_log('tb_spec_udp_cmac512_v7', log)
 
 
 @pytest.mark.parametrize('top', COMPLETION_MARKERS)
@@ -20,7 +20,7 @@ def test_only_matching_completion_marker_accepts_test(top):
 
 def test_v5_completion_cannot_complete_v6_and_fatal_overrides_pass():
     with pytest.raises(RuntimeError, match='completion marker'):
-        validate_simulation_log('tb_spec_udp_cmac512_v6', '[20937000] PASS: tb_spec_udp_cmac512\n')
+        validate_simulation_log('tb_spec_udp_cmac512_v7', '[20937000] PASS: tb_spec_udp_cmac512\n')
     with pytest.raises(RuntimeError, match='simulation error'):
         validate_simulation_log('tb_spec_udp_cmac512', 'Fatal: broken FIFO\n[20937000] PASS: tb_spec_udp_cmac512\n')
 

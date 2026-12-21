@@ -1,7 +1,14 @@
 `include "tb_common.svh"
 
-module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
-    localparam integer BYTES=8192>>FMT;
+module tb_spec_udp_cmac512_v7 #(parameter integer FMT=0);
+    initial begin
+        #1500000;
+        $fatal(1,"packetizer test timeout");
+    end
+    logic slow_rate=0;
+    wire [223:0] stats;
+    integer vector_fd;
+    localparam integer BYTES=8192, NT=1<<FMT, EXT=128*(NT-1);
     localparam [31:0] SHIFTS=32'hfecba980;
     wire [511:0] clips_out;
     function automatic integer expected(input integer offset);
@@ -20,7 +27,7 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
 
     localparam integer N_ENDPOINTS = 24;
     localparam integer N_SPEC_ROUTES = 16;
-    localparam integer FRAME_BEATS = 5+BYTES/64;
+    localparam integer FRAME_BEATS = 5+2*(NT-1)+BYTES/64;
     localparam integer CAPTURE_PACKETS = 16;
     localparam integer CAPTURE_BEATS = FRAME_BEATS * CAPTURE_PACKETS;
     localparam logic [63:0] SYNC_GENERATION = 64'h0123_4567_89ab_cdef;
@@ -133,7 +140,7 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         begin
             make_payload = 1024'd0;
             for (byte_idx = 0; byte_idx < 128; byte_idx = byte_idx + 1) begin
-                payload_byte_idx = (packet_idx * 8192) + (beat_idx * 128) + byte_idx;
+                payload_byte_idx = ((packet_idx%16+packet_idx/16)*32) + (beat_idx * 128) + byte_idx;
                 make_payload[byte_idx*8 +: 8] = payload_byte_idx[7:0];
             end
         end
@@ -159,10 +166,10 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         integer beat_idx;
         begin
             @(negedge s_clk);
-            spec_chan0 = packet_idx * 32'd256;
+            spec_chan0 = (packet_idx%16)*256;
             for (beat_idx = 0; beat_idx < 64; beat_idx = beat_idx + 1) begin
                 s_tdata = make_payload(packet_idx, beat_idx);
-                s_sample0 = SAMPLE0_BASE + packet_idx * 64'd16384;
+                s_sample0 = SAMPLE0_BASE + (packet_idx/16)*(slow_rate ? 64'd8192 : 64'd4096);
                 s_tvalid = 1'b1;
                 do begin
                     @(posedge s_clk);
@@ -173,7 +180,7 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         end
     endtask
 
-    task automatic send_payload_packets_contiguous;
+    task automatic send_payload_packets_contiguous(input integer groups);
         integer packet_idx;
         integer beat_idx;
         integer previous_accept_cycle;
@@ -188,11 +195,11 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
                 @(negedge s_clk);
             end
             s_tvalid = 1'b1;
-            for (packet_idx = 0; packet_idx < CAPTURE_PACKETS; packet_idx = packet_idx + 1) begin
-                spec_chan0 = packet_idx * 32'd256;
+            for (packet_idx = 0; packet_idx < groups*NT*CAPTURE_PACKETS; packet_idx = packet_idx + 1) begin
+                spec_chan0 = (packet_idx%16)*256;
                 for (beat_idx = 0; beat_idx < 64; beat_idx = beat_idx + 1) begin
                     s_tdata = make_payload(packet_idx, beat_idx);
-                    s_sample0 = SAMPLE0_BASE + packet_idx * 64'd16384;
+                    s_sample0 = SAMPLE0_BASE + (packet_idx/16)*(slow_rate ? 64'd8192 : 64'd4096);
                     do begin
                         @(posedge s_clk);
                     end while (!s_tready);
@@ -210,7 +217,6 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
 
     spec_udp_cmac512 #(
         .DATA_W(1024),
-        .HEADER_VERSION(6),
         .N_ENDPOINTS(N_ENDPOINTS),
         .N_SPEC_ROUTES(N_SPEC_ROUTES),
         .DATA_FIFO_DEPTH(512),
@@ -219,7 +225,7 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         .TOKEN_COUNT_W(7)
     ) dut (
         .independent_extra({64'h0000010200000001,64'hffffffffffffffff,64'd0,64'd0,64'd0,SAMPLE0_BASE,64'd7,64'd20}),
-        .correction_extra({64'd44,64'd33,64'hffffffffffffffff,64'd4096,32'd1,32'h12345678,64'd4096,64'd22,64'd7}),
+        .correction_extra({64'd44,64'd33,64'hffffffffffffffff,64'd4096,32'd1,32'h12345678,64'd4096,64'd22,(64'd7+((s_sample0-SAMPLE0_BASE)>>12))}),
         .s_clk(s_clk),
         .s_rst_n(s_rst_n),
         .s_clear(s_clear),
@@ -244,7 +250,8 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         .spec_nchan(16'd4096),
         .spec_taps(16'd0),
         .spec_fft_shift(16'h00ff),
-        .spec_sample_rate_hz(32'd100_000_000),
+        .integrity_new_observation(1'b0),.aggregation_stats(stats),
+        .spec_sample_rate_hz(slow_rate ? 32'd160_000_000 : 32'd320_000_000),
         .spec_status_flags(32'h0000_0100),
         .chan_split(32'd2048),
         .src_mac(SRC_MAC),
@@ -298,6 +305,13 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
             last_count <= 0;
             last_index <= -1;
         end else if (m_tvalid && m_tready) begin
+            // Ethernet + IPv4 + UDP prefix is 42 bytes. Word 5 and the
+            // high half of word 6 are in the second accepted CMAC beat.
+            if (!slow_rate && out_count % FRAME_BEATS == 1) begin
+                if (m_tdata[18*8+:64] !== 64'(last_count) ||
+                    m_tdata[30*8+:32] !== last_count)
+                    $fatal(1,"non-contiguous physical packet %0d",last_count);
+            end
             if (out_count < CAPTURE_BEATS) begin
                 captured[out_count] <= m_tdata;
                 captured_keep[out_count] <= m_tkeep;
@@ -334,9 +348,10 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         repeat (8) @(posedge s_clk);
 
         random_m_backpressure = 1'b1;
-        send_payload_packets_contiguous();
+        send_payload_packets_contiguous(1);
 
-        while (last_count < CAPTURE_PACKETS) begin
+        repeat (24000) begin
+            if (last_count >= CAPTURE_PACKETS) break;
             @(posedge m_clk);
         end
 
@@ -345,6 +360,11 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         `TB_CHECK_EQ(captured_keep[FRAME_BEATS-1], 64'h0000_03ff_ffff_ffff, "SPEC tail tkeep");
         `TB_CHECK_EQ(captured_last[FRAME_BEATS-1], 1'b1, "SPEC first frame tlast");
 
+        $display("validated initial SPEC7 group, fmt=%d", FMT);
+        vector_fd=$fopen($sformatf("spec7-iq%0d.bin",16>>FMT),"wb");
+        for(integer k=0;k<8448+EXT;k++)
+            $fwrite(vector_fd,"%c",frame_byte_at(0,k+42));
+        $fclose(vector_fd);
         // Exercise independent, nonzero time and sync fields on every block.
         // Checking the actual wire bytes catches overlapping internal token
         // fields even when their matching getter uses the same wrong offset.
@@ -376,15 +396,17 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
                 check_frame_byte(packet,282+byte_index,8'hff,"v6 source deadline");
                 check_frame_byte(packet,290+byte_index,(64'h0000010200000001>>(byte_index*8)),"v6 quality");
             end
-            check_frame_byte(packet,102,8'd1,"SPEC time_count intact");
+            check_frame_byte(packet,102,NT,"SPEC time_count intact");
             check_frame_byte(packet,103,8'd0,"SPEC time_count high intact");
-            for(integer n=0;n<2048;n++) begin
+            for(integer j=1;j<NT;j++)
+                check_frame_byte(packet,298+(j-1)*128+40,7+j,"independent model");
+            for(integer n=0;n<2048*NT;n++) begin
                 if(FMT==0) begin
-                    for(integer z=0;z<4;z++) check_frame_byte(packet,298+n*4+z,n*4+z,"IQ16");
+                    for(integer z=0;z<4;z++) check_frame_byte(packet,298+EXT+n*4+z,n*4+z+32*packet,"IQ16");
                 end else if(FMT==1) begin
-                    check_frame_byte(packet,298+n*2,expected(n*4),"I8");
-                    check_frame_byte(packet,299+n*2,expected(n*4+2),"Q8");
-                end else check_frame_byte(packet,298+n,(expected(n*4)&15)|(expected(n*4+2)<<4),"IQ4");
+                    check_frame_byte(packet,298+EXT+n*2,expected(n*4+32*(packet+(n/2048))),"I8");
+                    check_frame_byte(packet,299+EXT+n*2,expected(n*4+2+32*(packet+(n/2048))),"Q8");
+                end else check_frame_byte(packet,298+EXT+n,(expected(n*4+32*(packet+(n/2048)))&15)|(expected(n*4+2+32*(packet+(n/2048)))<<4),"IQ4");
             end
             if(FMT!=0) begin
                 check_frame_byte(packet,132,1,"scale mode");
@@ -400,7 +422,7 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
                 for(integer z=14;z<34;z+=2) sum=sum+{first[8*z+:8],first[8*z+8+:8]};
                 sum=(sum&65535)+(sum>>16);
                 if(((sum&65535)+(sum>>16))!=65535) begin for(integer k=14;k<34;k++) $display("%d %x",k,frame_byte_at(packet,k)); $fatal(1,"IP checksum packet %d sum %h",packet,sum); end
-                if({first[304+:8],first[312+:8]}!=264+BYTES) $fatal(1,"UDP length");
+                if({first[304+:8],first[312+:8]}!=264+EXT+BYTES) $fatal(1,"UDP length");
             end
         end
 
@@ -413,14 +435,14 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         check_frame_byte(15, 36, 8'h10, "SPEC packet15 dst port high");
         check_frame_byte(15, 37, 8'he3, "SPEC packet15 dst port low");
 
-        check_frame_byte(0, 42, 8'h00, "SPEC T510 header bytes low");
-        check_frame_byte(0, 44, 8'h06, "SPEC T510 version low");
+        check_frame_byte(0, 42, EXT&255, "SPEC T510 header bytes low");
+        check_frame_byte(0, 44, 8'h07, "SPEC T510 version low");
         check_frame_byte(0, 46, 8'h30, "SPEC T510 magic byte0");
         check_frame_byte(0, 49, 8'h54, "SPEC T510 magic byte3");
         check_frame_byte(0, 56, 8'hbb, "SPEC board byte");
         check_frame_byte(0, 98, FMT, "SPEC quant low");
         check_frame_byte(0, 100, 8'h08, "SPEC ninput low");
-        check_frame_byte(0, 102, 8'h01, "SPEC time_count low");
+        check_frame_byte(0, 102, NT, "SPEC time_count low");
         check_frame_byte(0, 104, 8'h00, "SPEC chan_count low");
         check_frame_byte(0, 105, 8'h01, "SPEC chan_count high");
         check_frame_byte(0, 106, 8'h00, "SPEC payload bytes byte0");
@@ -446,9 +468,9 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         if(FMT==0) check_frame_byte(0, 298 + 8191, 8'hff, "SPEC payload final byte");
 
         `TB_CHECK_EQ(packet_count, 32'd16, "SPEC packet_count");
-        `TB_CHECK_EQ(udp_byte_count, 16*(256+BYTES), "SPEC UDP byte count");
+        `TB_CHECK_EQ(udp_byte_count, 16*(256+EXT+BYTES), "SPEC UDP byte count");
         `TB_CHECK_EQ(frame_built_count, 32'd16, "SPEC frame built count");
-        `TB_CHECK_EQ(frame_byte_count, 16*(298+BYTES), "SPEC frame byte count");
+        `TB_CHECK_EQ(frame_byte_count, 16*(298+EXT+BYTES), "SPEC frame byte count");
         `TB_CHECK_EQ(frame_dropped_count, 32'd0, "SPEC no frame drops");
         `TB_CHECK_EQ(route_miss_count, 32'd0, "SPEC no route miss");
         `TB_CHECK_EQ(route_error_count, 32'd0, "SPEC no route error");
@@ -462,19 +484,26 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
             `TB_CHECK_EQ(spec_route_hit_count_vec[idx*32 +: 32], (idx < CAPTURE_PACKETS) ? 32'd1 : 32'd0, "SPEC route hit count");
         end
         `TB_CHECK_EQ(output_frame_count, 32'd16, "SPEC output frame count");
-        `TB_CHECK_EQ(contiguous_accept_count, CAPTURE_PACKETS * 64, "SPEC contiguous accepted input beat count");
+        `TB_CHECK_EQ(contiguous_accept_count, NT*CAPTURE_PACKETS * 64, "SPEC contiguous accepted input beat count");
         `TB_CHECK_EQ(backpressure_cycles, 32'd0, "SPEC continuous input has no packet-boundary backpressure");
         `TB_CHECK(m_stall_cycles > 0, "SPEC output exercises randomized downstream backpressure");
 
-        if(FMT!=0 && clips_out[63:0]!==4096) $fatal(1,"ADC0 counter");
+        if(FMT!=0 && clips_out[63:0]!==4096*NT) $fatal(1,"ADC0 counter");
         if(clips_out[511:448]!==0) $fatal(1,"ADC7 counter");
+        if(FMT!=0) begin
+            send_payload_packets_contiguous(3);
+            wait(last_count==64);
+            `TB_CHECK_EQ(packet_count,64,"consecutive groups")
+            `TB_CHECK_EQ(backpressure_cycles,0,"bank switch at full input rate")
+            `TB_CHECK_EQ(stats[4],0,"group integrity")
+        end
         // Clear an actively selected, incomplete SPEC frame and prove that a
         // new frame can cross both domains immediately afterwards.
         random_m_backpressure = 1'b0;
         force_m_stall = 1'b1;
         restart_out_before = out_count;
         restart_last_before = last_count;
-        send_payload_packet(0);
+        if(FMT==0) send_payload_packet(0); else send_payload_packets_contiguous(1);
         wait (m_tvalid);
         @(negedge m_clk);
         force_m_stall = 1'b0;
@@ -496,20 +525,34 @@ module tb_spec_udp_cmac512_v6 #(parameter integer FMT=0);
         repeat (8) @(posedge s_clk);
         force_m_stall = 1'b0;
 
-        send_payload_packet(1);
+        slow_rate=1;
+        if(FMT==0) send_payload_packet(1); else send_payload_packets_contiguous(1);
         restart_timeout = 0;
         while ((last_count < restart_last_before + 1) && (restart_timeout < 30000)) begin
             @(posedge m_clk);
             restart_timeout = restart_timeout + 1;
         end
         `TB_CHECK_EQ(last_count, restart_last_before + 1, "SPEC emits a complete frame after runtime clear");
-        `TB_CHECK_EQ(packet_count, 32'd1, "SPEC packet counter restarts after clear");
+        `TB_CHECK_EQ(packet_count, 1, "SPEC packet counter restarts after clear");
         `TB_CHECK_EQ(output_frame_count, 32'd1, "SPEC output frame counter restarts after clear");
         `TB_CHECK(!fifo_full, "SPEC FIFO is not left full after clear/restart");
 
+        if(FMT!=0) begin
+            wait(last_count==restart_last_before+16);
+            for(integer k=0;k<(NT-1)*16;k++) send_payload_packet(k);
+            @(negedge s_clk);s_clear=1;
+            @(negedge s_clk);s_clear=0;
+            repeat(10) @(posedge s_clk);
+            `TB_CHECK_EQ(stats[97:96],NT-1,"discard incomplete group")
+            send_payload_packet(0);
+            send_payload_packet(2);
+            repeat(10) @(posedge s_clk);
+            `TB_CHECK_EQ(stats[4],1,"missing block must stop aggregation")
+            `TB_CHECK_EQ(stats[223:192],1,"latched aggregation error")
+        end
         if(FMT==1) `TB_PASS("tb_spec_iq8")
         else if(FMT==2) `TB_PASS("tb_spec_iq4")
-        else `TB_PASS("tb_spec_udp_cmac512_v6")
+        else `TB_PASS("tb_spec_udp_cmac512_v7")
     end
 
 endmodule

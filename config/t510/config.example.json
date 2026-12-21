@@ -11,7 +11,7 @@
     {
       "id": "fengine-current",
       "path": "/opt/t510-agent/current/overlay/t510_fengine.bit",
-      "sha256": "e92596aff9703a470272116d502bc8611efeec476cda1032284191ab1df03b2d",
+      "sha256": "913dbd7c40eee6070934ff199fffc79da0948324eef5a489c3788906cdb3e842",
       "core_version": "0x0001003a",
       "mts_qualifications": {
         "onboard_tcxo": {

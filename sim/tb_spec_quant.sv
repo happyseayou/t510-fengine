@@ -10,7 +10,7 @@ module tb_spec_quant;
     wire [1:0] format;
     logic [511:0] counts;
     spec_quant_control regs(ctrl,rst_n,clk,rst_n,wr,allowed,!allowed,addr,addr,
-                            4'hf,data,readback,counts,applied,format);
+                            4'hf,data,readback,{224'd0,counts},applied,format);
     task automatic write(input [7:0] a,input [31:0] d);
         @(negedge ctrl);addr=a;data=d;wr=1;
         @(negedge ctrl);wr=0;

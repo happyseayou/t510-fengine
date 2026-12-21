@@ -262,7 +262,7 @@ def preflight(vivado, proof, profile='iteration', reset_clock='paused',reuse_ver
     candidate_path=ROOT/'config/t510/current_build.json'
     candidate=json.loads(candidate_path.read_text()) if candidate_path.exists() else None
     if candidate is not None:
-        if (candidate.get('target_core_version'),candidate.get('spec_header_version'),candidate.get('spec_header_bytes')) not in {('0x00010039',5,192),('0x0001003a',6,256)}:
+        if (candidate.get('target_core_version'),candidate.get('spec_header_version'),candidate.get('spec_header_bytes')) not in {('0x00010039',5,192),('0x0001003a',7,256)}:
             raise ValueError('wrong current science candidate identity')
         target_core=candidate['target_core_version']
     else:
@@ -431,11 +431,11 @@ def run(vivado, proof, output, run_digital=False, profile='iteration', reset_clo
                 raise RuntimeError('science gate failed; see science/queue-state.json')
             unchanged()
         if ready.get('core_version')=='0x0001003a':
-            save(phase='independent-v6-rtl')
+            save(phase='independent-spec7-rtl')
             with (output/'independent-driver.log').open('w') as log:
                 checked=subprocess.run([sys.executable,str(ROOT/'scripts/t510_independent_rtl_check.py'),
                     '--suite','all','--output',str(output/'independent')],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
-            if checked.returncode:raise RuntimeError('independent v6 gate failed; see independent/result.json')
+            if checked.returncode:raise RuntimeError('independent SPEC7 gate failed; see independent/result.json')
             unchanged()
         vendor=output/'vendor-cmodel';vendor.mkdir()
         archive=vivado/'data/ip/xilinx/xfft_v9_1/cmodel/xfft_v9_1_bitacc_cmodel_lin64.zip'

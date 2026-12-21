@@ -2,7 +2,6 @@
 
 module spec_udp_cmac512 #(
     parameter integer DATA_W             = 1024,
-    parameter integer HEADER_VERSION     = 5,
     parameter integer N_ENDPOINTS        = 72,
     parameter integer N_SPEC_ROUTES      = 64,
     parameter integer DATA_FIFO_DEPTH    = 256,
@@ -17,6 +16,7 @@ module spec_udp_cmac512 #(
     input  wire                         s_clear,
     input wire integrity_new_observation,
     output wire [511:0] integrity_record,
+    output wire [223:0] aggregation_stats,
     input  wire                         enable,
     input  wire                         drop_on_route_miss,
     input  wire [15:0]                  board_id,
@@ -92,7 +92,7 @@ module spec_udp_cmac512 #(
 
     localparam integer PAYLOAD_BEATS       = 64;
     localparam integer PAYLOAD_BYTES       = 8192;
-    localparam integer T510_HEADER_BYTES   = HEADER_VERSION==6 ? 256 : 192;
+    localparam integer T510_HEADER_BYTES   = 256;
     localparam integer UDP_PAYLOAD_BYTES   = T510_HEADER_BYTES + PAYLOAD_BYTES;
     localparam integer UDP_HEADER_BYTES    = 8;
     localparam integer IPV4_HEADER_BYTES   = 20;
@@ -121,7 +121,7 @@ module spec_udp_cmac512 #(
     localparam [15:0] STREAM_SPEC          = 16'd0;
     localparam [15:0] PRODUCT_FENGINE_IQ16 = 16'hf101;
     localparam [15:0] LOCAL_NINPUT         = 16'd8;
-    localparam integer TOKEN_W             = HEADER_VERSION==6 ? 2112 : 1600;
+    localparam integer TOKEN_W             = 2112;
 
     localparam integer TOK_SAMPLE0_LSB     = 0;
     localparam integer TOK_UNIX_LSB        = 64;
@@ -205,12 +205,14 @@ module spec_udp_cmac512 #(
     wire         route_miss_comb = !route_found_comb;
     wire         route_error_comb = route_found_comb && !route_endpoint_enabled_comb;
     wire         route_stage_ready;
+    logic [3:0] input_block;
+    logic [1:0] input_slot;
 
     wire packet_time_mismatch=s_axis_sample0!=packet_sample0;
     wire packet_identity_mismatch=
         {correction_extra[511:256],correction_extra[223:0]}!=
             {packet_correction[511:256],packet_correction[223:0]} ||
-        (HEADER_VERSION==6 && independent_extra!=packet_independent);
+        (independent_extra!=packet_independent);
     wire packet_channel_mismatch=spec_chan0!=packet_chan0 ||
         spec_chan_count!=packet_chan_count || spec_time_count!=packet_time_count;
     wire packet_integrity_event=s_fire && !s_clear && enable && s_state==S_CAPTURE &&
@@ -222,7 +224,7 @@ module spec_udp_cmac512 #(
         .cause(packet_time_mismatch ? 8'd1 : packet_identity_mismatch ? 8'd6 : 8'd7),
         .previous_time(packet_sample0),.expected_time(packet_sample0),.actual_time(s_axis_sample0),
         .detail({packet_chan0[15:0],capture_idx}),.model_id(packet_correction[63:0]),
-        .receive_session_id(HEADER_VERSION==6 ? packet_independent[63:0] : 64'd0),
+        .receive_session_id(packet_independent[63:0]),
         .sync_generation(sync_generation),.fault(packet_integrity_fault),.record(integrity_record));
 
     wire         fifo_rst;
@@ -288,14 +290,13 @@ module spec_udp_cmac512 #(
     // Unused descriptor bits 816..825 carry clip mask and compression mode.
     wire [1:0] fmt = spec_quant[33:32];
     wire compress = |fmt;
-    wire [31:0] reduction = fmt==2 ? 6144 : fmt==1 ? 4096 : 0;
-    function automatic [15:0] saved_bytes(input [TOKEN_W-1:0] t);
-        saved_bytes=t[825] ? 16'd6144 : t[824] ? 16'd4096 : 16'd0;
+    function automatic [15:0] extension_size(input [TOKEN_W-1:0] t);
+        extension_size=t[825] ? 384 : t[824] ? 128 : 0;
     endfunction
     logic [7:0] last_index, prefetch_limit;
     always_ff @(posedge m_clk) if(m_state==M_SUM) begin
-        last_index<=token_stage[825] ? 36 : token_stage[824] ? 68 : FRAME_BEATS-1;
-        prefetch_limit<=token_stage[825] ? 14 : token_stage[824] ? 30 : PAYLOAD_LAST_PREFETCH_BASE;
+        last_index<=token_stage[825] ? 138 : token_stage[824] ? 134 : FRAME_BEATS-1;
+        prefetch_limit<=token_stage[825] ? 65 : token_stage[824] ? 63 : PAYLOAD_LAST_PREFETCH_BASE;
     end
     wire data_nearly_full;
     wire          m_send_last = (m_out_beat == last_index);
@@ -414,6 +415,177 @@ module spec_udp_cmac512 #(
         end
     end
 
+    // prog_full reserves ten words for the four pipeline cycles. Complete
+    // packets are 64 input beats apart, so only one descriptor can be pending.
+    wire [1023:0] compressed_word;
+    wire emit_word, finish_packet;
+    wire [7:0] clip_mask;
+    logic [TOKEN_W-1:0] pending_token;
+    always_ff @(posedge s_clk) if(token_wr_en) pending_token<=token_din[TOKEN_W-1:0];
+    spec_quant_pack packer(s_clk,!wr_permission || s_clear || fifo_rst,
+        !s_rst_n || integrity_new_observation, data_wr_en && compress, token_wr_en && compress,
+        fmt[1],spec_quant[31:0],s_axis_tdata,compressed_word,emit_word,finish_packet,clip_mask,spec_clips);
+    wire [TOKEN_W-1:0] compressed_token={pending_token[TOKEN_W-1:824],
+        compress ? clip_mask : 8'd0,pending_token[815:0]};
+
+    // Two complete 16-block groups. Reserve the next bank at input TLAST,
+    // publish only after the last compressed word and clip mask arrive.
+    (* ram_style="ultra" *) logic [1023:0] spectra [0:2047];
+    (* ram_style="block" *) logic [2111:0] bases [0:31];
+    (* ram_style="block" *) logic [1023:0] extensions [0:127];
+    logic [1:0] occupied;
+    logic bank, reader, reserved_bank, fault;
+    logic [3:0] block_in, block_out;
+    logic [1:0] slot;
+    logic [4:0] offset_in;
+    logic [6:0] position;
+    logic [9:0] cooldown;
+    logic reading;
+    logic [63:0] expected_sample;
+    logic [2111:0] group_identity, base_read;
+    wire [2111:0] ct = 2112'(compressed_token);
+    wire [1:0] extra = fmt==2 ? 3 : 1;
+    wire [5:0] offset = fmt==2 ? {slot,offset_in[3:0]} : {slot[0],offset_in};
+    wire end_group = finish_packet && block_in==15 && slot==extra;
+    wire [63:0] stride = spec_sample_rate_hz==160000000 ? 8192 : 4096;
+    wire group_bad = finish_packet && (
+        ct[288+:32]!={20'd0,block_in,8'd0} ||
+        ((block_in!=0 || slot!=0) && (
+        ct[63:0]!=expected_sample ||
+        ct[1600+:320]!=group_identity[1600+:320] ||
+        ct[832+:192]!=group_identity[832+:192] ||
+        ct[1056+:32]!=group_identity[1056+:32] ||
+        ct[416+:32]!=group_identity[416+:32] ||
+        ct[544+:32]!=group_identity[544+:32] || ct[825:824]!=group_identity[825:824] ||
+        ct[352+:16]!=group_identity[352+:16])));
+    wire agg_clear = !s_rst_n || !wr_permission || s_clear || fifo_rst;
+    wire launch = !reading && cooldown==0 && occupied[reader] &&
+        data_wr_data_count<=DATA_FIFO_DEPTH-72 && !token_fifo_full && wr_permission;
+    wire [6:0] data_pos = position-extra;
+    wire is_desc = position<extra;
+    wire final_read = reading && data_pos==63;
+    logic [1023:0] ram_q,ram_pipe,desc_q,desc_pipe;
+    logic [1:0] desc_sel,valid_pipe,end_pipe;
+    wire [1023:0] agg_data = desc_sel[1] ? desc_pipe : ram_pipe;
+    wire agg_write = valid_pipe[1] && !agg_clear;
+    wire agg_commit = end_pipe[1] && agg_write;
+    // IQ16 data bypasses aggregation. Pass its metadata through the same
+    // synchronous RAM as T0 to avoid a 2112-bit mux at the CDC write port.
+    // One cycle to store pending_token, one to read, one to publish.
+    // Token credit is reserved on the last input beat. The next packet
+    // cannot use that credit for another 64 accepted input beats.
+    logic [2:0] direct_pipe;
+    always_ff @(posedge s_clk)
+        if(agg_clear) direct_pipe<=0;
+        else direct_pipe<={direct_pipe[1:0],token_wr_en && !compress};
+    wire [2111:0] outgoing = {base_read[2111:288],seq_no,frame_id,base_read[191:0]};
+    wire commit_packet = agg_commit || (direct_pipe[2] && !agg_clear);
+    wire [5:0] commit_route = outgoing[808+:6];
+    wire [63:0] dyn1=t510_word_from_token(compressed_token,1);
+    wire [63:0] dyn15=t510_word_from_token(compressed_token,15);
+    wire [1023:0] descriptor={
+        t510_word_from_token(compressed_token,31),t510_word_from_token(compressed_token,30),
+        t510_word_from_token(compressed_token,29),t510_word_from_token(compressed_token,23),
+        t510_word_from_token(compressed_token,22),t510_word_from_token(compressed_token,21),
+        t510_word_from_token(compressed_token,20),t510_word_from_token(compressed_token,19),
+        t510_word_from_token(compressed_token,18),t510_word_from_token(compressed_token,17),
+        t510_word_from_token(compressed_token,16),t510_word_from_token(compressed_token,11),
+        t510_word_from_token(compressed_token,10),t510_word_from_token(compressed_token,3),
+        t510_word_from_token(compressed_token,2),dyn15[31:0],dyn1[31:0]};
+    always_ff @(posedge s_clk) begin
+        if(emit_word && !agg_clear && !occupied[bank])
+            spectra[{bank,block_in,offset}]<=compressed_word;
+        ram_q<=spectra[{reader,block_out,data_pos[5:0]}];
+        ram_pipe<=ram_q;
+        // For direct packets bank, reader and both indices remain zero.
+        if(!agg_clear && (direct_pipe[0] || (finish_packet && slot==0)))
+            bases[{bank,block_in}]<=ct;
+        if(launch || direct_pipe[1])
+            base_read<=bases[{reader,block_out}];
+        if(finish_packet && !agg_clear && slot!=0)
+            extensions[{bank,block_in,slot}]<=descriptor;
+        desc_q<=extensions[{reader,block_out,position[1:0]+2'd1}];
+        desc_pipe<=desc_q;
+    end
+    logic [31:0] packets_total, spectra_total, stopped, discarded, clears, errors_total;
+    logic [1:0] peak;
+    wire [1:0] used={1'b0,occupied[0]}+occupied[1];
+    logic clearing;
+    // Include a complete group still traversing the quantizer at STOP.
+    logic [5:0] pending_blocks;
+    wire group_accepted = compress && token_wr_en && input_block==15 && input_slot==extra;
+    assign aggregation_stats={errors_total,clears,discarded,stopped,spectra_total,packets_total,
+        27'd0,fault,peak,used};
+    always_ff @(posedge s_clk) begin
+        clearing<=agg_clear;
+        if(!s_rst_n || integrity_new_observation) begin
+            packets_total<=0;spectra_total<=0;stopped<=0;discarded<=0;clears<=0;peak<=0;errors_total<=0;
+        end else if(agg_clear) begin
+            if(!clearing) begin
+                stopped<={21'd0,(s_state==S_CAPTURE || input_block!=0),4'd0,input_block, input_slot};
+                discarded<=pending_blocks+(|direct_pipe);
+                clears<=clears+1;
+            end
+        end else begin
+            if(used>peak) peak<=used;
+            if(commit_packet) packets_total<=packets_total+1;
+            if(token_wr_en && input_block==15) spectra_total<=spectra_total+1;
+            if(!fault && group_bad) errors_total<=errors_total+1;
+        end
+    end
+    always_ff @(posedge s_clk) begin
+        if(agg_clear) begin
+            pending_blocks<=0;
+            occupied<=0; bank<=0;reader<=0;reserved_bank<=0;fault<=0;
+            block_in<=0;slot<=0;offset_in<=0;block_out<=0;position<=0;
+            input_block<=0;input_slot<=0;
+            reading<=0;cooldown<=0;valid_pipe<=0;end_pipe<=0;desc_sel<=0;
+        end else begin
+            pending_blocks<=pending_blocks+(group_accepted ? 6'd16 : 6'd0)-agg_commit;
+            if(token_wr_en) begin
+                input_block<=input_block+1;
+                if(input_block==15 && compress) begin
+                    input_slot<=input_slot+1;
+                    if(input_slot==extra) begin
+                        input_slot<=0;
+                        reserved_bank<=!reserved_bank;
+                    end
+                end
+            end
+            if(emit_word) offset_in<=offset_in+1;
+            if(finish_packet) begin
+                offset_in<=0;
+                block_in<=block_in+1;
+                expected_sample<=ct[63:0]+(block_in==15 ? stride : 0);
+                if(block_in==0 && slot==0) group_identity<=ct;
+                if(block_in==15) slot<=slot+1;
+                if(group_bad) fault<=1;
+                if(end_group) begin
+                    slot<=0;
+                    occupied[bank]<=!group_bad && !fault;
+                    bank<=!bank;
+                end
+            end
+            valid_pipe<={valid_pipe[0],reading};
+            end_pipe<={end_pipe[0],final_read};
+            desc_sel<={desc_sel[0],is_desc};
+            if(cooldown!=0) cooldown<=cooldown-1;
+            if(launch) begin
+                reading<=1;
+                position<=0;
+                cooldown<=((spec_sample_rate_hz==160000000 ? 10'd128 : 10'd64)<<fmt)-1;
+            end
+            if(reading) position<=position+1;
+            if(final_read) reading<=0;
+            if(agg_commit) begin
+                block_out<=block_out+1;
+                if(block_out==15) begin
+                    occupied[reader]<=0;
+                    reader<=!reader;
+                end
+            end
+        end
+    end
     always_comb begin
         token_din = {TOKEN_W{1'b0}};
         token_din[1088+:512] = packet_correction;
@@ -428,7 +600,7 @@ module spec_udp_cmac512 #(
         token_din[TOK_SEQ_LSB +: 32] = seq_no;
         token_din[TOK_CHAN0_LSB +: 32] = packet_chan0;
         token_din[TOK_CHAN_COUNT_LSB +: 16] = packet_chan_count;
-        token_din[TOK_TIME_COUNT_LSB +: 16] = packet_time_count;
+        token_din[TOK_TIME_COUNT_LSB +: 16] = compress ? (16'd1<<fmt) : packet_time_count;
         token_din[TOK_BOARD_LSB +: 16] = board_id;
         token_din[TOK_EPOCH_LSB +: 16] = epoch_mode;
         token_din[TOK_FLAGS_LSB +: 16] = packet_flags;
@@ -480,7 +652,7 @@ module spec_udp_cmac512 #(
             default: begin
             end
         endcase
-        if(!wr_permission)s_axis_tready=1'b0;
+        if(!wr_permission || (compress && (occupied[reserved_bank] || fault)))s_axis_tready=1'b0;
     end
 
     always_comb begin
@@ -488,18 +660,6 @@ module spec_udp_cmac512 #(
                                ((s_state == S_IDLE) && route_ok_comb));
         token_wr_en = data_wr_en && final_capture_beat;
     end
-
-    // prog_full reserves ten words for the four pipeline cycles. Complete
-    // packets are 64 input beats apart, so only one descriptor can be pending.
-    wire [1023:0] compressed_word;
-    wire emit_word, finish_packet;
-    wire [7:0] clip_mask;
-    logic [TOKEN_W-1:0] pending_token;
-    always_ff @(posedge s_clk) if(token_wr_en) pending_token<=token_din[TOKEN_W-1:0];
-    spec_quant_pack packer(s_clk,!wr_permission || s_clear || fifo_rst,
-        !s_rst_n || integrity_new_observation, data_wr_en && compress, token_wr_en && compress,
-        fmt[1],spec_quant[31:0],s_axis_tdata,compressed_word,emit_word,finish_packet,clip_mask,spec_clips);
-    wire [TOKEN_W-1:0] compressed_token={pending_token[TOKEN_W-1:824],clip_mask,pending_token[815:0]};
 
     always_ff @(posedge s_clk or negedge s_rst_n) begin
         if (!s_rst_n) begin
@@ -577,6 +737,17 @@ module spec_udp_cmac512 #(
             spec_hit_counts <= {N_SPEC_ROUTES*32{1'b0}};
             backpressure_cycles <= 32'd0;
         end else begin
+            if(commit_packet) begin
+                packet_count<=packet_count+1;
+                udp_byte_count <= udp_byte_count + UDP_PAYLOAD_BYTES32 + extension_size(outgoing[TOKEN_W-1:0]);
+                frame_built_count <= frame_built_count + 32'd1;
+                frame_byte_count <= frame_byte_count + FRAME_BYTES32 + extension_size(outgoing[TOKEN_W-1:0]);
+                spec_hit_counts[commit_route*32 +: 32] <= spec_hit_counts[commit_route*32 +: 32] + 32'd1;
+                seq_no <= seq_no + 32'd1;
+                frame_id <= frame_id + 64'd1;
+                seq_no_debug <= seq_no + 32'd1;
+                frame_id_debug <= frame_id + 64'd1;
+            end
             if (s_axis_tvalid && !s_axis_tready) begin
                 backpressure_cycles <= backpressure_cycles + 32'd1;
             end
@@ -596,11 +767,11 @@ module spec_udp_cmac512 #(
                         packet_time_count <= spec_time_count;
                         packet_sample0 <= s_axis_sample0;
                         packet_correction <= correction_extra;
-                        packet_independent <= HEADER_VERSION==6 ? independent_extra : 512'd0;
+                        packet_independent <= independent_extra;
                         sample0_debug <= s_axis_sample0;
                         chan0_debug <= spec_chan0;
                         if (route_ok_comb) begin
-                            packet_count <= packet_count + 32'd1;
+
                             selected_endpoint_id <= endpoint_id_comb;
                             selected_route_id <= route_id_comb;
                             selected_route_is_time <= 1'b0;
@@ -614,16 +785,8 @@ module spec_udp_cmac512 #(
                     end
                     S_CAPTURE: begin
                         packet_correction[255:224] <= packet_correction[255:224] | correction_extra[255:224] |
-                            ((HEADER_VERSION==6 && packet_independent!=independent_extra) ? 32'd64 : 32'd0);
+                            ((packet_independent!=independent_extra) ? 32'd64 : 32'd0);
                         if (final_capture_beat) begin
-                            udp_byte_count <= udp_byte_count + UDP_PAYLOAD_BYTES32 - reduction;
-                            frame_built_count <= frame_built_count + 32'd1;
-                            frame_byte_count <= frame_byte_count + FRAME_BYTES32 - reduction;
-                            spec_hit_counts[route_id_reg*32 +: 32] <= spec_hit_counts[route_id_reg*32 +: 32] + 32'd1;
-                            seq_no <= seq_no + 32'd1;
-                            frame_id <= frame_id + 64'd1;
-                            seq_no_debug <= seq_no + 32'd1;
-                            frame_id_debug <= frame_id + 64'd1;
                             capture_idx <= 16'd0;
                             s_state <= S_IDLE;
                         end else begin
@@ -850,8 +1013,8 @@ module spec_udp_cmac512 #(
             padded='0;padded[TOKEN_W-1:0]=token;
             case (idx)
                 0:  t510_word_from_token = {T510_MAGIC,
-                    16'(HEADER_VERSION),
-                    T510_HEADER_BYTES16};
+                    16'd7,
+                    T510_HEADER_BYTES16+extension_size(token)};
                 1:  t510_word_from_token = {token_board(token), STREAM_SPEC, token_epoch(token), token_flags(token)};
                 2:  t510_word_from_token = token_unix(token);
                 3:  t510_word_from_token = token_pps(token);
@@ -859,7 +1022,7 @@ module spec_udp_cmac512 #(
                 5:  t510_word_from_token = token_frame_id(token);
                 6:  t510_word_from_token = {token_seq(token), token_chan0(token)};
                 7:  t510_word_from_token = {token_chan_count(token), token_time_count(token), LOCAL_NINPUT, token_quant(token)};
-                8:  t510_word_from_token = {token_scale_id(token), PAYLOAD_BYTES32 - saved_bytes(token)};
+                8:  t510_word_from_token = {token_scale_id(token), PAYLOAD_BYTES32};
                 9:  t510_word_from_token = {PRODUCT_FENGINE_IQ16 + {14'd0,token[825:824]}, token_nchan(token), token_block_index(token), token_block_count(token)};
                 10: t510_word_from_token = {token_taps(token), token_fft_shift(token), token_status(token)};
                 11: t510_word_from_token = {token_sample_rate(token), token_scale_mode(token), token[823:816], 7'd0, (token_chan0(token) >= token_chan_split(token))};
@@ -906,8 +1069,8 @@ module spec_udp_cmac512 #(
         reg [15:0] src_port_value;
         reg [15:0] dst_port_value;
         begin
-            ip_size=IPV4_TOTAL16-saved_bytes(token);
-            udp_size=UDP_LEN16-saved_bytes(token);
+            ip_size=IPV4_TOTAL16+extension_size(token);
+            udp_size=UDP_LEN16+extension_size(token);
             frame_header_byte = 8'd0;
             seq_value = token_seq(token);
             src_ip_value = token_src_ip(token);
@@ -1026,8 +1189,7 @@ module spec_udp_cmac512 #(
     function automatic should_shift_after(input [7:0] beat_idx);
         begin
             should_shift_after = (beat_idx >= FIRST_PAYLOAD_BEAT + 2) &&
-                (beat_idx[0] == (FIRST_PAYLOAD_BEAT % 2)) &&
-                (beat_idx < (FRAME_BEATS - 1));
+                (beat_idx[0] == (FIRST_PAYLOAD_BEAT % 2));
         end
     endfunction
 
@@ -1039,8 +1201,7 @@ module spec_udp_cmac512 #(
             beat_select<={beat_select[BEAT_SELECT_W-2],
                          beat_select[BEAT_SELECT_W-3]|beat_select[BEAT_SELECT_W-1],
                          beat_select[BEAT_SELECT_W-4:0],1'b0};
-    wire [511:0] payload_prefix = HEADER_VERSION==6 ?
-        hdr_beat4_prefix_reg : hdr_beat3_prefix_reg;
+    wire [511:0] payload_prefix = hdr_beat4_prefix_reg;
     wire [511:0] first_payload=payload_sel ?
         insert_payload_first(payload_prefix,payload_a1) :
         insert_payload_first(payload_prefix,payload_a0);
@@ -1051,7 +1212,7 @@ module spec_udp_cmac512 #(
         next_out_tdata=({512{beat_select[0]}}&hdr_beat0_reg) |
                        ({512{beat_select[1]}}&hdr_beat1_reg) |
                        ({512{beat_select[2]}}&hdr_beat2_reg) |
-                       ({512{HEADER_VERSION==6 && beat_select[3]}}&hdr_beat3_prefix_reg) |
+                       ({512{beat_select[3]}}&hdr_beat3_prefix_reg) |
                        ({512{beat_select[FIRST_PAYLOAD_BEAT]}}&first_payload) |
                        ({512{beat_select[FIRST_PAYLOAD_BEAT+1]}}&even_payload) |
                        ({512{beat_select[FIRST_PAYLOAD_BEAT+2]}}&odd_payload);
@@ -1170,7 +1331,7 @@ module spec_udp_cmac512 #(
                 end
                 M_SUM: begin
                     token_ip_sum <= ipv4_checksum_sum(
-                        IPV4_TOTAL16-saved_bytes(token_stage),
+                        IPV4_TOTAL16+extension_size(token_stage),
                         token_stage[TOK_SEQ_LSB +: 16],
                         token_stage[TOK_SRC_IP_LSB +: 32],
                         token_stage[TOK_DST_IP_LSB +: 32]
@@ -1284,7 +1445,7 @@ module spec_udp_cmac512 #(
         .wr_ack(),
         .wr_data_count(data_wr_data_count),
         .wr_rst_busy(data_wr_rst_busy),
-        .din(compress ? compressed_word : s_axis_tdata),
+        .din(compress ? agg_data : s_axis_tdata),
         .injectdbiterr(1'b0),
         .injectsbiterr(1'b0),
         .rd_clk(m_clk),
@@ -1292,7 +1453,7 @@ module spec_udp_cmac512 #(
         .rst(fifo_rst),
         .sleep(1'b0),
         .wr_clk(s_clk),
-        .wr_en(compress ? emit_word && wr_permission : data_wr_en)
+        .wr_en(compress ? agg_write : data_wr_en)
     );
 
     xpm_fifo_async #(
@@ -1300,7 +1461,7 @@ module spec_udp_cmac512 #(
         .CDC_SYNC_STAGES(2),
         .DOUT_RESET_VALUE("0"),
         .ECC_MODE("no_ecc"),
-        .FIFO_MEMORY_TYPE("distributed"),
+        .FIFO_MEMORY_TYPE("block"),
         .FIFO_READ_LATENCY(1),
         .FIFO_WRITE_DEPTH(TOKEN_FIFO_DEPTH),
         .FULL_RESET_VALUE(0),
@@ -1333,7 +1494,7 @@ module spec_udp_cmac512 #(
         .wr_ack(),
         .wr_data_count(token_wr_data_count),
         .wr_rst_busy(token_wr_rst_busy),
-        .din(compress ? compressed_token : token_din[TOKEN_W-1:0]),
+        .din(outgoing[TOKEN_W-1:0]),
         .injectdbiterr(1'b0),
         .injectsbiterr(1'b0),
         .rd_clk(m_clk),
@@ -1341,7 +1502,7 @@ module spec_udp_cmac512 #(
         .rst(fifo_rst),
         .sleep(1'b0),
         .wr_clk(s_clk),
-        .wr_en(compress ? finish_packet && wr_permission : token_wr_en)
+        .wr_en(commit_packet)
     );
 
 endmodule

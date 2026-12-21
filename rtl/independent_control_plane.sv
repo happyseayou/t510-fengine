@@ -24,7 +24,7 @@ module independent_control_plane (
     output wire source_arm,source_cancel,source_reset,
     input wire receiver_active,receiver_expired,receiver_time_invalid,
     input wire source_active,source_expired,source_time_invalid,
-    input wire [511:0] spec_clips,input wire spec_busy,
+    input wire [223:0] aggregation_stats,input wire [511:0] spec_clips,input wire spec_busy,
     output wire [33:0] spec_quant,output wire [1:0] ctrl_format,
     output wire [63:0] receiver_first_reference,source_first_reference
 );
@@ -46,7 +46,7 @@ module independent_control_plane (
     wire receiver_configurable=queue_configurable && !receiver_running_sync[1];
     spec_quant_control quant_control(ctrl_clk,ctrl_rst_n,adc_clk,adc_rst_n,
         wr_en && wr_addr[15:8]==8'hd1, receiver_configurable && !busy_sync[1],
-        receiver_running || spec_busy,wr_addr[7:0],rd_addr[7:0],wr_strb,wr_data,qread,spec_clips,spec_quant,ctrl_format);
+        receiver_running || spec_busy,wr_addr[7:0],rd_addr[7:0],wr_strb,wr_data,qread,{aggregation_stats,spec_clips},spec_quant,ctrl_format);
     always_ff @(posedge ctrl_clk or negedge ctrl_rst_n)
         if(!ctrl_rst_n)begin receiver_flags<=0;config_errors<=0;applied_meta<=0;applied_sync<=0;receiver_running_sync<=0;end
         else begin
@@ -135,17 +135,17 @@ module spec_quant_control(
     input wire [7:0] wr_addr,rd_addr,
     input wire [3:0] strb,input wire [31:0] data,
     output logic [31:0] rd_data,
-    input wire [511:0] counts,output logic [33:0] applied,
+    input wire [735:0] counts,output logic [33:0] applied,
     output wire [1:0] ctrl_format
 );
     logic [33:0] shadow;
     logic [34:0] command;
     logic request,ack;
     logic [31:0] errors;
-    logic [511:0] snapshot;
+    logic [735:0] snapshot;
     (* ASYNC_REG="TRUE" *) logic [34:0] cmd_meta,cmd_sync;
     (* ASYNC_REG="TRUE" *) logic [2:0] req_sync,ack_sync;
-    (* ASYNC_REG="TRUE" *) logic [545:0] reply_meta,reply;
+    (* ASYNC_REG="TRUE" *) logic [769:0] reply_meta,reply;
     wire busy=request!=ack_sync[2];
     assign ctrl_format=reply[33:32];
     always_ff @(posedge ctrl_clk or negedge ctrl_rst_n)
@@ -180,14 +180,14 @@ module spec_quant_control(
         end
     always_comb begin
         case(rd_addr)
-            0:rd_data=32'h53515131;
+            0:rd_data=32'h53515137;
             4:rd_data={30'd0,shadow[33:32]};
             8:rd_data=shadow[31:0];
             12:rd_data={29'd0,ack_sync[2],configurable,busy};
             16:rd_data={30'd0,ctrl_format};
             20:rd_data=reply[31:0];
             24:rd_data=errors;
-            default:rd_data=rd_addr[7:6]==1 ? reply[34+rd_addr[5:2]*32+:32] : 0;
+            default:rd_data=rd_addr>=28 && rd_addr<56 ? reply[546+(rd_addr-28)*8+:32] : rd_addr[7:6]==1 ? reply[34+rd_addr[5:2]*32+:32] : 0;
         endcase
     end
 endmodule

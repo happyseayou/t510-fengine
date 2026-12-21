@@ -1,8 +1,8 @@
-"""SPEC6 output scale contract and hardware acknowledgement."""
+"""SPEC7 output scale contract and hardware acknowledgement."""
 import time
 
 BASE = 0xD100
-MAGIC = 0x53515131
+MAGIC = 0x53515137
 BITS = (16, 8, 4)
 
 
@@ -29,8 +29,8 @@ def validate(c, body):
     if supported(c):
         if c.read(BASE+12) & 3 != 2:
             raise ValueError('stop and disarm receiver before changing SPEC quantization')
-    elif cfg[0]:
-        raise ValueError('firmware supports IQ16 only')
+    else:
+        raise ValueError('SPEC7 firmware required')
     return cfg
 
 
@@ -53,9 +53,7 @@ def command(c, op):
 
 def apply(c, cfg):
     if not supported(c):
-        if cfg[0]:
-            raise RuntimeError('SPEC quantizer unavailable')
-        return
+        raise RuntimeError('SPEC7 quantizer unavailable')
     c.write(BASE+4, cfg[0])
     c.write(BASE+8, cfg[1])
     if (c.read(BASE+4), c.read(BASE+8)) != cfg:
@@ -71,12 +69,20 @@ def read(c, snapshot=False):
     if fmt not in range(3) or (fmt == 0 and shifts):
         raise RuntimeError('invalid SPEC format')
     result = dict(bits=BITS[fmt], shift_bits=[(shifts >> (4*i)) & 15 for i in range(8)],
-                  payload_format=fmt, product_id=0xf101+fmt, payload_bytes=8192 >> fmt,
+                  payload_format=fmt, product_id=0xf101+fmt, payload_bytes=8192,
+                  protocol_version=7 if present else None, spectra_per_packet=1<<fmt,
+                  header_bytes=128+(128<<fmt), udp_payload_bytes=8320+(128<<fmt),
                   configurable=present)
     if fmt:
         result.update(scale_id=shifts, scale_mode=0x101)
     if present and snapshot:
         command(c, 2)
+        status, packets, spectra, tail, buffered, clears, errors = [
+            c.read(BASE+28+4*i) for i in range(7)]
+        result['aggregation'] = dict(occupied=status&3, high_water=(status>>2)&3,
+            fault=bool(status&16), packets_committed=packets, spectra_accepted=spectra,
+            tail_spectra=tail&3, partial_blocks=(tail>>2)&15, partial_spectrum=bool(tail&1024),
+            buffered_packets_discarded=buffered, fifo_clears=clears, errors=errors)
         result['clipped_complex'] = [str(c.read(BASE+64+8*i) | (c.read(BASE+68+8*i)<<32))
                                      for i in range(8)]
     return result
