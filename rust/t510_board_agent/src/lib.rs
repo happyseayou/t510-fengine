@@ -371,7 +371,9 @@ async fn info(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
 
 async fn capabilities(State(state): State<AppState>) -> Json<Value> {
     use sha2::{Digest, Sha256};
-    let contracts_sha256 = format!("{:x}", Sha256::digest(include_bytes!("../../../config/contracts/current.json")));
+    let contract = include_bytes!("../../../config/contracts/current.json");
+    let contracts_sha256 = format!("{:x}", Sha256::digest(contract));
+    let contracts: Value = serde_json::from_slice(contract).expect("embedded component contract");
     let routing = json!({"path":"/api/v2/routing", "schema":"t510.routing.v1", "all_spec_blocks_required":true, "frequency_selection":"receiver_only", "requires_stopped_unarmed":true, "owner_headers_required":true});
     let common_time = json!({"path":"/api/v2/time/evidence", "schema":"t510.time-evidence.v1", "real_multiboard_qualified":false});
     let mut features = json!({
@@ -444,9 +446,10 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
                 "hub_registration": false
             }
         });
+    features["operations"]["spectrum_quality"] = contracts["data"]["spectrum_quality"].clone();
     features["operations"]["spec_quantization"] = json!({
         "path":"/api/v2/receiver/configuration","capabilities":"/api/v2/interferometer/capabilities",
-        "protocol_version":7,"spectra_per_packet_by_bits":{"16":1,"8":2,"4":4},
+        "protocol_version":contracts["data"]["spec_version"],"spectra_per_packet_by_bits":{"16":1,"8":2,"4":4},
         "header_bytes_by_bits":{"16":256,"8":384,"4":640},"payload_bytes":8192,
         "field":"spec_quantization","default_bits":16,"requires_stopped_disarmed":true});
     features["rf_workpoints"] = json!({"schema":"t510.rf-workpoints.v1",

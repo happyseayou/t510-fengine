@@ -1,4 +1,4 @@
-"""Core3a independent model wire and absolute-data-time oracle.
+"""Core3b independent model wire and absolute-data-time oracle.
 
 No board imports. The same encoding is used by source and receiver controllers;
 no consumer can free another controller's slots or change its lifetime.

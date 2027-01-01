@@ -8,6 +8,7 @@ from python.t510_session import encode,SEGMENT_TICKS
 from python.t510_task_status import register,atomic_json
 
 COMPLETION_MARKERS={
+    'tb_spec_quality':'PASS: tb_spec_quality',
     'tb_spec_quant':'PASS: tb_spec_quant',
     'tb_spec_iq4':'PASS: tb_spec_iq4',
     'tb_spec_iq8':'PASS: tb_spec_iq8',
@@ -38,6 +39,7 @@ COMPLETION_MARKERS={
 }
 
 CASE_LABELS={
+    'tb_spec_quality':'逐谱 FIR 和 FFT 掩码、边界与队列保护',
     'tb_spec_quant':'SPEC 量化全值域及跨时钟域回读',
     'tb_spec_iq4':'SPEC IQ4',
     'tb_spec_iq8':'SPEC IQ8',
@@ -48,8 +50,8 @@ CASE_LABELS={
     'tb_science_model_reader_copy':'八路模型原子读取',
     'tb_science_source_controller':'单音源控制与故障恢复',
     'tb_science_source_absolute_controller':'独立源时间与相位连续性',
-    'tb_spec_udp_cmac512':'SPEC7 IQ16 连续发包',
-    'tb_spec_udp_cmac512_v7':'SPEC v7包头与全部16块',
+    'tb_spec_udp_cmac512':'SPEC8 IQ16 连续发包',
+    'tb_spec_udp_cmac512_v7':'SPEC v8包头与全部16块',
     'tb_independent_control_plane':'源与接收独立启停',
     'tb_feng_ctrl_axi':'AXI控制寄存器',
     'tb_rfdc_adc_axis_adapter':'历史ADC采样适配',
@@ -68,7 +70,7 @@ CASE_LABELS={
 }
 
 def suite_tops(suite):
-    if suite=='packetizer':return ['tb_spec_quant','tb_spec_iq4','tb_spec_iq8','tb_spec_udp_cmac512','tb_spec_udp_cmac512_v7']
+    if suite=='packetizer':return ['tb_spec_quality','tb_spec_quant','tb_spec_iq4','tb_spec_iq8','tb_spec_udp_cmac512','tb_spec_udp_cmac512_v7']
     if suite=='integration':return ['tb_feng_ctrl_axi','tb_rfdc_adc_axis_adapter','tb_rfdc_adc_axis_adapter_continuous','tb_independent_control_plane']
     if suite=='core':return []
     if suite=='v6':return [top for top in COMPLETION_MARKERS if top.startswith('tb_independent') or top.endswith(('_v6','_v7')) or top.startswith('tb_science_source') or top in ('tb_science_effective','tb_science_pfb_metadata','tb_pps_sample_capture','tb_feng_static_context')]
@@ -100,7 +102,7 @@ def main():
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     if (out/'result.json').exists():raise RuntimeError('evidence already exists')
     register(ROOT,out,'独立源与接收 · RTL集成验证（'+args.suite+'）','RTL仿真',queue_plan(args.suite),
-             '控制、时间绑定、源历史及SPEC7 传输检查；PFB使用零滤波器与快速FFT替身，不代表FFT数值、布线时序或实机资格通过。',pid=os.getpid(),task_id='rtl-'+hashlib.sha256(str(out).encode()).hexdigest()[:16])
+             '控制、时间绑定、源历史及SPEC8 传输检查；PFB使用零滤波器与快速FFT替身，不代表FFT数值、布线时序或实机资格通过。',pid=os.getpid(),task_id='rtl-'+hashlib.sha256(str(out).encode()).hexdigest()[:16])
     atomic_json(out/'progress.json',{'state':'RUNNING','step':None,'completed_steps':[],'pid':os.getpid()})
     v=Path('/run/media/astrolab/data/xilinx-ep/Vivado/2022.2');env=os.environ.copy()
     env['LD_LIBRARY_PATH']=':'.join(str(v/p) for p in ['lib/lnx64.o/SuSE','lib/lnx64.o'])
@@ -151,9 +153,9 @@ def main():
             validate_simulation_log(top,log)
             bits={'tb_spec_iq4':4,'tb_spec_iq8':8,'tb_spec_udp_cmac512_v7':16}.get(top)
             if bits:
-                name=f'spec7-iq{bits}.bin'
+                name=f'spec8-iq{bits}.bin'
                 if (out/name).read_bytes() != (ROOT/'tests/data'/name).read_bytes():
-                    raise RuntimeError(f'{top} differs from the SPEC7 UDP reference vector')
+                    raise RuntimeError(f'{top} differs from the SPEC8 UDP reference vector')
         if args.suite in ('all','integration','v6','core'):
             run('core-top-elaborate',[str(v/'bin/xelab'),'t510_fengine_top','glbl','-L','xpm','-L','unisims_ver','--timescale','1ns/1ps','--snapshot','core-top-snapshot'])
         result={'status':'PASS','suite':args.suite,'scope':'control and metadata simulations, optional zero-filter PFB/fast-FFT transport, and core-top elaboration; not FFT numerical, routed timing or hardware qualification','steps':steps}

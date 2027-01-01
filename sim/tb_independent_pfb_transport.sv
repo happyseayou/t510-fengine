@@ -33,6 +33,7 @@ module tb_independent_pfb_transport;
     logic [14:0] coeff_index=0;
     wire [31:0] coeff_status,coeff_errors,overflow,halt,xfft_errors;
     wire [1855:0] out_extra;wire [1023:0] out_data;wire [63:0] out_sample0;
+    wire [17:0] quality;
     wire out_valid,out_ready;wire [31:0] packet_chan0,output_level;
     wire [15:0] packet_count,packet_times;
     pfb_channelizer #(.EXTRA_W(1856)) dut(.clk(clk),.rst_n(rst_n),.enable(enable),.clear(1'b0),
@@ -40,14 +41,15 @@ module tb_independent_pfb_transport;
         .cfg_chan_count(16'd256),.cfg_time_count(16'd1),.coeff_load_start(coeff_load_start),
         .coeff_commit(coeff_commit),.coeff_abort(1'b0),.coeff_write(coeff_write),.coeff_requested_taps(4'd8),
         .coeff_index(coeff_index),.coeff_data(18'sd0),.coeff_id(32'h617a),.coeff_status(coeff_status),.coeff_error_count(coeff_errors),
-        .s_axis_extra(pfb_side[1919:64]),.m_axis_extra(out_extra),
+        .s_axis_extra(pfb_side[1919:64]),.m_axis_extra(out_extra),.m_axis_quality(quality),
+        .integrity_new_observation(1'b0),.integrity_frame_stride(16'd4096),
         .correction_cfg_clk(clk),.correction_coeff_write(1'b0),.correction_coeff_bank(1'b0),
         .correction_coeff_index(16'd0),.correction_coeff_data(18'd0),.correction_request(1'b0),.correction_id(64'd0),
         .s_axis_tdata(pfb_data),.s_axis_sample0(pfb_side[63:0]),.s_axis_tvalid(pfb_valid && enable),.s_axis_tready(pfb_ready),
         .m_axis_tdata(out_data),.m_axis_sample0(out_sample0),.m_axis_tvalid(out_valid),.m_axis_tready(out_ready),
         .overflow_count(overflow),.data_halt_count(halt),.xfft_event_count(xfft_errors),.output_fifo_level(output_level),
         .packet_chan0(packet_chan0),.packet_chan_count(packet_count),.packet_time_count(packet_times));
-    wire [1215:0] output_side={out_extra[1855:1344],out_extra[511:0],32'd0,16'h0556,16'd8,packet_times,packet_count,packet_chan0,out_sample0};
+    wire [1215:0] output_side={out_extra[1855:1344],out_extra[511:0],3'd0,quality,11'd0,16'h0556,16'd8,packet_times,packet_count,packet_chan0,out_sample0};
     wire valid;wire [1215:0] side;wire [1023:0] data;
     wire sink_ready=cycles%17<11;
     axis_spec_descriptor_fifo #(.SIDE_W(1216)) egress(
@@ -55,11 +57,39 @@ module tb_independent_pfb_transport;
         .s_axis_tvalid(out_valid),.s_axis_tready(out_ready),.wr_level_words(output_level),
         .m_clk(adc_clk),.m_rst_n(rst_n),.m_clear(1'b0),.m_axis_tdata(data),.m_axis_tside(side),
         .m_axis_tvalid(valid),.m_axis_tready(sink_ready));
+    // Inject the final Q component of ADC2 on T1, then an ADC7 FFT
+    // overflow on T2. The historical counters stay nonzero from T2 on.
+    `define CHANNELIZER dut.u_feng_channelizer_4096
+    initial begin
+        repeat(2) begin
+            do @(negedge clk); while(!(`CHANNELIZER.u_quality.fir_valid && `CHANNELIZER.u_quality.fir_last));
+        end
+        force `CHANNELIZER.gain_component_clip=16'h0020;
+        @(negedge clk);
+        release `CHANNELIZER.gain_component_clip;
+    end
+    initial begin
+        repeat(2) begin
+            do @(negedge clk); while(!(`CHANNELIZER.xfft_raw_valid && `CHANNELIZER.xfft_raw_last));
+        end
+        @(negedge clk);
+        force `CHANNELIZER.xfft_raw_user[23:16]=8'h80;
+        force `CHANNELIZER.xfft_event_fft_overflow=1'b1;
+        @(negedge clk);
+        force `CHANNELIZER.xfft_event_fft_overflow=1'b0;
+        @(negedge clk);
+        release `CHANNELIZER.xfft_event_fft_overflow;
+        while(!(`CHANNELIZER.xfft_raw_valid && `CHANNELIZER.xfft_raw_last)) @(negedge clk);
+        @(negedge clk);
+        release `CHANNELIZER.xfft_raw_user[23:16];
+    end
+    `undef CHANNELIZER
     integer frame,word_index;logic [31:0] expected_flags;
     always @(posedge adc_clk)begin
-        cycles=cycles+1;
+        cycles<=cycles+1;
         if(valid && sink_ready)begin
             frame=seen/1024;word_index=seen%1024;expected_flags=frame>=5 && frame<12 ? 2 : 1;
+            `TB_CHECK_EQ(side[171+:18],(frame==1 ? 18'h10004 : frame==2 ? 18'h18000 : 18'h10000),"per-frame masks stay aligned through egress")
             `TB_CHECK_EQ(data,1024'd0,"zero-input payload survives the whole pipeline")
             `TB_CHECK_EQ(side[63:0],BASE+frame*64'd4096,"PFB uses oldest-frame logical reference with nonzero remainder")
             `TB_CHECK_EQ(side[95:64],(word_index/64)*256,"all sixteen frequency blocks remain in order")
@@ -87,8 +117,8 @@ module tb_independent_pfb_transport;
         wait(sent==20*1024);@(negedge adc_clk);send=0;
         wait(seen==13*1024);repeat(200)@(negedge adc_clk);
         `TB_CHECK_EQ(seen,13*1024,"twenty inputs produce exactly thirteen complete PFB windows")
-        `TB_CHECK_EQ(overflow,0,"no PFB overflow")
-        `TB_CHECK_EQ(xfft_errors,0,"no FFT transport errors")
+        `TB_CHECK_EQ(overflow,1,"one injected numeric overflow")
+        `TB_CHECK_EQ(xfft_errors,1,"only the injected FFT overflow")
         `TB_PASS("tb_independent_pfb_transport")
     end
     initial begin #1000000;$fatal(1,"PFB transport timeout sent %0d seen %0d",sent,seen);end

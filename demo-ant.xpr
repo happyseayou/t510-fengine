@@ -47,7 +47,7 @@
     <Option Name="DefaultLib" Val="xil_defaultlib"/>
     <Option Name="ProjectType" Val="Default"/>
     <Option Name="IPOutputRepo" Val="$PCACHEDIR/ip"/>
-    <Option Name="IPDefaultOutputPath" Val="$PGENDIR/sources_1"/>
+    <Option Name="IPDefaultOutputPath" Val="$PGENDIR/science_ring_spec8_gui_20261231_01"/>
     <Option Name="IPCachePermission" Val="read"/>
     <Option Name="IPCachePermission" Val="write"/>
     <Option Name="EnableCoreContainer" Val="FALSE"/>
@@ -101,14 +101,14 @@
           <Attr Name="UsedIn" Val="implementation"/>
           <Attr Name="UsedIn" Val="simulation"/>
         </FileInfo>
+        <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_clk_wiz_0_0/t510_rfdc_bd_clk_wiz_0_0.xci">
+          <Proxy FileSetName="t510_rfdc_bd_clk_wiz_0_0"/>
+        </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_usp_rf_data_converter_0_0/t510_rfdc_bd_usp_rf_data_converter_0_0.xci">
           <Proxy FileSetName="t510_rfdc_bd_usp_rf_data_converter_0_0"/>
         </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_pl_mts_sync_clk_0_0/t510_rfdc_bd_pl_mts_sync_clk_0_0.xci">
           <Proxy FileSetName="t510_rfdc_bd_pl_mts_sync_clk_0_0"/>
-        </CompFileExtendedInfo>
-        <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_clk_wiz_0_0/t510_rfdc_bd_clk_wiz_0_0.xci">
-          <Proxy FileSetName="t510_rfdc_bd_clk_wiz_0_0"/>
         </CompFileExtendedInfo>
         <CompFileExtendedInfo CompFileName="t510_rfdc_bd.bd" FileRelPathName="ip/t510_rfdc_bd_auto_pc_0/t510_rfdc_bd_auto_pc_0.xci">
           <Proxy FileSetName="t510_rfdc_bd_auto_pc_0"/>
@@ -637,6 +637,8 @@
           <Attr Name="UsedInSteps" Val="science_ring_spec-fifo-gui-20261217-01_synth_1;SYNTH_DESIGN;TCL.PRE"/>
           <Attr Name="UsedInSteps" Val="science_ring_spec7_gui_20261220_01_synth_1;SYNTH_DESIGN;TCL.PRE"/>
           <Attr Name="UsedInSteps" Val="science_ring_spec7_gui_20261221_01_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_spec8_gui_20261231_01_synth_1;SYNTH_DESIGN;TCL.PRE"/>
+          <Attr Name="UsedInSteps" Val="science_ring_spec8_gui_20270101_02_synth_1;SYNTH_DESIGN;TCL.PRE"/>
           <Attr Name="UsedInSteps" Val="science_ring_specq_gui_20261220_01_synth_1;SYNTH_DESIGN;TCL.PRE"/>
           <Attr Name="UsedInSteps" Val="science_ring_specq_gui_20261220_02_synth_1;SYNTH_DESIGN;TCL.PRE"/>
           <Attr Name="UsedInSteps" Val="synth_1;SYNTH_DESIGN;TCL.PRE"/>
@@ -715,6 +717,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_integrity-diagnostic-gui-20261203-01" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_integrity-diagnostic-gui-20261203-01" RelGenDir="$PGENDIR/science_ring_integrity-diagnostic-gui-20261203-01">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -740,6 +743,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_integrity-diagnostic-gui-20261203-02" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_integrity-diagnostic-gui-20261203-02" RelGenDir="$PGENDIR/science_ring_integrity-diagnostic-gui-20261203-02">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -765,6 +769,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_integrity-diagnostic-gui-20261203-03" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_integrity-diagnostic-gui-20261203-03" RelGenDir="$PGENDIR/science_ring_integrity-diagnostic-gui-20261203-03">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -790,6 +795,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_dac-mute-gui-20261217-01" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_dac-mute-gui-20261217-01" RelGenDir="$PGENDIR/science_ring_dac-mute-gui-20261217-01">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -815,6 +821,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_spec-fifo-gui-20261217-01" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_spec-fifo-gui-20261217-01" RelGenDir="$PGENDIR/science_ring_spec-fifo-gui-20261217-01">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -840,6 +847,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_pps-cdc-gui-20261218-01" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_pps-cdc-gui-20261218-01" RelGenDir="$PGENDIR/science_ring_pps-cdc-gui-20261218-01">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -865,6 +873,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_specq_gui_20261220_01" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_specq_gui_20261220_01" RelGenDir="$PGENDIR/science_ring_specq_gui_20261220_01">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -890,6 +899,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_specq_gui_20261220_02" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_specq_gui_20261220_02" RelGenDir="$PGENDIR/science_ring_specq_gui_20261220_02">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -915,6 +925,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_spec7_gui_20261220_01" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_spec7_gui_20261220_01" RelGenDir="$PGENDIR/science_ring_spec7_gui_20261220_01">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -940,6 +951,7 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_spec7_gui_20261221_01" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_spec7_gui_20261221_01" RelGenDir="$PGENDIR/science_ring_spec7_gui_20261221_01">
+      <Filter Type="Srcs"/>
       <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
         <FileInfo>
           <Attr Name="UsedIn" Val="synthesis"/>
@@ -960,6 +972,57 @@
       </Config>
     </FileSet>
     <FileSet Name="science_ring_spec7_gui_20261221_01_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_spec7_gui_20261221_01_constraints" RelGenDir="$PGENDIR/science_ring_spec7_gui_20261221_01_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_spec8_gui_20261231_01" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_spec8_gui_20261231_01" RelGenDir="$PGENDIR/science_ring_spec8_gui_20261231_01">
+      <Filter Type="Srcs"/>
+      <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_spec8_gui_20261231_01_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_spec8_gui_20261231_01_constraints" RelGenDir="$PGENDIR/science_ring_spec8_gui_20261231_01_constraints">
+      <Config>
+        <Option Name="ConstrsType" Val="XDC"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_spec8_gui_20270101_02" Type="DesignSrcs" RelSrcDir="$PSRCDIR/science_ring_spec8_gui_20270101_02" RelGenDir="$PGENDIR/science_ring_spec8_gui_20270101_02">
+      <File Path="$PPRDIR/rtl/science_decim2_halfband_aa.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <File Path="$PPRDIR/rtl/science_dac_source.sv">
+        <FileInfo>
+          <Attr Name="UsedIn" Val="synthesis"/>
+          <Attr Name="UsedIn" Val="implementation"/>
+          <Attr Name="UsedIn" Val="simulation"/>
+        </FileInfo>
+      </File>
+      <Config>
+        <Option Name="DesignMode" Val="RTL"/>
+        <Option Name="TopModule" Val="science_source_memory_probe"/>
+      </Config>
+    </FileSet>
+    <FileSet Name="science_ring_spec8_gui_20270101_02_constraints" Type="Constrs" RelSrcDir="$PSRCDIR/science_ring_spec8_gui_20270101_02_constraints" RelGenDir="$PGENDIR/science_ring_spec8_gui_20270101_02_constraints">
       <Config>
         <Option Name="ConstrsType" Val="XDC"/>
       </Config>
@@ -991,12 +1054,11 @@
       <Strategy Version="1" Minor="2">
         <StratHandle Name="Flow_PerfOptimized_high" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_synth_netlist_gate.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
-          <Option Id="FsmExtraction">1</Option>
-          <Option Id="KeepEquivalentRegisters">1</Option>
-          <Option Id="ResourceSharing">2</Option>
-          <Option Id="Directive">8</Option>
-          <Option Id="NoCombineLuts">1</Option>
           <Option Id="ShregMinSize">5</Option>
+          <Option Id="FsmExtraction">1</Option>
+          <Option Id="NoCombineLuts">1</Option>
+          <Option Id="Directive">8</Option>
+          <Option Id="ResourceSharing">2</Option>
         </Step>
       </Strategy>
       <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
@@ -1096,9 +1158,7 @@
     </Run>
     <Run Id="science_ring_integrity-diagnostic-gui-20261203-01_synth_1" Type="Ft3:Synth" SrcSet="science_ring_integrity-diagnostic-gui-20261203-01" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_integrity-diagnostic-gui-20261203-01_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/integrity-diagnostic-gui-20261203-01/memory-synth/science_ring_integrity-diagnostic-gui-20261203-01_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-01_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-01_synth_1">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
-          <Desc>Vivado Synthesis Defaults</Desc>
-        </StratHandle>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
         </Step>
@@ -1110,9 +1170,7 @@
     </Run>
     <Run Id="science_ring_integrity-diagnostic-gui-20261203-02_synth_1" Type="Ft3:Synth" SrcSet="science_ring_integrity-diagnostic-gui-20261203-02" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_integrity-diagnostic-gui-20261203-02_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/integrity-diagnostic-gui-20261203-02/memory-synth/science_ring_integrity-diagnostic-gui-20261203-02_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-02_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-02_synth_1">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
-          <Desc>Vivado Synthesis Defaults</Desc>
-        </StratHandle>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
         </Step>
@@ -1124,9 +1182,7 @@
     </Run>
     <Run Id="science_ring_integrity-diagnostic-gui-20261203-03_synth_1" Type="Ft3:Synth" SrcSet="science_ring_integrity-diagnostic-gui-20261203-03" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_integrity-diagnostic-gui-20261203-03_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/integrity-diagnostic-gui-20261203-03/memory-synth/science_ring_integrity-diagnostic-gui-20261203-03_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-03_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_integrity-diagnostic-gui-20261203-03_synth_1">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
-          <Desc>Vivado Synthesis Defaults</Desc>
-        </StratHandle>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
         </Step>
@@ -1138,9 +1194,7 @@
     </Run>
     <Run Id="science_ring_dac-mute-gui-20261217-01_synth_1" Type="Ft3:Synth" SrcSet="science_ring_dac-mute-gui-20261217-01" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_dac-mute-gui-20261217-01_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/dac-mute-gui-20261217-01/memory-synth/science_ring_dac-mute-gui-20261217-01_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_dac-mute-gui-20261217-01_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_dac-mute-gui-20261217-01_synth_1">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
-          <Desc>Vivado Synthesis Defaults</Desc>
-        </StratHandle>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
         </Step>
@@ -1152,9 +1206,7 @@
     </Run>
     <Run Id="science_ring_spec-fifo-gui-20261217-01_synth_1" Type="Ft3:Synth" SrcSet="science_ring_spec-fifo-gui-20261217-01" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_spec-fifo-gui-20261217-01_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/spec-fifo-gui-20261217-01/memory-synth/science_ring_spec-fifo-gui-20261217-01_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_spec-fifo-gui-20261217-01_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_spec-fifo-gui-20261217-01_synth_1">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
-          <Desc>Vivado Synthesis Defaults</Desc>
-        </StratHandle>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
         </Step>
@@ -1166,9 +1218,7 @@
     </Run>
     <Run Id="science_ring_pps-cdc-gui-20261218-01_synth_1" Type="Ft3:Synth" SrcSet="science_ring_pps-cdc-gui-20261218-01" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_pps-cdc-gui-20261218-01_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/pps-cdc-gui-20261218-01/memory-synth/science_ring_pps-cdc-gui-20261218-01_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_pps-cdc-gui-20261218-01_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_pps-cdc-gui-20261218-01_synth_1">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
-          <Desc>Vivado Synthesis Defaults</Desc>
-        </StratHandle>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
         </Step>
@@ -1180,9 +1230,7 @@
     </Run>
     <Run Id="science_ring_specq_gui_20261220_01_synth_1" Type="Ft3:Synth" SrcSet="science_ring_specq_gui_20261220_01" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_specq_gui_20261220_01_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/specq_gui_20261220_01/memory-synth/science_ring_specq_gui_20261220_01_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_specq_gui_20261220_01_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_specq_gui_20261220_01_synth_1">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
-          <Desc>Vivado Synthesis Defaults</Desc>
-        </StratHandle>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
         </Step>
@@ -1194,9 +1242,7 @@
     </Run>
     <Run Id="science_ring_specq_gui_20261220_02_synth_1" Type="Ft3:Synth" SrcSet="science_ring_specq_gui_20261220_02" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_specq_gui_20261220_02_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/specq_gui_20261220_02/memory-synth/science_ring_specq_gui_20261220_02_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_specq_gui_20261220_02_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_specq_gui_20261220_02_synth_1">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
-          <Desc>Vivado Synthesis Defaults</Desc>
-        </StratHandle>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
         </Step>
@@ -1208,9 +1254,7 @@
     </Run>
     <Run Id="science_ring_spec7_gui_20261220_01_synth_1" Type="Ft3:Synth" SrcSet="science_ring_spec7_gui_20261220_01" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_spec7_gui_20261220_01_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/spec7_gui_20261220_01/memory-synth/science_ring_spec7_gui_20261220_01_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_spec7_gui_20261220_01_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_spec7_gui_20261220_01_synth_1">
       <Strategy Version="1" Minor="2">
-        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
-          <Desc>Vivado Synthesis Defaults</Desc>
-        </StratHandle>
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
         <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
           <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
         </Step>
@@ -1221,6 +1265,30 @@
       <RQSFiles/>
     </Run>
     <Run Id="science_ring_spec7_gui_20261221_01_synth_1" Type="Ft3:Synth" SrcSet="science_ring_spec7_gui_20261221_01" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_spec7_gui_20261221_01_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/spec7_gui_20261221_01/memory-synth/science_ring_spec7_gui_20261221_01_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_spec7_gui_20261221_01_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_spec7_gui_20261221_01_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_spec8_gui_20261231_01_synth_1" Type="Ft3:Synth" SrcSet="science_ring_spec8_gui_20261231_01" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_spec8_gui_20261231_01_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/spec8_gui_20261231_01/memory-synth/science_ring_spec8_gui_20261231_01_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_spec8_gui_20261231_01_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_spec8_gui_20261231_01_synth_1">
+      <Strategy Version="1" Minor="2">
+        <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022"/>
+        <Step Id="synth_design" PostStepTclHook="$PPRDIR/scripts/t510_science_memory_check.tcl" PreStepTclHook="$PPRDIR/scripts/vivado_msg_policy.tcl">
+          <Option Id="MoreOptsStr"><![CDATA[-mode out_of_context]]></Option>
+        </Step>
+      </Strategy>
+      <GeneratedRun Dir="$PRUNDIR" File="gen_run.xml"/>
+      <ReportStrategy Name="Vivado Synthesis Default Reports" Flow="Vivado Synthesis 2022"/>
+      <Report Name="ROUTE_DESIGN.REPORT_METHODOLOGY" Enabled="1"/>
+      <RQSFiles/>
+    </Run>
+    <Run Id="science_ring_spec8_gui_20270101_02_synth_1" Type="Ft3:Synth" SrcSet="science_ring_spec8_gui_20270101_02" Part="xczu47dr-ffve1156-2-i" ConstrsSet="science_ring_spec8_gui_20270101_02_constraints" Description="Vivado Synthesis Defaults" AutoIncrementalCheckpoint="true" WriteIncrSynthDcp="false" Dir="$PPRDIR/build/spec8_gui_20270101_02/memory-synth/science_ring_spec8_gui_20270101_02_synth_1" IncludeInArchive="true" IsChild="false" AutoIncrementalDir="$PSRCDIR/utils_1/imports/science_ring_spec8_gui_20270101_02_synth_1" AutoRQSDir="$PSRCDIR/utils_1/imports/science_ring_spec8_gui_20270101_02_synth_1">
       <Strategy Version="1" Minor="2">
         <StratHandle Name="Vivado Synthesis Defaults" Flow="Vivado Synthesis 2022">
           <Desc>Vivado Synthesis Defaults</Desc>
@@ -1243,7 +1311,7 @@
         </Step>
         <Step Id="power_opt_design"/>
         <Step Id="place_design" PostStepTclHook="$PPRDIR/scripts/t510_placed_resource_gate.tcl">
-          <Option Id="Directive">1</Option>
+          <Option Id="Directive">0</Option>
         </Step>
         <Step Id="post_place_power_opt_design"/>
         <Step Id="phys_opt_design">

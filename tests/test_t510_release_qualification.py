@@ -27,10 +27,10 @@ class QualificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);prior=root/'prior';prior.mkdir();out=root/'new';out.mkdir()
             record={'status':'FAIL','hardware_owned':True,'phase':'mts_discovery_40','reference':'onboard_tcxo',
-                    'core_version':'0x0001003a','bitstream_sha256':'sha','completed':['preflight']}
+                    'core_version':'0x0001003b','bitstream_sha256':'sha','completed':['preflight']}
             (prior/'queue-state.json').write_text(json.dumps(record))
             q=queue.QualificationQueue(argparse.Namespace(evidence=out,package=root,queue_id='offline',reconcile_stopped_from=prior))
-            q.state.update(core_version='0x0001003a',bitstream_sha256='sha');q.http=Mock()
+            q.state.update(core_version='0x0001003b',bitstream_sha256='sha');q.http=Mock()
             def remote(name,argv,**kw):
                 code=argv[argv.index('-c')+1]
                 self.assertIn('download=False',code)
@@ -38,8 +38,8 @@ class QualificationTests(unittest.TestCase):
                 self.assertNotIn('.stop()',code)
                 self.assertNotIn('set_dac_enable_mask',code)
                 self.assertIn('t510-ref-watchdog.service',code)
-                self.assertIn('0x0001003a',argv)
-                (out/'offline_recovery_readback.log').write_text(json.dumps({'core_version':'0x0001003a','streaming':False,'dac':{'enable_mask':0},'live_hardware_readback':True})+'\n')
+                self.assertIn('0x0001003b',argv)
+                (out/'offline_recovery_readback.log').write_text(json.dumps({'core_version':'0x0001003b','streaming':False,'dac':{'enable_mask':0},'live_hardware_readback':True})+'\n')
             q.remote=Mock(side_effect=remote)
             self.assertFalse(q.stopped_board_preflight()['streaming']);q.http.assert_not_called()
             record['bitstream_sha256']='other';(prior/'queue-state.json').write_text(json.dumps(record));q.remote.reset_mock()
@@ -48,16 +48,16 @@ class QualificationTests(unittest.TestCase):
 
     def test_failure_mute_uses_the_declared_artifact_core_not_a_stale_default(self):
         q=queue.QualificationQueue(argparse.Namespace(evidence=Path('/unused'),package=Path('/unused'),queue_id='safe'))
-        q.state['core_version']='0x0001003a';q.http=Mock(side_effect=urllib.error.URLError('daemon stopped'));q.remote=Mock()
+        q.state['core_version']='0x0001003b';q.http=Mock(side_effect=urllib.error.URLError('daemon stopped'));q.remote=Mock()
         self.assertEqual(q.safe_failure(),[])
         args=q.remote.call_args.args[1];code=args[args.index('-c')+1]
-        self.assertIn('expected_core_version=65594',code)
+        self.assertIn('expected_core_version=65595',code)
         self.assertIn(q.remote_package+'/overlay/t510_fengine.bit',code)
 
     def test_core3a_static_gate_binds_relative_time_then_releases_queue_owner(self):
         with tempfile.TemporaryDirectory() as temporary:
             q=queue.QualificationQueue(argparse.Namespace(evidence=Path(temporary),package=Path(temporary),queue_id='binding'))
-            q.state['core_version']='0x0001003a'
+            q.state['core_version']='0x0001003b'
             requests=[]
             context={'valid':True,'receive_session_id':'100','time_mapping_id':'101'}
             applied={'applied':True,'time_context':context}
@@ -83,7 +83,7 @@ class QualificationTests(unittest.TestCase):
     def test_binding_unknown_write_is_recorded_and_not_retried(self):
         with tempfile.TemporaryDirectory() as temporary:
             q=queue.QualificationQueue(argparse.Namespace(evidence=Path(temporary),package=Path(temporary),queue_id='unknown'))
-            q.state['core_version']='0x0001003a'
+            q.state['core_version']='0x0001003b'
             q.http=Mock(side_effect=[{'adc_sample0':'4'},RuntimeError('reply lost')])
             with self.assertRaisesRegex(RuntimeError,'reply lost'):
                 q.prepare_relative_receiver('160_spec_only',1)
@@ -236,7 +236,7 @@ class QualificationTests(unittest.TestCase):
             root=Path(temp);package=root/'package';package.mkdir()
             q=queue.QualificationQueue(argparse.Namespace(evidence=root/'evidence',package=package,queue_id='stage36-test'))
             q.validate_package=Mock()
-            q.state['core_version']='0x0001003a'
+            q.state['core_version']='0x0001003b'
             names=[]
             def remote(name,*args,**kwargs):
                 names.append(name)
@@ -257,7 +257,7 @@ class QualificationTests(unittest.TestCase):
             q=queue.QualificationQueue(argparse.Namespace(
                 evidence=root/'evidence',package=root,queue_id='external-failure',
                 reference='external_10mhz',agent_base='http://board'))
-            q.state['core_version']='0x0001003a'
+            q.state['core_version']='0x0001003b'
             q.http=Mock(side_effect=ConnectionError('agent stopped'))
             q.remote=Mock()
             self.assertEqual(q.safe_failure(),[])

@@ -85,3 +85,35 @@ def test_spec7_rtl_udp_vector(fmt):
     for j, (h, _) in enumerate(decode_spec7(updated)):
         assert h.sample0 == (1 << 37) + 8192*j
         assert h.correction_flags == (2 if j == 1 else 1)
+
+
+@pytest.mark.parametrize('bits', [16, 8, 4])
+def test_spec8_quality_slots(bits):
+    from pathlib import Path
+    from python.packet import decode_spec7, decode_spec8
+    root = Path(__file__).parent / 'data'
+    raw = (root / f'spec8-iq{bits}.bin').read_bytes()
+    old = (root / f'spec7-iq{bits}.bin').read_bytes()
+    assert len(raw) == len(old) == 8320 + 128*(16//bits)
+    slots = decode_spec8(raw)
+    assert len(slots) == 16//bits
+    for i, ((h, data), (prev, samples)) in enumerate(zip(slots, decode_spec7(old))):
+        assert data == samples and h.sample0 == prev.sample0 and h.correction_id == prev.correction_id
+        assert h.quant_clip_mask == prev.quant_clip_mask
+        assert h.quality_valid and not h.structural_fault and not prev.quality_valid
+        assert (h.fir_clip_mask, h.fft_overflow_mask) == (1 << i, 128 >> i)
+        offset = 80 if i == 0 else 128*(i+1)+24
+        for flag in (3, 7, 27, 28, 29, 31):
+            bad = bytearray(raw)
+            bad[offset + flag//8] ^= 1 << (flag%8)
+            with pytest.raises(ValueError, match='quality'):
+                decode_spec8(bad)
+        fault = bytearray(raw)
+        struct.pack_into('<I', fault, offset, (1 << 28) | 0x408)
+        result = decode_spec8(fault)
+        assert [x.structural_fault for x, _ in result] == [j == i for j in range(len(slots))]
+        assert not result[i][0].quality_valid
+    with pytest.raises(ValueError):
+        decode_spec8(old)
+    with pytest.raises(ValueError):
+        decode_spec7(raw)

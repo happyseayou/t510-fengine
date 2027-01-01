@@ -9,10 +9,10 @@ class WorkerTests(unittest.TestCase):
  def test_reuses_controller_but_verifies_actual_identity_on_every_read(self):
   with tempfile.TemporaryDirectory() as d:
    path=Path(d)/'current.bit';path.write_bytes(b'bit')
-   ctrl=Mock();ctrl.require_core().read_status.return_value={'core_version':0x1003a};factory=Mock(return_value=ctrl);verify=Mock()
+   ctrl=Mock();ctrl.require_core().read_status.return_value={'core_version':0x1003b};factory=Mock(return_value=ctrl);verify=Mock()
    with patch.object(hw,'_bitstream',lambda r:r['bitstream']),patch.object(hw,'_verify_bitstream',return_value=path),patch.object(hw,'_require_active_bitstream',verify),patch.object(hw,'_load_control'),patch.object(hw,'FEngineController',factory):
     hw._CONTROLLER_CACHE_ENABLED=True
-    request={'bitstream':{'path':str(path),'sha256':'a','core_version':'0x0001003a'}}
+    request={'bitstream':{'path':str(path),'sha256':'a','core_version':'0x0001003b'}}
     self.assertIs(hw._controller(request),hw._controller(request));self.assertEqual(factory.call_count,1);self.assertEqual(verify.call_count,2)
     request['bitstream']['sha256']='b';hw._controller(request);self.assertEqual(factory.call_count,2)
     ctrl.require_core().read_status.return_value={'core_version':0x10038}

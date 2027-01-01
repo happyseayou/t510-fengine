@@ -339,6 +339,11 @@ module t510_fengine_xfft_4096_sim_model (
 );
 
     logic [11:0] bin_idx = 12'd0;
+    // Simulation only. Buffer a full transform before unloading, including
+    // across input bubbles; support simultaneous capture and unload.
+    logic [255:0] model_data [0:8191];
+    logic write_bank, read_bank;
+    logic [11:0] unload_idx;
     wire data_output_ready = !m_axis_data_tvalid || m_axis_data_tready;
     wire status_output_ready = !m_axis_status_tvalid || m_axis_status_tready;
 
@@ -401,6 +406,7 @@ module t510_fengine_xfft_4096_sim_model (
     always @(posedge aclk) begin
         if (!aresetn) begin
             bin_idx <= 12'd0;
+            write_bank<=0; read_bank<=0; unload_idx<=0;
             m_axis_data_tdata <= 256'd0;
             m_axis_data_tuser <= 24'd0;
             m_axis_data_tvalid <= 1'b0;
@@ -434,11 +440,17 @@ module t510_fengine_xfft_4096_sim_model (
         if (data_output_ready) begin
             m_axis_data_tvalid <= 1'b0;
             m_axis_data_tlast <= 1'b0;
-            if (s_axis_data_tvalid && s_axis_data_tready) begin
-                m_axis_data_tdata <= model_fft_word(s_axis_data_tdata, bin_idx);
-                m_axis_data_tuser <= {4'd0, 8'd0, bin_idx};
+            if (read_bank != write_bank) begin
+                m_axis_data_tdata <= model_data[{read_bank,unload_idx}];
+                m_axis_data_tuser <= {12'd0,unload_idx};
                 m_axis_data_tvalid <= 1'b1;
-                m_axis_data_tlast <= (bin_idx == 12'd4095);
+                m_axis_data_tlast <= (unload_idx == 12'd4095);
+                unload_idx <= unload_idx+1'b1;
+                if (&unload_idx) read_bank<=~read_bank;
+            end
+            if (s_axis_data_tvalid && s_axis_data_tready) begin
+                model_data[{write_bank,bin_idx}] <= model_fft_word(s_axis_data_tdata, bin_idx);
+                if (&bin_idx) write_bank<=~write_bank;
                 event_frame_started <= (bin_idx == 12'd0);
                 if (s_axis_data_tlast != (bin_idx == 12'd4095)) begin
                     event_tlast_unexpected <= s_axis_data_tlast;
@@ -735,6 +747,48 @@ module t510_pfb_mult_16x18_pipe2 (
 
 endmodule
 
+// One completed FIR mask per transform. S5 precedes the FFT input credit
+// queue; the last S5 sample is known before the first real XFFT output.
+// Realtime output cannot stall. Never backpressure it on a metadata fault.
+module feng_spectrum_quality (
+    input wire clk, rst_n, clear,
+    input wire fir_valid, fir_last,
+    input wire [15:0] component_clip,
+    input wire fft_valid, fft_last,
+    input wire [7:0] fft_overflow,
+    output wire [15:0] masks,
+    output logic fault
+);
+    logic [7:0] hit, accumulated;
+    logic valid_q, last_q;
+    // Match the 16-entry frame metadata store. No reset on payload RAM.
+    (* ram_style="distributed" *) logic [7:0] completed [0:15];
+    logic [4:0] wr, rd;
+    wire empty = wr == rd;
+    wire full = wr == {~rd[4],rd[3:0]};
+    wire push = valid_q && last_q;
+    wire pop = fft_valid && fft_last;
+    assign masks = {fft_overflow,completed[rd[3:0]]};
+    always_ff @(posedge clk) begin
+        for(integer i=0;i<8;i=i+1) hit[i] <= |component_clip[2*i+:2];
+        last_q <= fir_last;
+        if(push) completed[wr[3:0]] <= accumulated | hit;
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            valid_q<=0; accumulated<=0; wr<=0; rd<=0; fault<=0;
+        end else if(clear) begin
+            valid_q<=0; accumulated<=0; wr<=0; rd<=0; fault<=0;
+        end else begin
+            valid_q<=fir_valid;
+            if(valid_q) accumulated <= last_q ? 8'd0 : accumulated | hit;
+            if(push) wr<=wr+1'b1;
+            if(pop) rd<=rd+1'b1;
+            if((fft_valid && empty) || (push && full && !pop)) fault<=1;
+        end
+    end
+endmodule
+
 module feng_channelizer_4096_streaming #(
     parameter integer DATA_W = 1024,
     parameter integer NINPUT = 8,
@@ -767,6 +821,7 @@ module feng_channelizer_4096_streaming #(
     output logic [31:0]         coeff_error_count,
     input wire [EXTRA_W-1:0] s_axis_extra,
     output wire [EXTRA_W-1:0] m_axis_extra,
+    output wire [17:0] m_axis_quality,
     input wire integrity_new_observation,
     input wire [15:0] integrity_frame_stride,
     output wire [511:0] integrity_fft_record,integrity_pack_record,
@@ -1019,9 +1074,16 @@ module feng_channelizer_4096_streaming #(
                            !new_frame_ready && !fill_last_word_of_frame;
 
     wire [255:0] xfft_raw_data;
-    wire [15:0] xfft_raw_user;
+    wire [23:0] xfft_raw_user; // [23:16] are the eight per-transform OVFLO bits
     wire xfft_raw_valid, xfft_raw_last;
-    wire [META_W-1:0] rotated_side;
+    // Extend only the local arithmetic pipeline. No wider frame or CDC FIFO.
+    localparam integer ROT_SIDE_W = META_W + 16;
+    wire [ROT_SIDE_W-1:0] rotated_side;
+    wire [15:0] frame_masks;
+    wire quality_fault;
+    logic structural_fault;
+    logic [17:0] output_quality;
+    assign m_axis_quality = output_quality;
     wire [11:0] rotated_bin;
     wire [255:0] xfft_m_axis_tdata;
     wire [23:0]  xfft_m_axis_tuser;
@@ -1626,19 +1688,19 @@ module feng_channelizer_4096_streaming #(
     assign xfft_m_axis_tuser = {4'd0,rotated_bin};
     wire [255:0] coefficient_data;
     wire [11:0] coefficient_bin;
-    wire [META_W-1:0] coefficient_side;
+    wire [ROT_SIDE_W-1:0] coefficient_side;
     wire coefficient_valid, coefficient_last;
     wire [143:0] dynamic_re, dynamic_im;
-    science_spectral_coefficients #(.SIDE_W(META_W)) u_science_coefficients (
+    science_spectral_coefficients #(.SIDE_W(ROT_SIDE_W)) u_science_coefficients (
         .clk(clk),.rst_n(rst_n),.clear(clear || !enable),
         .s_data(xfft_raw_data),.s_bin(xfft_raw_user[11:0]),
-        .s_side({guarded_output_frame_extra,current_output_frame_sample0}),
+        .s_side({frame_masks,guarded_output_frame_extra,current_output_frame_sample0}),
         .s_valid(xfft_raw_valid),.s_last(xfft_raw_last),
         .m_data(coefficient_data),.m_bin(coefficient_bin),.m_side(coefficient_side),
         .m_valid(coefficient_valid),.m_last(coefficient_last),
         .coefficients_re(dynamic_re),.coefficients_im(dynamic_im)
     );
-    feng_spectral_rotate #(.SIDE_W(META_W)) u_correction_rotate (
+    feng_spectral_rotate #(.SIDE_W(ROT_SIDE_W)) u_correction_rotate (
         .cfg_clk(correction_cfg_clk), .coeff_write(correction_coeff_write),
         .coeff_bank(correction_coeff_bank), .coeff_index(correction_coeff_index),
         .coeff_data(correction_coeff_data), .clk(clk), .rst_n(rst_n), .clear(clear || !enable),
@@ -1667,6 +1729,24 @@ module feng_channelizer_4096_streaming #(
         assign gain_component_clip[comp]=pfb_s5_magnitude[comp] >
             (pfb_s5_negative[comp] ? 30'd32768 : 30'd32767);
     end endgenerate
+    feng_spectrum_quality u_quality(
+        .clk(clk),.rst_n(rst_n),.clear(clear || !enable || !config_valid),
+        .fir_valid(pfb_pipe_advance && pfb_s5_valid),.fir_last(pfb_s5_idx==12'd4095),
+        .component_clip(gain_component_clip),.fft_valid(xfft_raw_valid),
+        .fft_last(xfft_raw_last),.fft_overflow(xfft_raw_user[23:16]),
+        .masks(frame_masks),.fault(quality_fault));
+    // Preserve the legacy cumulative telemetry below. Numeric overflow alone
+    // must never poison the structural interlock of a subsequent spectrum.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if(!rst_n) structural_fault<=0;
+        else if(clear || !enable || !config_valid) structural_fault<=0;
+        else if(quality_fault || xfft_event_tlast_unexpected || xfft_event_tlast_missing ||
+                xfft_event_data_in_channel_halt || xfft_event_data_out_channel_halt ||
+                xfft_event_status_channel_halt || pack_slot_mismatch ||
+                (frame_sample0_enqueue && !frame_sample0_push) ||
+                (xfft_raw_valid && frame_fifo_empty) || fft_integrity_fault || pack_integrity_fault)
+            structural_fault<=1;
+    end
     feng_pfb_clip_statistics #(.LANES(NINPUT)) u_gain_statistics(
         .clk(clk),.rst_n(rst_n),.clear(clear),.enabled(enable && config_valid),
         .event_valid(pfb_pipe_advance && pfb_s5_valid),.component_clip(gain_component_clip),
@@ -1738,6 +1818,7 @@ module feng_channelizer_4096_streaming #(
             pack_word<=pack_word_next;
             if(pack_last_cell) begin
                 output_word<=pack_word_next;
+                output_quality<={structural_fault,!structural_fault,rotated_side[META_W+:16]};
                 output_sample0<=rotated_side[63:0];
                 output_extra<=rotated_side[META_W-1:64];
                 output_extra[255:224]<=pack_integrity_invalid || fft_integrity_fault ||
@@ -2189,6 +2270,7 @@ module pfb_channelizer #(
     output wire [31:0]          coeff_error_count,
     input wire [EXTRA_W-1:0] s_axis_extra,
     output wire [EXTRA_W-1:0] m_axis_extra,
+    output wire [17:0] m_axis_quality,
     input wire integrity_new_observation,
     input wire [15:0] integrity_frame_stride,
     output wire [511:0] integrity_fft_record,integrity_pack_record,
@@ -2259,7 +2341,7 @@ module pfb_channelizer #(
         .coeff_active_id(coeff_active_id),
         .coeff_active_checksum(coeff_active_checksum),
         .coeff_error_count(coeff_error_count),
-        .s_axis_extra(s_axis_extra), .m_axis_extra(m_axis_extra),
+        .s_axis_extra(s_axis_extra), .m_axis_extra(m_axis_extra), .m_axis_quality(m_axis_quality),
         .integrity_new_observation(integrity_new_observation),
         .integrity_frame_stride(integrity_frame_stride),
         .integrity_fft_record(integrity_fft_record),.integrity_pack_record(integrity_pack_record),

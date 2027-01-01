@@ -125,6 +125,7 @@ class T510CatalogFinalizerTests(unittest.TestCase):
     @staticmethod
     def _run(bitstream: Path, discovery: Path, fixed: Path, catalog: Path) -> subprocess.CompletedProcess[str]:
         metadata = json.loads((ROOT / "config/t510/current_release.json").read_text())
+        metadata.update(core_version=f"0x{CURRENT_CORE_VERSION:08x}", spec_header_version=8)
         # This fixture models a fully qualified production release independent
         # of whether the workstation currently holds a diagnostic candidate.
         metadata.pop('publication_scope', None)

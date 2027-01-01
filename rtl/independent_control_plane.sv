@@ -180,7 +180,7 @@ module spec_quant_control(
         end
     always_comb begin
         case(rd_addr)
-            0:rd_data=32'h53515137;
+            0:rd_data=32'h53515138;
             4:rd_data={30'd0,shadow[33:32]};
             8:rd_data=shadow[31:0];
             12:rd_data={29'd0,ack_sync[2],configurable,busy};

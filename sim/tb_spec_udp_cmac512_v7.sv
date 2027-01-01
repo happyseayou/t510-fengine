@@ -52,6 +52,9 @@ module tb_spec_udp_cmac512_v7 #(parameter integer FMT=0);
     logic [31:0] spec_chan0 = 32'd0;
     logic [1023:0] s_tdata = 1024'd0;
     logic [63:0] s_sample0 = SAMPLE0_BASE;
+    function automatic [31:0] quality(input integer slot);
+        quality = 32'h08000400 | (32'h1 << (11+slot)) | (32'h80 << (19-slot));
+    endfunction
     logic s_tvalid = 1'b0;
     wire s_tready;
 
@@ -252,7 +255,7 @@ module tb_spec_udp_cmac512_v7 #(parameter integer FMT=0);
         .spec_fft_shift(16'h00ff),
         .integrity_new_observation(1'b0),.aggregation_stats(stats),
         .spec_sample_rate_hz(slow_rate ? 32'd160_000_000 : 32'd320_000_000),
-        .spec_status_flags(32'h0000_0100),
+        .spec_status_flags(quality((s_sample0-SAMPLE0_BASE) >> (slow_rate ? 13 : 12))),
         .chan_split(32'd2048),
         .src_mac(SRC_MAC),
         .src_ip(32'h0a00_0101),
@@ -360,8 +363,8 @@ module tb_spec_udp_cmac512_v7 #(parameter integer FMT=0);
         `TB_CHECK_EQ(captured_keep[FRAME_BEATS-1], 64'h0000_03ff_ffff_ffff, "SPEC tail tkeep");
         `TB_CHECK_EQ(captured_last[FRAME_BEATS-1], 1'b1, "SPEC first frame tlast");
 
-        $display("validated initial SPEC7 group, fmt=%d", FMT);
-        vector_fd=$fopen($sformatf("spec7-iq%0d.bin",16>>FMT),"wb");
+        $display("validated initial SPEC8 group, fmt=%d", FMT);
+        vector_fd=$fopen($sformatf("spec8-iq%0d.bin",16>>FMT),"wb");
         for(integer k=0;k<8448+EXT;k++)
             $fwrite(vector_fd,"%c",frame_byte_at(0,k+42));
         $fclose(vector_fd);
@@ -398,6 +401,10 @@ module tb_spec_udp_cmac512_v7 #(parameter integer FMT=0);
             end
             check_frame_byte(packet,102,NT,"SPEC time_count intact");
             check_frame_byte(packet,103,8'd0,"SPEC time_count high intact");
+            for(integer j=0;j<NT;j++)
+                for(integer q=0;q<4;q++)
+                    check_frame_byte(packet,(j==0 ? 122 : 298+(j-1)*128+24)+q,
+                        quality(j)>>(8*q),"SPEC8 per-spectrum quality");
             for(integer j=1;j<NT;j++)
                 check_frame_byte(packet,298+(j-1)*128+40,7+j,"independent model");
             for(integer n=0;n<2048*NT;n++) begin
@@ -436,7 +443,7 @@ module tb_spec_udp_cmac512_v7 #(parameter integer FMT=0);
         check_frame_byte(15, 37, 8'he3, "SPEC packet15 dst port low");
 
         check_frame_byte(0, 42, EXT&255, "SPEC T510 header bytes low");
-        check_frame_byte(0, 44, 8'h07, "SPEC T510 version low");
+        check_frame_byte(0, 44, 8'h08, "SPEC T510 version low");
         check_frame_byte(0, 46, 8'h30, "SPEC T510 magic byte0");
         check_frame_byte(0, 49, 8'h54, "SPEC T510 magic byte3");
         check_frame_byte(0, 56, 8'hbb, "SPEC board byte");
@@ -454,7 +461,7 @@ module tb_spec_udp_cmac512_v7 #(parameter integer FMT=0);
         check_frame_byte(0, 120, 1+FMT, "SPEC product byte0");
         check_frame_byte(0, 121, 8'hf1, "SPEC product byte1");
         check_frame_byte(0, 122, 8'h00, "SPEC status byte0");
-        check_frame_byte(0, 123, 8'h01, "SPEC FFT-only status byte1");
+        check_frame_byte(0, 123, 8'h0c, "SPEC FIR and PFB status byte1");
         check_frame_byte(0, 126, 8'hff, "SPEC FFT shift low");
         check_frame_byte(0, 128, 8'h00, "SPEC taps low");
         check_frame_byte(15, 116, 8'h0f, "SPEC final block_index low");

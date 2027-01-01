@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "product": "fengine-current",
-  "target_core_version": "0x0001003a",
-  "spec_header_version": 7,
+  "target_core_version": "0x0001003b",
+  "spec_header_version": 8,
   "spec_header_bytes": 256,
   "tracking_format": "T510_MODEL_V2",
   "state": "PHYSICAL_REVIEW_PASS",
   "published_manifest": "current_release.json",
-  "publication_rule": "Publish only the current GUI-exported core3a bitstream matched to current_release.json; never fall back automatically.",
+  "publication_rule": "Publish only the current GUI-exported core3b bitstream matched to current_release.json; never fall back automatically.",
   "source_format": "T510_TONE_SOURCE_V1",
   "source_frequencies_hz": [
     180000000,
@@ -15,6 +15,6 @@
     240000000
   ],
   "source_amplitude_percent": 25,
-  "candidate_scope": "SPEC7 IQ16x1 IQ8x2 IQ4x4. Offline candidate for commissioning. Qualification pending.",
-  "bitstream_sha256": "913dbd7c40eee6070934ff199fffc79da0948324eef5a489c3788906cdb3e842"
+  "candidate_scope": "SPEC8 per-spectrum FIR and FFT masks. Offline candidate for commissioning. Qualification pending.",
+  "bitstream_sha256": "b72a005fa480c3b814799af59046abb8298bfd7bf16f9455e085a24026f14013"
 }

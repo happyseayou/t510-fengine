@@ -10,8 +10,12 @@ set current_synth [get_runs synth_1]
 if {[regexp -nocase {running|queued} [get_property STATUS $current_synth]]} {
     error "cannot change synthesis settings while a run is active"
 }
+# Flow_PerfOptimized_high keeps every equivalent register by default.
+# Allow synthesis to merge unprotected copies. Explicit DONT_TOUCH banks
+# remain local, and physical fanout optimization can replicate by location.
 set_property -dict [list \
     STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE LogicCompaction \
+    STEPS.SYNTH_DESIGN.ARGS.KEEP_EQUIVALENT_REGISTERS false \
     STEPS.SYNTH_DESIGN.ARGS.NO_LC true] $current_synth
 set current_synth_gate [file join $current_script_dir t510_synth_netlist_gate.tcl]
 set current_synth_hook [get_property STEPS.SYNTH_DESIGN.TCL.POST $current_synth]
@@ -38,9 +42,12 @@ if {$current_old_hook ne "" && [file normalize $current_old_hook] ne $current_ga
     error "existing pre-bitstream hook requires explicit integration: $current_old_hook"
 }
 set_property strategy Performance_WLBlockPlacementFanoutOpt $current_impl
+# Override the strategy's WLDrivenBlockPlacement after selecting it. Explore
+# spends more effort on detailed placement before the existing 85% CLB gate.
 set_property -dict [list \
     STEPS.OPT_DESIGN.ARGS.DIRECTIVE ExploreArea \
     STEPS.OPT_DESIGN.TCL.PRE $current_retirement_hook \
+    STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Explore \
     STEPS.PLACE_DESIGN.TCL.POST [file join $current_script_dir t510_placed_resource_gate.tcl] \
     STEPS.PHYS_OPT_DESIGN.IS_ENABLED true \
     STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveFanoutOpt \
@@ -50,4 +57,4 @@ set_property -dict [list \
     STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true \
     STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore \
     STEPS.WRITE_BITSTREAM.TCL.PRE $current_gate] $current_impl
-puts "T510_TIMING_CLOSURE_PROFILE_APPLIED no_lc/area_resynthesis/fanout_opt/post_route_opt/pre_bitstream_gate"
+puts "T510_TIMING_CLOSURE_PROFILE_APPLIED no_lc/merge_equivalent/area_resynthesis/place_explore/fanout_opt/post_route_opt/pre_bitstream_gate"

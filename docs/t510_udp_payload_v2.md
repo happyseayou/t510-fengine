@@ -1,4 +1,4 @@
-# T510 TIME/SPEC UDP Payload（TIME v2/v3、SPEC v7）
+# T510 TIME/SPEC UDP Payload（TIME v2/v3、SPEC v8）
 
 本文是当前 T510 F-engine 的 TIME 与 SPEC UDP 线格式合同。RTL 发送端、Python
 诊断代码、Rust 接收机和下游程序都应按本文解释 UDP payload；`sample0` 始终属于
@@ -6,14 +6,14 @@ RFDC 的 `320 MS/s` 复基带时基，不能按 `3.84 GS/s` 模拟采样时钟�
 
 ## 帧与报文长度
 
-TIME 保持128-byte头；current SPEC v7使用256、384或640字节头。历史SPEC v2/v3、v4、v5分别使用128、160、192-byte头，保留离线解析：
+TIME 保持128-byte头；current SPEC v8使用256、384或640字节头。历史SPEC v2/v3、v4、v5分别使用128、160、192-byte头，保留离线解析：
 
 | 层次 | 字节数 | 内容 |
 | --- | ---: | --- |
 | Ethernet II header | 14 | 无 VLAN tag |
 | IPv4 header | 20 | IHL=5，protocol=UDP |
 | UDP header | 8 | checksum 当前为0 |
-| T510 header | TIME 128 / SPEC v7 256 / 384 / 640 | 16 / 32 / 48 / 80 个64-bit word |
+| T510 header | TIME 128 / SPEC v8 256 / 384 / 640 | 16 / 32 / 48 / 80 个64-bit word |
 | TIME 或 SPEC payload | 8192 | TIME 固定 IQ16，SPEC 可选 IQ16、IQ8、IQ4 |
 
 TIME 与历史 SPEC v2/v3 满足：
@@ -22,7 +22,7 @@ TIME 与历史 SPEC v2/v3 满足：
 - UDP datagram（含 UDP header）：`8328 B`
 - Ethernet frame（不含 FCS）：`8362 B`
 
-默认 IQ16 的 SPEC v7 UDP payload为`8448 B`，UDP datagram为`8456 B`，Ethernet frame不含FCS为`8490 B`。接收机必须启用足以容纳该帧的 jumbo MTU。TIME 默认使用 UDP 端口
+默认 IQ16 的 SPEC v8 UDP payload为`8448 B`，UDP datagram为`8456 B`，Ethernet frame不含FCS为`8490 B`。接收机必须启用足以容纳该帧的 jumbo MTU。TIME 默认使用 UDP 端口
 `4300..4307`，SPEC 默认使用 `4308..4323`；端口属于部署路由配置，不改变下面的
 payload 布局。
 
@@ -34,7 +34,7 @@ payload 布局。
 
 | Word | bits `63..0` | TIME | SPEC |
 | ---: | --- | --- | --- |
-| 0 | `{magic[31:0], version[15:0], header_bytes[15:0]}` | `magic=0x54353130`，`header_bytes=128` | 同 magic，版本 7，头长 128×(1+N) |
+| 0 | `{magic[31:0], version[15:0], header_bytes[15:0]}` | `magic=0x54353130`，`header_bytes=128` | 同 magic，版本 8，头长 128×(1+N) |
 | 1 | `{board_id, stream_type, epoch_mode, flags}`，每项16 bit | `stream_type=1` | `stream_type=0` |
 | 2 | `unix_sec[63:0]` | 公共时间元数据 | 同 TIME |
 | 3 | `pps_count[63:0]` | PPS计数 | 同 TIME |
@@ -52,7 +52,7 @@ payload 布局。
 | 15 | `sync_status[63:0]` | `{mts_result_id, scheduled_sync_status}` | 同 TIME |
 
 TIME 基础头版本为2；当 `sync_generation != 0` 时，RTL 把 `version` 置为3，并启用
-word 12..15 的调度同步扩展。SPEC7 始终包含调度字段。早期解析器曾把 word 15 的
+word 12..15 的调度同步扩展。SPEC8 始终包含调度字段。早期解析器曾把 word 15 的
 低32 bit称为 `header_crc`；当前线上没有独立 header CRC，该位置属于
 `sync_status`，不能再单独做 CRC 校验。
 
@@ -103,9 +103,42 @@ TIME 接收机应同时检查 `seq_no`、`frame_id` 和上述 `sample0` 增量�
 
 ## SPEC payload
 
-### SPEC7 输出量化与时间聚合
+## SPEC8
 
-生产流只发送 SPEC7。位宽唯一决定谱数 N，IQ16 为 1，IQ8 为 2，IQ4 为 4。
+源码目标为 core `0x0001003b`。Agent 在能力中声明 `spectrum_quality`，模式为
+`t510.spec-quality.v1`。实际部署须核对固件、Agent 和接收端的共同合同。
+历史 SPEC7 的高位含调试信息，不可按新语义解读。头长、数据布局、端点和包率均不变。
+
+### 每谱质量
+
+T0 使用 Word 10 低 32 位（UDP 载荷偏移 80）。Ti（i 从 1 起）使用相应描述符
+字 3 的低 32 位（偏移 128×(1+i)+24）。量化掩码所在的 Word 11 或描述符字 4 紧随其后。
+掩码最低位为 ADC0，最高位为 ADC7。
+
+| 位 | 含义 |
+|---|---|
+| 31..29 | 保留，必须为零 |
+| 28 | 结构故障锁存，等于 bit 3 |
+| 27 | 掩码可信，必须与 bit 28 互反。置位不保证各掩码为零 |
+| 26..19 | 各路 XFFT 的 OVFLO，覆盖整个 4096 点变换 |
+| 18..11 | FIR 增益后进入 FFT 前的 IQ16 饱和，本谱任一 I 或 Q 越界即置位 |
+| 10..8 | PFB 有效、半带抗混叠、旧 FFT-only 标志 |
+| 7 | FFT 输入停顿，置位时 bit 28 必须为 1 |
+| 3 | 结构故障摘要，不再混入数值溢出 |
+| 其余低位 | 保留原运行状态 |
+
+FIR 与 FFT 掩码对同一谱的 16 块相同。FIR 标记指该次滤波的输出，无需再扩展八个窗口。
+它不检测模拟 ADC 削波或后续相位补偿饱和。Word 11[15:8] 仅覆盖本谱本频块的低位宽量化饱和。
+接收端应逐谱检查结构、身份、补偿与覆盖，再按三个掩码的并集排除涉及相应输入的基线样本，
+按实际参与积分的样本数计权。相邻谱和无关输入独立判断。
+
+TLAST、停顿、帧队列或数据对齐故障使掩码失去可信度。结构故障须按数据通路故障处理，
+不可当成单路异常继续使用。保留位或互检关系错误应拒收。AXI 累计计数和内部状态仍用于健康诊断，
+不能用历史累计值替代当前谱的标记。
+
+### 输出量化与时间聚合
+
+生产流只发送 SPEC8。位宽唯一决定谱数 N，IQ16 为 1，IQ8 为 2，IQ4 为 4。
 基础头为 256 B，每个后续时间点追加 128 B，全部描述符在科学数据之前。
 每包恰有 8192 B 科学数据，最大 IPv4 数据报 8860 B，整条链路推荐 MTU 9000。
 每块板的 16 个端点使用相同位宽，频道、输入、时间、身份和补偿标志沿用原布局。
@@ -121,7 +154,7 @@ IQ16 使用原始尺度字段。IQ8 和 IQ4 将 Word 11[31:16] 的 scale_mode �
 Word 8[63:32] 的 scale_id 等于八个四位移位量拼接，ADC0 在最低四位，ADC7 在最高四位。
 Word 11[15:8] 为本谱本频块量化饱和掩码，位 8 对应 ADC0，位 15 对应 ADC7。其余保留位为零。
 掩码可逐谱变化，不参与尺度身份，不改变补偿有效性。时间流保持原格式。
-接收端应同时验证格式、产品、尺度模式、维度和实际长度。全部位宽均需下游升级至 SPEC7 后联调。
+接收端应同时验证格式、产品、尺度模式、维度和实际长度。全部位宽均需下游升级至 SPEC8 后联调。
 
 对原有相位补偿后的有符号 IQ16 分量 x，令 s 为本路移位量。
 取绝对值除以 2^s 并四舍五入，半整数远离零，恢复符号，饱和至 [-128,127] 或 [-8,7]。
@@ -150,9 +183,9 @@ s 为零时只执行饱和。复数偏移为 `header_bytes + ((time_idx*256+loca
 STOP 与 ABORT 均立即清空，不补零、不发短包。尾谱最多 N-1 个，另计未完成谱、已成组缓存及 FIFO 清空。
 快照随命令2同步返回，32位统计按模计数，新观测清零。提交 FIFO 不能证明下游已收到。
 
-[IQ16](../tests/data/spec7-iq16.bin)、[IQ8](../tests/data/spec7-iq8.bin)、[IQ4](../tests/data/spec7-iq4.bin)
+[IQ16](../tests/data/spec8-iq16.bin)、[IQ8](../tests/data/spec8-iq8.bin)、[IQ4](../tests/data/spec8-iq4.bin)
 为 RTL 仿真的原始 UDP 载荷，不含网络头。测试使用合成状态位，仅验证传输。
-用 python.packet.decode_spec7 解码。首谱 sample0=137438953472，模型 ID 从 7 起逐谱递增，
+第 i 谱标记 FIR ADC i、FFT ADC (7−i)。用 python.packet.decode_spec8 解码。首谱 sample0=137438953472，模型 ID 从 7 起逐谱递增，
 每谱 2048 个复数。逐样本参考算法见 [向量测试](../tests/test_t510_spec_quant.py)。
 
 ### 控制与回执
@@ -171,7 +204,7 @@ STOP 与 ABORT 均立即清空，不补零、不发短包。尾谱最多 N-1 个
 
 | AXI-Lite 偏移 | 含义 |
 |---|---|
-| 0xD100 | 只读能力标识 0x53515137，缺失时拒绝配置 |
+| 0xD100 | 只读能力标识 0x53515138，缺失时拒绝配置 |
 | 0xD104 / 0xD108 | 影子格式编号和八路移位量 |
 | 0xD10C | 写 1 提交，写 2 采集计数快照。读 bit0 忙、bit1 允许配置、bit2 确认翻转 |
 | 0xD110 / 0xD114 | 数据时钟域生效格式和移位量 |
@@ -218,7 +251,7 @@ Q             = le_i16(byte_offset + 2)
 ```
 
 当前参数给出 `1 * 256 * 8 * 4 = 8192 B`。接收机用 `block_index` 建立16-bit
-coverage mask；只有0..15全部出现，才构成完整4096-bin频谱。SPEC7 按 `floor(frame_id / block_count)` 与包内谱序号归组，因此同一完整频谱的16个块必须连续发送，
+coverage mask；只有0..15全部出现，才构成完整4096-bin频谱。SPEC8 按 `floor(frame_id / block_count)` 与包内谱序号归组，因此同一完整频谱的16个块必须连续发送，
 并保持 `seq_no/frame_id` 逐包连续。
 
 SPEC 的 bin 保持 FFT 原始顺序。令 `k=global_bin`、`Fs=spec_sample_rate_hz`：
@@ -242,7 +275,7 @@ rf_hz       = center_hz + baseband_hz
 
 无论 TIME 还是 SPEC，接收端至少应执行：
 
-1. 校验 magic、stream_type 和协议版本。TIME 接收 v2/v3，SPEC 只接收 v7。
+1. 校验 magic、stream_type 和协议版本。TIME 接收 v2/v3，SPEC 只接收 v8。
 2. 按格式核对产品编号、尺度、N、header_bytes 和实际 UDP 长度。
 3. 校验 ninput=8、payload_bytes=8192，拒绝短包和额外字节。
 4. TIME 校验固定64 beat及 sample0 步长。SPEC 校验 16×256×N、8-tap PFB 和逐谱块覆盖。
@@ -296,7 +329,7 @@ currentd的正式任务使用100 ms或1 s的`sample0`分桶，一次累计八路
 
 ## 当前数值身份
 
-历史 `CORE_VERSION=0x00010037` 使用 v2/v3 头。current `0x0001003a` 默认使用IQ16 payload和原数字尺度，SPEC使用v7的可变长度头。`fft_shift`
+历史 `CORE_VERSION=0x00010037` 使用 v2/v3 头。current `0x0001003b` 默认使用IQ16 payload和原数字尺度，SPEC使用v8的可变长度头。`fft_shift`
 仍是实际 XFFT 缩放调度 `0x0556`，不能用它编码 PFB 增益。新 core 的 8-tap 系数仍为
 Q1.17，FIR 累加器在 IQ16 对称舍入前右移 16 位；相对 v34，此处电压尺度增加 2 倍。
 RFDC 八路 QMC 使用增益 `16383/8192`、禁用相位校正、零偏置，并通过 TILE 事件更新。
@@ -331,13 +364,13 @@ flags：`1=VALID`、`2=TRANSITION`、`4=HISTORY_SHORT`、`8=SATURATED`、`16=FAU
 16块必须共享板号、模型编号、tag、CRC、effective_sample0、sample0；不得跨模型拼谱。
 不同块的饱和标志可不同，接收机排除对应无效数据；正式测量遇到无效帧或身份变化则报告失败。
 
-IQ16 SPEC数据偏移由实际`header_bytes`计算：v7 IQ16 与历史 v6 为256、v5为192、v4为160、v2/v3为128：
+IQ16 SPEC数据偏移由实际`header_bytes`计算：v8 IQ16 与历史 v6 为256、v5为192、v4为160、v2/v3为128：
 `byte_offset = header_bytes + (local_bin * 8 + adc) * 4`。
 PFB 跨模型窗口仍发送，包号与时间连续；公共4100有效样本等待只增加处理延迟，
 `sample0` 仍表示补偿后共同逻辑参考时间，单位为320 MS/s原始 tick。
 数值符号和手动实验见[固定补偿说明](CORRECTION.md)。
 
-## current SPEC v7独立模型与时间身份
+## current SPEC v8独立模型与时间身份
 
 word 20..23沿用v5的模型区间和源身份；word 24..31在v6新增。全部为little-endian uint64。
 

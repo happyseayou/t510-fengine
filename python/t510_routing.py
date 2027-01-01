@@ -81,7 +81,7 @@ def _endpoint(row):
 def read(core):
     state = core.read_status()
     if state['core_version'] != independent.CORE:
-        raise RuntimeError('routing requires core3a')
+        raise RuntimeError('routing requires core3b')
     return {'schema': SCHEMA, 'board_id': state['board_id'],
             'source': core.read_tx_source_identity(),
             'endpoints': [_endpoint(row) for row in core.read_tx_endpoints(IDS)],
@@ -138,7 +138,7 @@ def read_flows(core, *, state=None):
     if state is None:
         state = core.read_status()
     if state['core_version'] != independent.CORE:
-        raise RuntimeError('flow routing requires core3a')
+        raise RuntimeError('flow routing requires core3b')
     rate_code = state['science_sample_rate_mode']
     mode_code = state['science_output_mode']
     multiflow = state['science_time_multiflow_control']

@@ -21,6 +21,38 @@ proc get_property {key object} {
 }
 '''
 class TimingGateTests(unittest.TestCase):
+    def test_packing_profile_overrides_performance_defaults_and_keeps_gates(self):
+        script = r'''
+proc get_runs {run} {return $run}
+proc get_property {key run} {return {}}
+proc set_property {key value run} {
+    global props
+    if {$key eq "strategy"} {
+        set props($run,STEPS.PLACE_DESIGN.ARGS.DIRECTIVE) WLDrivenBlockPlacement
+    } elseif {$key eq "-dict"} {
+        foreach {k v} $value {set props($run,$k) $v}
+    } else {set props($run,$key) $value}
+}
+set props(synth_1,STEPS.SYNTH_DESIGN.ARGS.KEEP_EQUIVALENT_REGISTERS) true
+if {[catch {
+    source scripts/t510_timing_closure.tcl
+    foreach {key expected} {
+        synth_1,STEPS.SYNTH_DESIGN.ARGS.KEEP_EQUIVALENT_REGISTERS false
+        synth_1,STEPS.SYNTH_DESIGN.ARGS.NO_LC true
+        impl_1,STEPS.OPT_DESIGN.ARGS.DIRECTIVE ExploreArea
+        impl_1,STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Explore
+        impl_1,STEPS.PLACE_DESIGN.TCL.POST t510_placed_resource_gate.tcl
+        impl_1,STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveFanoutOpt
+        impl_1,STEPS.ROUTE_DESIGN.TCL.POST t510_post_route_gate.tcl
+        impl_1,STEPS.WRITE_BITSTREAM.TCL.PRE t510_pre_bitstream_gate.tcl
+    } {
+        if {[file tail $props($key)] ne $expected} {error "unexpected $key = $props($key)"}
+    }
+} reason]} {puts stderr $reason; exit 1}
+'''
+        result = subprocess.run(['tclsh'], cwd=ROOT, input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_absolute_model_partition_uses_real_state_and_rejects_bad_clocks(self):
         cases=[(64,32,'adc',12.5),(0,32,'adc',12.5),(63,32,'adc',12.5),
                (64,31,'adc',12.5),(64,32,'other',12.5),(64,32,'other',3.103),

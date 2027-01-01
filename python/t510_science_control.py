@@ -335,7 +335,7 @@ def execute(core, journal_path, action, body):
         raise RuntimeError('retired joint control; use independent source/receiver endpoints')
     version=int(core.ctrl.read(0))
     if version != CURRENT_CORE_VERSION:
-        raise RuntimeError('timing control requires current core3a')
+        raise RuntimeError('timing control requires current core3b')
     envelope=ENVELOPE|{'session_id'}
     if set(body) < envelope or not envelope <= set(body): raise ValueError('missing science owner/operation envelope')
     for key in ('owner_id', 'operation_id', 'observation_id'):

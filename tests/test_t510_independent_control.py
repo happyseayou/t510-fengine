@@ -80,7 +80,7 @@ def test_old_core_and_invalid_batch_rejected_before_any_mmio_mutation(tmp_path):
     with pytest.raises(ValueError):execute(core,tmp_path/'queue.json','receiver','load',body)
     assert not core.ctrl.writes
     core.ctrl.reg[0]=0x10039
-    with pytest.raises(RuntimeError,match='core3a'):execute(core,tmp_path/'queue.json','receiver','load',request())
+    with pytest.raises(RuntimeError,match='core3b'):execute(core,tmp_path/'queue.json','receiver','load',request())
     assert not core.ctrl.writes
 
 def test_different_queue_session_and_cancel_do_not_share_lifetime(tmp_path):
@@ -231,7 +231,7 @@ def test_pps_snapshot_has_precise_identity_but_does_not_claim_utc_qualification(
     assert result['scheduler_pps_count']==str((1<<63)+37) and result['scheduler_pps_coherent']
     assert core.ctrl.writes==[(PPS_BASE+4,1)]
     core.ctrl.reg[0]=0x10039;before=len(core.ctrl.writes)
-    with pytest.raises(RuntimeError,match='core3a'):pps_status(core)
+    with pytest.raises(RuntimeError,match='core3b'):pps_status(core)
     assert len(core.ctrl.writes)==before
 
 def test_pps_scheduler_bridge_rejects_a_counter_crossing_during_capture():

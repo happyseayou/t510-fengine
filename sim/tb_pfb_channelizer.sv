@@ -16,6 +16,7 @@ module tb_pfb_channelizer;
     logic clear = 1'b0;
     logic [135:0] cfg_gain = {8{17'd4096}};
     wire [255:0] gain_clips;
+    wire [17:0] output_quality;
     integer gain_case=0, dump_input=0, dump_output=0;
     integer correction_case=0;
 `ifdef T510_SIM_FAST_IP_CLOCK
@@ -316,6 +317,8 @@ module tb_pfb_channelizer;
         .cfg_taps(cfg_taps),
         .cfg_fft_shift(cfg_fft_shift),
         .cfg_gain(cfg_gain), .gain_clip_counts(gain_clips),
+        .integrity_new_observation(1'b0), .integrity_frame_stride(16'd4096),
+        .m_axis_quality(output_quality),
         .cfg_chan0(cfg_chan0),
         .cfg_chan_count(cfg_chan_count),
         .cfg_time_count(cfg_time_count),
@@ -412,6 +415,16 @@ module tb_pfb_channelizer;
         if (!rst_n) begin
             out_count <= 0;
         end else if (m_axis_tvalid && m_axis_tready) begin
+            `TB_CHECK_EQ(output_quality[17:16],2'b01,"frame quality is trustworthy")
+            if (test_case == 1) begin
+                `TB_CHECK_EQ(output_quality[15:0],16'd0,"zero input has no numeric masks")
+            end
+            if (test_case == 2) begin
+                // Single-window test, compare against independent cumulative statistics.
+                for (integer lane=0;lane<8;lane=lane+1) begin
+                    `TB_CHECK_EQ(output_quality[lane],(|gain_clips[lane*32+:32]),"FIR clip lane matches counter")
+                end
+            end
             if (dump_output) for (integer c=0;c<4;c=c+1)
                 $fdisplay(dump_output,"%064h",m_axis_tdata[c*256+:256]);
             out_packet_idx = out_count / BEATS_PER_SPEC_PACKET;

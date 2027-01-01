@@ -16,20 +16,23 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_current_artifact_matches_isolated_python_and_watchdog_defaults():
     meta = json.loads((ROOT / 'config/t510/current_release.json').read_text())
     candidate = json.loads((ROOT / 'config/t510/current_build.json').read_text())
-    if meta['spec_header_version'] != candidate['spec_header_version']:
+    if meta['core_version'] != candidate['target_core_version']:
+        with pytest.raises(ValueError, match='current identity'):
+            gate.check(ROOT, meta)
+    elif meta['spec_header_version'] != candidate['spec_header_version']:
         with pytest.raises(ValueError, match="SPEC header"):
             gate.check(ROOT, meta)
     meta = dict(candidate, core_version=candidate['target_core_version'])
     result = gate.check(ROOT, meta)
     assert result['status'] == 'PASS'
-    assert set(result['versions'].values()) == {0x1003a}
-    assert result['spec'] == {'version': 7, 'header_bytes': 256}
+    assert set(result['versions'].values()) == {0x1003b}
+    assert result['spec'] == {'version': 8, 'header_bytes': 256}
     for key, value in (('core_version', '0x00010039'), ('spec_header_bytes', 192)):
         with pytest.raises(ValueError):
             gate.check(ROOT, dict(meta, **{key: value}))
 
 
-@pytest.mark.parametrize('version,packet_version,header', [(0x10038,4,160),(0x10039,5,192),(0x1003a,7,256)])
+@pytest.mark.parametrize('version,packet_version,header', [(0x10038,4,160),(0x10039,5,192),(0x1003a,7,256),(0x1003b,8,256)])
 def test_supported_header_and_gain_identities_preserve_exact_scale(version, packet_version, header):
     assert contract.spec_contract(version) == {'version': packet_version, 'header_bytes': header}
     rows = [dict(tile=t, block=b, qmc=qmc_settings()) for t in range(4) for b in range(2)]
@@ -48,16 +51,16 @@ def test_supported_header_and_gain_identities_preserve_exact_scale(version, pack
             core.read_gain_settings()
 
 
-@pytest.mark.parametrize('version', [0,0x1003b,0x10040])
+@pytest.mark.parametrize('version', [0,0x1003c,0x10040])
 def test_unknown_current_header_never_defaults_to_an_old_format(version):
     with pytest.raises(ValueError):contract.spec_contract(version)
 
 
 def test_controller_default_connects_new_core_and_rejects_wrong_identity():
-    core=Mock();core.read_status.return_value={'core_version':0x1003a}
+    core=Mock();core.read_status.return_value={'core_version':0x1003b}
     with patch.object(t510_control,'T510FEngine',return_value=core):
         controller=t510_control.FEngineController('/not-loaded.bit')
-        assert controller.connect(download=False)['core_version']==0x1003a
+        assert controller.connect(download=False)['core_version']==0x1003b
         core.read_status.return_value={'core_version':0x10039}
         with pytest.raises(RuntimeError,match='CORE_VERSION mismatch'):
             controller.connect(download=False)

@@ -1,8 +1,8 @@
-"""SPEC7 output scale contract and hardware acknowledgement."""
+"""SPEC8 output scale contract and hardware acknowledgement."""
 import time
 
 BASE = 0xD100
-MAGIC = 0x53515137
+MAGIC = 0x53515138
 BITS = (16, 8, 4)
 
 
@@ -30,7 +30,7 @@ def validate(c, body):
         if c.read(BASE+12) & 3 != 2:
             raise ValueError('stop and disarm receiver before changing SPEC quantization')
     else:
-        raise ValueError('SPEC7 firmware required')
+        raise ValueError('SPEC8 firmware required')
     return cfg
 
 
@@ -53,7 +53,7 @@ def command(c, op):
 
 def apply(c, cfg):
     if not supported(c):
-        raise RuntimeError('SPEC7 quantizer unavailable')
+        raise RuntimeError('SPEC8 quantizer unavailable')
     c.write(BASE+4, cfg[0])
     c.write(BASE+8, cfg[1])
     if (c.read(BASE+4), c.read(BASE+8)) != cfg:
@@ -70,7 +70,7 @@ def read(c, snapshot=False):
         raise RuntimeError('invalid SPEC format')
     result = dict(bits=BITS[fmt], shift_bits=[(shifts >> (4*i)) & 15 for i in range(8)],
                   payload_format=fmt, product_id=0xf101+fmt, payload_bytes=8192,
-                  protocol_version=7 if present else None, spectra_per_packet=1<<fmt,
+                  protocol_version=8 if present else None, spectra_per_packet=1<<fmt,
                   header_bytes=128+(128<<fmt), udp_payload_bytes=8320+(128<<fmt),
                   configurable=present)
     if fmt:

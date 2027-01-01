@@ -1370,7 +1370,7 @@
     "/api/v2/interferometer/capabilities": {
       "get": {
         "summary": "Independent source/receiver queue capabilities",
-        "description": "Read-only. supported=false on core39; core3a hardware and aperture identities are required before independent writes.",
+        "description": "Read-only. supported=false on core39; core3b hardware and aperture identities are required before independent writes.",
         "responses": {
           "200": {
             "description": "Actual hardware capability"
@@ -1410,7 +1410,7 @@
     "/api/v2/receiver/models/status": {
       "get": {
         "summary": "Independent receiver models status",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1436,7 +1436,7 @@
     "/api/v2/receiver/models/load": {
       "post": {
         "summary": "Independent receiver models load",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1498,7 +1498,7 @@
     "/api/v2/receiver/models/commit": {
       "post": {
         "summary": "Independent receiver models commit",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1560,7 +1560,7 @@
     "/api/v2/receiver/models/cancel": {
       "post": {
         "summary": "Independent receiver models cancel",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1622,7 +1622,7 @@
     "/api/v2/receiver/models/reset": {
       "post": {
         "summary": "Independent receiver models reset",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1684,7 +1684,7 @@
     "/api/v2/source/models/status": {
       "get": {
         "summary": "Independent source models status",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1710,7 +1710,7 @@
     "/api/v2/source/models/load": {
       "post": {
         "summary": "Independent source models load",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1772,7 +1772,7 @@
     "/api/v2/source/models/commit": {
       "post": {
         "summary": "Independent source models commit",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1834,7 +1834,7 @@
     "/api/v2/source/models/cancel": {
       "post": {
         "summary": "Independent source models cancel",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1896,7 +1896,7 @@
     "/api/v2/source/models/reset": {
       "post": {
         "summary": "Independent source models reset",
-        "description": "Core3a T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
+        "description": "Core3b T510_MODEL_V2: 80-word descriptors for one consumer. Separate session_id per queue; all 64-bit fields are decimal strings. Owner context identifies the shared environment. Mutations persist intent before MMIO and unknown writes are never retried. Reset requires a confirmed cancelled/inactive session. Full hardware integration and new release qualification required.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -1958,7 +1958,7 @@
     "/api/v2/receiver/configuration": {
       "get": {
         "summary": "Receiver input binding and hardware application status",
-        "description": "Core3a EA00/EB00 banks. Requested input flags and acknowledged immutable receiver/time context are returned separately; this does not qualify UTC.",
+        "description": "Core3b EA00/EB00 banks. Requested input flags and acknowledged immutable receiver/time context are returned separately; this does not qualify UTC.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -2032,7 +2032,7 @@
     "/api/v2/time/pps": {
       "get": {
         "summary": "Atomic PL PPS sample timestamp",
-        "description": "Core3a E900 snapshot. sample0 and sequence are decimal strings; returns host snapshot request brackets separately from PPS edge timing. A snapshot does not assign a UTC/TAI second or prove GPSDO PLL lock.",
+        "description": "Core3b E900 snapshot. sample0 and sequence are decimal strings; returns host snapshot request brackets separately from PPS edge timing. A snapshot does not assign a UTC/TAI second or prove GPSDO PLL lock.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"
@@ -2058,7 +2058,7 @@
       },
       "post": {
         "summary": "Configure independent eight-channel tone source with output muted",
-        "description": "Core3a only. Requires owner/session envelope, kind tone, rf_center_hz 200000000, rf_frequency_hz 180000000/220000000/240000000, amplitude_percent 25, wiring_id, expected_source_epoch (decimal string). session_id must be newer than the actual epoch; source queue must be empty/inactive. Linked loopback receiver must be stopped. Does not reconfigure RFDC or reset receiver time.",
+        "description": "Core3b only. Requires owner/session envelope, kind tone, rf_center_hz 200000000, rf_frequency_hz 180000000/220000000/240000000, amplitude_percent 25, wiring_id, expected_source_epoch (decimal string). session_id must be newer than the actual epoch; source queue must be empty/inactive. Linked loopback receiver must be stopped. Does not reconfigure RFDC or reset receiver time.",
         "responses": {
           "200": {
             "description": "Verified hardware result or status"

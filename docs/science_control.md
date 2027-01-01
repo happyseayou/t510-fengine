@@ -1,6 +1,6 @@
 # current 科学控制与运维入口
 
-current 为 core `0x0001003a`、SPEC v6／256-byte 头、8192-byte IQ16载荷、16块。
+current 为 core `0x0001003b`、SPEC v8／256、384、640 字节头、8192 字节载荷、16块。
 唯一硬件发布身份见[发布清单](../config/t510/current_release.json)。历史实测见
 [Stage 37b只读证据](../reports/stages/37b_00_status.md)，不代表本轮新软件已部署或通过科学资格。
 

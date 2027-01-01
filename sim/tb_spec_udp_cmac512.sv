@@ -228,7 +228,7 @@ module tb_spec_udp_cmac512;
         .spec_taps(16'd0),
         .spec_fft_shift(16'h00ff),
         .spec_sample_rate_hz(32'd100_000_000),
-        .spec_status_flags(32'h0000_0100),
+        .spec_status_flags(32'h0800_0400),
         .chan_split(32'd2048),
         .src_mac(SRC_MAC),
         .src_ip(32'h0a00_0101),
@@ -367,7 +367,7 @@ module tb_spec_udp_cmac512;
         check_frame_byte(15, 37, 8'he3, "SPEC packet15 dst port low");
 
         check_frame_byte(0, 42, 8'h00, "SPEC T510 header bytes low");
-        check_frame_byte(0, 44, 8'h07, "SPEC T510 version low");
+        check_frame_byte(0, 44, 8'h08, "SPEC T510 version low");
         check_frame_byte(0, 46, 8'h30, "SPEC T510 magic byte0");
         check_frame_byte(0, 49, 8'h54, "SPEC T510 magic byte3");
         check_frame_byte(0, 56, 8'hbb, "SPEC board byte");
@@ -385,7 +385,7 @@ module tb_spec_udp_cmac512;
         check_frame_byte(0, 120, 8'h01, "SPEC product byte0");
         check_frame_byte(0, 121, 8'hf1, "SPEC product byte1");
         check_frame_byte(0, 122, 8'h00, "SPEC status byte0");
-        check_frame_byte(0, 123, 8'h01, "SPEC FFT-only status byte1");
+        check_frame_byte(0, 123, 8'h04, "SPEC PFB status byte1");
         check_frame_byte(0, 126, 8'hff, "SPEC FFT shift low");
         check_frame_byte(0, 128, 8'h00, "SPEC taps low");
         check_frame_byte(15, 116, 8'h0f, "SPEC final block_index low");

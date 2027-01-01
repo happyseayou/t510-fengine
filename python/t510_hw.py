@@ -1355,13 +1355,13 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
     status = core.read_status()
     core_version = f"0x{int(status.get('core_version', 0)):08x}"
     digital_scaling = None
-    if int(status.get("core_version", 0)) in (0x00010036, 0x00010038, 0x00010039, 0x0001003a):
+    if int(status.get("core_version", 0)) in (0x00010036, 0x00010038, 0x00010039, 0x0001003b):
         try:
             digital_scaling = core.read_digital_scaling(require=False)
         except Exception as exc:
             digital_scaling = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
     from python import t510_spec_quant
-    quant = t510_spec_quant.read(core.ctrl) if int(status.get('core_version',0))==0x1003a else {}
+    quant = t510_spec_quant.read(core.ctrl) if int(status.get('core_version',0))==0x1003b else {}
     live_mts = _mts_summary(core, core_version=core_version)
     mts = (
         live_mts
@@ -1448,8 +1448,8 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
             "fft_shift": status.get("pfb_fft_shift"),
             "actual_packet_identity_observed": False,
         },
-        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a) else None,
-        "correction": _correction_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a) else None,
+        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b) else None,
+        "correction": _correction_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b) else None,
         "board_id": int(status.get("board_id", 0)),
         "streaming": streaming,
         "error_flags": int(status.get("error_flags", 0)),
@@ -2062,10 +2062,10 @@ def _configure(request: dict[str, Any]) -> dict[str, Any]:
     )
     output_load = _mark_output_load_production()
     rfdc_power = _mark_rfdc_power_normal()
-    if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a):
+    if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b):
         applied_core.read_digital_scaling(require=True)
         _write_json_atomic(GAIN_STATE_PATH, dict(state='VALID', settings=applied_core.read_gain_settings()))
-        if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a):
+        if int(applied_core_status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b):
             correction = applied_core.read_correction()
             _write_json_atomic(CORRECTION_STATE_PATH, dict(state='VALID',
                 correction_id=correction['correction_id'], model_tag=correction['model_tag'],
@@ -2137,9 +2137,9 @@ def _gain_validated(controller) -> dict[str, Any]:
 
 
 def _require_gain_start(controller) -> None:
-    if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a):
+    if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b):
         _gain_validated(controller)
-        if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003a):
+        if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b):
             if not _correction_snapshot(controller)['valid']:
                 raise HelperError('CORRECTION_RECONFIGURE_REQUIRED', 'correction journal or registers are inconsistent', exit_code=EXIT_STATE_CONFLICT)
 
@@ -3982,7 +3982,7 @@ def _science_operation(request, action):
     from python import t510_science_control as science
     controller = _controller(request)
     core = controller.require_core()
-    if int(core.ctrl.read(0))==0x0001003a and action.startswith('timing-'):
+    if int(core.ctrl.read(0))==0x0001003b and action.startswith('timing-'):
         return science.execute(core,_independent_path('source'),action,_body(request)) if action!='timing-status' else science.timing_status(core,_independent_path('source'))
     if action == 'science-status':
         status=_status_snapshot(controller)

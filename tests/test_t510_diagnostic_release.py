@@ -13,6 +13,7 @@ def fixture(tmp_path):
     metadata=json.loads((root/'config/t510/current_release.json').read_text())
     metadata.update(bitstream_sha256=digest,publication_scope='diagnostic_only')
     catalog=_catalog();catalog['diagnostic_only']=True;entry=catalog['bitstreams'][0];entry['sha256']=digest
+    metadata.update(core_version=entry["core_version"],spec_header_version=8)
     cycle={'rfdc_reset':2,'overlay_reload':2,'lmk_reload':2,'passed':6}
     entry['mts_qualifications']['external_10mhz']={
         'status':'commissioning','mts_adc_target_latency':492,'mts_dac_target_latency':-1,

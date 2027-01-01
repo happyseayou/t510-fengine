@@ -1013,7 +1013,7 @@ module spec_udp_cmac512 #(
             padded='0;padded[TOKEN_W-1:0]=token;
             case (idx)
                 0:  t510_word_from_token = {T510_MAGIC,
-                    16'd7,
+                    16'd8,
                     T510_HEADER_BYTES16+extension_size(token)};
                 1:  t510_word_from_token = {token_board(token), STREAM_SPEC, token_epoch(token), token_flags(token)};
                 2:  t510_word_from_token = token_unix(token);

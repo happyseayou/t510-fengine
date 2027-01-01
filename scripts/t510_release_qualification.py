@@ -162,13 +162,13 @@ class QualificationQueue:
                     "pl_unconfigured": True, "agent_error": payload}
 
     def prepare_relative_receiver(self, label: str, board_id: int) -> dict | None:
-        """Core3a static transport tests still need an explicit time binding.
+        """Core3b static transport tests still need an explicit time binding.
 
         No celestial/source model is loaded. Cancel/reset releases the temporary
         configuration owner while the separate immutable time binding remains.
         Thus the standard START/STOP gates retain their unowned static contract.
         """
-        if self.state.get("core_version") != "0x0001003a":
+        if self.state.get("core_version") != "0x0001003b":
             return None
         session = time.time_ns()
         sample = self.http("/api/v2/time/pps")

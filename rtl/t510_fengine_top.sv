@@ -731,6 +731,7 @@ module t510_fengine_top (
     wire         inactive_pfb_spec_tready;
     wire         wide_pfb_spec_tready;
     wire [31:0] pfb_status;
+    wire [17:0] pfb_quality;
     wire [31:0] pfb_frame_count;
     wire [31:0] pfb_overflow_count;
     wire [31:0] pfb_data_halt_count;
@@ -2648,7 +2649,11 @@ module t510_fengine_top (
     assign pfb_spec_cmac_sideband[112+:16]=pfb_packet_time_count;
     assign pfb_spec_cmac_sideband[128+:16]=16'd8;
     assign pfb_spec_cmac_sideband[144+:16]=pfb_fft_shift_cmac;
-    assign pfb_spec_cmac_sideband[160+:32]=pfb_status;
+    // Word 10 uses the existing live status slice of the output CDC.
+    // Keep cumulative bit 3 and XFFT config debug on the control path only.
+    assign pfb_spec_cmac_sideband[160+:32]=
+        {3'd0,pfb_quality,2'd0,pfb_status[8],pfb_status[7] && pfb_quality[17],
+         pfb_status[6:4],pfb_quality[17],pfb_status[2:0]};
     assign pfb_spec_cmac_sideband[192+:512]=corrected_spec_extra[511:0];
     assign pfb_spec_cmac_sideband[704+:512]=corrected_spec_extra[1855:1344];
     assign pfb_spec_sample0 = pfb_spec_sideband[0 +: 64];
@@ -2867,7 +2872,7 @@ module t510_fengine_top (
         .m_axis_sample0(pfb_spec_cmac_sample0),
         .m_axis_tvalid(pfb_spec_cmac_tvalid),
         .m_axis_tready(pfb_spec_cmac_tready),
-        .status(pfb_status),
+        .status(pfb_status),.m_axis_quality(pfb_quality),
         .frame_count(pfb_frame_count),
         .overflow_count(pfb_overflow_count),
         .data_halt_count(pfb_data_halt_count),
@@ -2930,7 +2935,7 @@ module t510_fengine_top (
     );
 
     assign spec_product_status_flags = {
-        21'd0,
+        pfb_status_data[31:11],
         (pfb_taps_data == 16'd8) && pfb_status_data[5] && !pfb_status_data[8],
         science_aa100_active && (science_sample_rate_mode == 2'd1),
         pfb_status_data[8],

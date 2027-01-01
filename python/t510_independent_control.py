@@ -1,4 +1,4 @@
-"""Core3a queue transactions. Caller holds the exclusive hardware worker lock.
+"""Core3b queue transactions. Caller holds the exclusive hardware worker lock.
 
 Owner is an environment; session is independently fenced for each queue. Intent
 is durable before MMIO. The existing current journal encoder retains immutable
@@ -6,6 +6,7 @@ per-operation receipts and never replays an interrupted write.
 """
 import errno
 import hashlib
+import json
 import time
 import uuid
 from pathlib import Path
@@ -14,7 +15,7 @@ from . import t510_spec_quant as quant
 from .t510_session import FORMAT, MAGIC, encode
 from .t510_science_wire import uint
 
-CORE=0x0001003a
+CORE=0x0001003b
 BASE={'receiver':0xe600,'source':0xec00}
 INPUT_BASE=0xea00
 PPS_BASE=0xe900
@@ -33,14 +34,17 @@ def receipt(path,operation_id):
     return result
 
 def capability(core):
-    from pathlib import Path
     from .t510_integrity import capability as integrity_capability
-    contracts_sha256=hashlib.sha256((Path(__file__).resolve().parents[1]/'config/contracts/current.json').read_bytes()).hexdigest()
+    contract=(Path(__file__).resolve().parents[1]/'config/contracts/current.json').read_bytes()
+    contracts_sha256=hashlib.sha256(contract).hexdigest()
+    data=json.loads(contract)['data']
     return {'supported':int(core.ctrl.read(0))==CORE and quant.supported(core.ctrl),'data_origin':'hardware','component_contracts_sha256':contracts_sha256,'format':FORMAT,'queue_capacity':32,'segment_ticks':'640000000','descriptor_words':80,'independent_consumers':True,'operation_receipts':True,'lifecycle_receipts':True,'http_disconnect_preserves_execution':True,
         'spec_quantization':{'bits':list(quant.BITS) if quant.supported(core.ctrl) else [],
             'spectra_per_packet_by_bits':{'16':1,'8':2,'4':4},'header_bytes_by_bits':{'16':256,'8':384,'4':640},
             'shift_range':[0,15],'default_bits':16,'path':'/api/v2/receiver/configuration'},
-        'protocol_version':7,'header_bytes':256,'time_kinds':['relative','simulated'],'real_utc_qualified':False,
+        'protocol_version':data['spec_version'],
+        'spectrum_quality':data['spectrum_quality'],
+        'header_bytes':256,'time_kinds':['relative','simulated'],'real_utc_qualified':False,
         'rf_workpoints':__import__('python.t510_rf_workpoints',fromlist=['capability']).capability(),
         'source_output_gate':{'supported':int(core.ctrl.read(0))==CORE and int(core.ctrl.read(journal.SOURCE))==journal.SOURCE_FORMAT,
             'path':'/api/v2/source/output','default_enabled':False,'scope':'all_8_dac'},
@@ -66,7 +70,7 @@ def time_evidence(core):
             'requires_actual_output_observation':True}}
 
 def time_context(core):
-    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('time context requires core3a')
+    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('time context requires core3b')
     c=core.ctrl
     if int(c.read(TIME_BASE+12))!=0x54494d32:raise RuntimeError('time context aperture identity mismatch')
     flags=int(c.read(TIME_BASE));names=('receive_session_id','time_mapping_id','anchor_sample0','anchor_tai_seconds','anchor_tai_fraction_ns','time_flags','source_session_id')
@@ -95,7 +99,7 @@ def wait_context(core,valid):
         time.sleep(.001)
 
 def receiver_configuration(core, snapshot=False):
-    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('independent queues require core3a')
+    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('independent queues require core3b')
     c=core.ctrl
     if int(c.read(INPUT_BASE+0x24))!=0x494e5032:raise RuntimeError('receiver input aperture identity mismatch')
     flags=int(c.read(INPUT_BASE));applied=int(c.read(INPUT_BASE+8))
@@ -106,7 +110,7 @@ def receiver_configuration(core, snapshot=False):
 
 def pps_status(core):
     """Fresh hardware capture; no claim that its pulse has a qualified UTC label."""
-    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('PPS capture requires core3a')
+    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('PPS capture requires core3b')
     c=core.ctrl
     if int(c.read(PPS_BASE+0x24))!=0x50505332:raise RuntimeError('PPS aperture identity mismatch')
     # The monitor sequence and scheduled-sync PPS counter have independent reset
@@ -130,7 +134,7 @@ def pps_status(core):
 
 def status(core,kind):
     if kind not in BASE:raise ValueError('model queue kind')
-    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('independent queues require core3a')
+    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('independent queues require core3b')
     b=BASE[kind];c=core.ctrl
     if int(c.read(b+0x24))!=MAGIC[kind]:raise RuntimeError('queue aperture identity mismatch')
     def u64(offset):
@@ -254,7 +258,7 @@ def execute(core,path,kind,action,body,*,append=None):
         if not isinstance(body[key],str) or not 1<=len(body[key])<=160:raise ValueError(key)
     for key in ('owner_generation','session_id'):
         if uint(body[key])==0:raise ValueError(key)
-    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('independent queues require core3a')
+    if int(core.ctrl.read(0))!=CORE:raise RuntimeError('independent queues require core3b')
     if type(body['expected_board_id']) is not int or body['expected_board_id']!=int(core.ctrl.read(core.regs.BOARD_ID)):raise ValueError('board identity')
     encoded=[]
     packed_context=None

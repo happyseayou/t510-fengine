@@ -96,10 +96,10 @@ class DigitalProofTests(unittest.TestCase):
                 path=root/name;path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_text((ROOT/name).read_text())
             path=root/'sim/tb_axi4_to_axil_bridge.sv'
-            path.write_text(path.read_text().replace("32'h0001_003a, \"burst beat 0", "32'h0001_0039, \"burst beat 0"))
+            path.write_text(path.read_text().replace("32'h0001_003b, \"burst beat 0", "32'h0001_0039, \"burst beat 0"))
             with patch('scripts.t510_correction_real_ip_check.ROOT',root):
                 with self.assertRaisesRegex(ValueError,'burst beat 0 version current'):
-                    check_core_version_contract('0x0001003a')
+                    check_core_version_contract('0x0001003b')
 
     def test_failed_run_evidence_survives_in_place_report_rewrite(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,6 +1,6 @@
 # T510 F-engine
 
-本仓库维护 T510 的唯一 current 产品：core `0x0001003a`、SPEC v6（256-byte 头）。
+当前源码目标为 core `0x0001003b`、[SPEC8](docs/t510_udp_payload_v2.md#spec8)（256/384/640 字节头）。实物发布身份以 `current_release.json` 与实测哈希为准。
 支持独立虚拟单音源、独立接收模型与时间绑定、八路粗细延迟和相位补偿，以及可对账的控制事务。
 硬件使用 3.84 GS/s RFDC、12×抽取/插值、160/320 MS/s 复基带和 4096 通道 8-tap PFB。
 

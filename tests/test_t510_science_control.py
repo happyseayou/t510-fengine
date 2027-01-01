@@ -174,7 +174,7 @@ class ScienceControlTransactions(unittest.TestCase):
 
     def test_old_core_cannot_execute_timing_writes(self):
         self.mmio.values[0] = 0x10039
-        with self.assertRaisesRegex(RuntimeError, 'requires current core3a'):
+        with self.assertRaisesRegex(RuntimeError, 'requires current core3b'):
             control.execute(self.core, self.journal, 'timing-marker', envelope())
         self.assertFalse(self.mmio.writes)
         self.assertFalse(self.journal.exists())

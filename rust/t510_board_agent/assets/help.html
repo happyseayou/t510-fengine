@@ -153,6 +153,7 @@ curl -sS http://192.168.100.117:8010/api/v2/sync/status | jq</pre>
 </main><section><h2>可调增益与 50 Ω ADU</h2>
 <p><code>GET /api/v2/gain</code> 回读八路实际倍率、DSA、配置有效状态和饱和计数。
 <code>POST /api/v2/gain</code> 在停流、未 armed、接收机停止接收时批量修改。
+SPEC8 的 <code>spectrum_quality</code> 逐谱报告 FIR 饱和和 FFT 溢出的八路掩码，量化饱和逐谱逐频块报告。结构故障使掩码失效，累计计数仅供诊断。<br>
 TIME 与 SPEC 独立，倍率 1/16～16，步进 1/4096（就近量化，中点向上）；DSA 0～27 dB，整数步进。
 普通 STOP/START 保留；完整 configure 恢复 1 倍、0 dB。失败保持停流，必须 configure 修复。</p>
 <p>1 倍表示当前默认数字尺度，包含固定 QMC 16383/8192 和 PFB shift16。
@@ -180,7 +181,7 @@ DSA 改变后重新测量噪声，不按衰减倍数直接推算接收链底噪�
 <p>完整 CONFIGURE 恢复零补偿，普通 STOP/START 保留补偿。调参不改变 RFDC、LMK、MTS 和 DAC 相位。
 本接口只接受固定参数及下一有效边界应用，不接受变化率或预约生效。状态或事务记录无法对账时需重新 CONFIGURE。</p></section>
 <section><h2>科学观测控制</h2>
-<p>current core3a 的模型时间与身份为十进制字符串。状态回读与源/模型生效分别核对。</p>
+<p>current core3b 的模型时间与身份为十进制字符串。状态回读与源/模型生效分别核对。</p>
 <table><thead><tr><th>方法</th><th>路径</th><th>用途</th></tr></thead><tbody>
 <tr><td>GET</td><td><code>/api/v2/science/status</code></td><td>单次独占helper回读硬件、固定补偿、单音源状态；旧联合队列明确报告UNSUPPORTED。</td></tr>
 <tr><td>GET</td><td><code>/api/v2/tracking/worker</code></td><td>查看受监督worker的进程与请求计数；不触发硬件操作，不自动重放未知请求。</td></tr>
@@ -196,7 +197,7 @@ DSA 改变后重新测量噪声，不按衰减倍数直接推算接收链底噪�
 </tbody></table>
 <p>受管写请求携带四个 X-Science-Owner、X-Science-Generation、X-Science-Observation、X-Science-Operation 头；旧 v2 JSON body 保持兼容。拥有者不匹配的写被拒绝。未知结果不能盲重试；停止先撤销跟踪有效性，再释放拥有者。当前源仅180/220/240 MHz单音（中心200 MHz、幅度25%）。通过diagnostics/timing/marker开启／关闭PRBS15校时标记；两次独立CH0捕获资格时间映射。正式窗口纯单音，时间映射不能当成RF仪器相位校准。</p>
 </section><section><h2>独立虚拟源与接收控制</h2>
-<p>以下接口为current core3a能力；其他硬件身份拒绝写入。虚拟源和接收分别拥有模型队列、会话编号、提交和取消事务；停止接收不取消源。接收输入可选外部信号或明确绑定DAC环回，运行中不能更换输入类型。所有64位时间和身份使用十进制字符串。</p>
+<p>以下接口为current core3b能力；其他硬件身份拒绝写入。虚拟源和接收分别拥有模型队列、会话编号、提交和取消事务；停止接收不取消源。接收输入可选外部信号或明确绑定DAC环回，运行中不能更换输入类型。所有64位时间和身份使用十进制字符串。</p>
 <table><thead><tr><th>方法</th><th>路径</th><th>用途</th></tr></thead><tbody><tr><td>GET</td><td><code>/api/v2/interferometer/capabilities</code></td><td>Independent source/receiver queue capabilities</td></tr>
 <tr><td>GET</td><td><code>/api/v2/receiver/models/status</code></td><td>Independent receiver models status</td></tr>
 <tr><td>POST</td><td><code>/api/v2/receiver/models/load</code></td><td>Independent receiver models load</td></tr>
