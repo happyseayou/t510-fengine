@@ -4074,6 +4074,85 @@ def _time_evidence(request):
     return independent.time_evidence(_controller(request).require_core())
 
 
+def _adc_iq_stats(iq):
+    # Promote int16 before abs, squaring or accumulating (including -32768).
+    si = sq = ii = qq = pi = pq = peak_power = 0
+    for i, q in iq:
+        i, q = int(i), int(q)
+        si += i
+        sq += q
+        ii += i*i
+        qq += q*q
+        pi = max(pi, abs(i))
+        pq = max(pq, abs(q))
+        peak_power = max(peak_power, i*i + q*q)
+    n = len(iq)
+    power = (ii + qq) / n
+    return dict(i_mean=si/n, q_mean=sq/n,
+                i_std=math.sqrt(n*ii - si*si)/n, q_std=math.sqrt(n*qq - sq*sq)/n,
+                i_peak_abs=pi, q_peak_abs=pq, complex_peak=math.sqrt(peak_power),
+                complex_rms=math.sqrt(power),
+                papr_db=10*math.log10(peak_power/power) if power else None)
+
+
+def _adc_events(core, adc):
+    # XRFdc_GetIntrStatus returns the shifted API masks (xrfdc_hw.h).
+    # Read only. Interrupt flags have no per-event timestamp or count.
+    try:
+        import xrfdc
+        value = xrfdc._ffi.new('u32 *')
+        block = core.rfdc.adc_tiles[adc//2].blocks[adc%2]
+        block._call_function('GetIntrStatus', value)
+        bits = int(value[0])
+    except Exception as exc:
+        return dict(available=False, error=type(exc).__name__, raw=None,
+                    adc_overrange=None, adc_overvoltage=None, datapath_overflow=None,
+                    data_overflow=None)
+    return dict(available=True, raw=bits, adc_overrange=bool(bits & 0x08000000),
+                adc_overvoltage=bool(bits & 0x04000000),
+                datapath_overflow=bool(bits & 0x00000ff0), data_overflow=bool(bits & 0x40000000))
+
+
+def _adc_capture(request):
+    body = _body(request)
+    if set(body) != {'expected_board_id'} or type(body['expected_board_id']) is not int:
+        raise ValueError('expected_board_id required')
+    controller = _controller(request)
+    core = controller.require_core()
+    status = core.read_status()
+    board = status['board_id']
+    if board != body['expected_board_id']:
+        raise HelperError('BOARD_ID_MISMATCH', 'ADC diagnostic board mismatch',
+                          exit_code=EXIT_STATE_CONFLICT)
+    if not status['streaming'] or not status['rfdc_adc_valid']:
+        raise HelperError('ADC_STREAM_REQUIRED', 'ADC preview needs live RFDC data',
+                          exit_code=EXIT_STATE_CONFLICT)
+    active = (status['rfdc_active_mask'] & 0xffff) or 0xffff
+    profile = _profile_name(status)
+    gain = _gain_snapshot(controller)
+    before = gain['saturation']['spec']
+    preview = core.capture_preview_fast(n=1024, input_mask=0xff, timeout=1.0)
+    after = core.read_gain_counters()['spec']
+    if (preview['count'] != 1024 or preview['input_mask'] != 0xff or
+            preview['sample_rate_hz'] <= 0 or
+            any(len(preview['iq'].get(a, ())) != 1024 for a in range(8))):
+        raise RuntimeError('incomplete ADC preview')
+    events = [_adc_events(core, a) for a in range(8)]
+    channels = []
+    for a in range(8):
+        start, end = before[a], after[a]
+        spec = profile['mode'] in ('spec_only', 'time_spec')
+        delta = end - start if spec and start <= end < 0xffffffff else None
+        enabled = ((active >> (2*a)) & 3) == 3
+        iq = _adc_iq_stats(preview['iq'][a]) if enabled else None
+        channels.append(dict(adc=a, active=enabled, iq=iq, rfdc=events[a],
+                             fir_clip_before=start, fir_clip_after=end, fir_clip_delta=delta))
+    return dict(schema='t510.adc.v1', board_id=board, **request['science_context'],
+                sample0=str(preview['sample0']), sample_rate_hz=preview['sample_rate_hz'],
+                count=preview['count'], profile=profile, tap='post_rfdc_pre_gain', gain_valid=gain['valid'],
+                gain_sha256=gain['configuration_sha256'], gains=gain['channels'], channels=channels)
+
+
 def _integrity_snapshot(request):
     from python import t510_integrity
     return t510_integrity.snapshot(_controller(request).require_core())
@@ -4144,6 +4223,9 @@ def _science_dispatch(command, request):
     context = request.get('science_context')
     body = _body(request)
     flow_write = command == _FLOW_ROUTING_CONFIGURE
+    if command == 'adc-capture' and context is None:
+        raise HelperError('SCIENCE_OWNER_REQUIRED', 'ADC preview requires science headers',
+                          exit_code=EXIT_STATE_CONFLICT)
     if command in _RF_WORKPOINT_WRITES and context is None:
         raise HelperError('SCIENCE_OWNER_REQUIRED', 'RF tuning requires the Hub owner and operation headers', exit_code=EXIT_STATE_CONFLICT)
     if command in _RF_WORKPOINT_WRITES:
@@ -4237,6 +4319,13 @@ def _science_dispatch(command, request):
     if journal.get('state') in ('MUTATING','UNKNOWN','FAULT') and command not in ('stop', 'stop-control'):
         raise HelperError('SCIENCE_RECONCILIATION_REQUIRED','read back and stop before another mutation',exit_code=EXIT_STATE_CONFLICT)
 
+    if command == 'adc-capture':
+        # A fresh measurement never claims a board or creates a persistent receipt.
+        if journal.get('owner') != owner or journal.get('state') != 'VERIFIED':
+            raise HelperError('SCIENCE_OWNED', 'ADC preview requires the verified stream owner',
+                              exit_code=EXIT_STATE_CONFLICT)
+        return COMMANDS[command](request)
+
     if command == 'stop-control':
         core = _controller(request).require_core()
         if (set(body) != {'expected_board_id'} or type(body['expected_board_id']) is not int
@@ -4301,6 +4390,7 @@ def _science_dispatch(command, request):
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     'receiver-workpoint': lambda request: _rf_workpoint_operation(request, 'receiver'),
     'source-workpoint': lambda request: _rf_workpoint_operation(request, 'source'),
+    'adc-capture': _adc_capture,
     'integrity-status': lambda request: _integrity_snapshot(request),
     'routing-status': lambda request: _routing_operation(request, False),
     'routing-configure': lambda request: _routing_operation(request, True),

@@ -483,6 +483,7 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
     features["data_origin"] = json!("hardware");
     features["component_contracts_sha256"] = json!(contracts_sha256);
     features["operations"]["common_time"] = common_time;
+    features["operations"]["adc_diagnostics"] = json!({"path":"/api/v2/diagnostics/adc","method":"POST","schema":"t510.adc.v1","samples_per_adc":1024,"requires_streaming":true,"requires_science_headers":true});
     features["operations"]["integrity_diagnostics"] = json!({"path":"/api/v2/diagnostics/integrity","schema":"t510.integrity.v2","supported_schemas":["t510.integrity.v1","t510.integrity.v2"],"hardware_support":"read_magic_version_capability","science_qualified":false});
     features["diagnostic_only"] = json!(state.runtime.config.diagnostic_only);
     success(&state, features)
@@ -870,6 +871,7 @@ async fn receiver_workpoint(State(s):State<AppState>,p:Result<Json<Value>,JsonRe
 async fn source_workpoint(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"source-workpoint",p).await}
 async fn independent_pps_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-pps-status").await}
 async fn time_evidence(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"time-evidence").await}
+async fn adc_capture(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"adc-capture",p).await}
 async fn integrity_snapshot(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"integrity-status").await}
 async fn routing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"routing-status").await}
 async fn routing_configure(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{
@@ -1669,6 +1671,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/source/prepare", post(independent_source_prepare))
         .route("/api/v2/time/pps", get(independent_pps_status))
         .route("/api/v2/time/evidence", get(time_evidence))
+        .route("/api/v2/diagnostics/adc", post(adc_capture))
         .route("/api/v2/diagnostics/integrity", get(integrity_snapshot))
         .route(
             "/api/v2/routing",
@@ -2446,6 +2449,7 @@ mod tests {
             ("POST","/api/v2/receiver/configuration","independent-receiver-configure"),
             ("GET","/api/v2/time/pps","independent-pps-status"),
             ("GET","/api/v2/time/evidence","time-evidence"),
+            ("POST","/api/v2/diagnostics/adc","adc-capture"),
             ("GET","/api/v2/diagnostics/integrity","integrity-status"),
             ("GET","/api/v2/routing","routing-status"),
             ("GET","/api/v2/operations/00000000-0000-0000-0000-000000000001","science-operation-status"),

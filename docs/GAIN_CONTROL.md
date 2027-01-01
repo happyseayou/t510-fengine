@@ -68,3 +68,17 @@ TIME 在分流后、打包前乘增益；SPEC 在 PFB 宽位累加结果量化�
 | 0xE4A0 / 0xE4C0 | TIME / SPEC 计数快照，各八个寄存器 |
 
 倍率寄存器是无符号 Q5.12，合法码 256～65536。bank 在请求至 ACK 期间保持稳定；仅两域 ACK 返回且无 dirty 才能启动。current 源码身份为 0x00010038，新增固定补偿但保留 1 倍数字尺度；新产物需重新构建和资格验证。历史 0x00010037 的结果见[执行报告](../reports/stages/37_00_execution_index.md)，不得作为新版本资格证明。
+
+## 外场 ADC 诊断
+
+能力字段 `operations.adc_diagnostics`。当前打流控制者调用 `POST /api/v2/diagnostics/adc`，带齐 `X-Science-Owner`、`X-Science-Generation`、`X-Science-Observation`、`X-Science-Operation`。请求体只含整数 `expected_board_id`，取硬件回读板号，不能从管理 IP 推断。每次采样分配新的操作 ID。每次请求都会重新触发预览，无持久操作回执，超时记为缺测。板上不保存原始样本和诊断序列。
+
+响应 `t510.adc.v1` 回显控制身份、板号、`profile`、`gain_valid`、`gain_sha256`、逐路 `gains`。按以下三个时间范围解读 `channels[0..7]`。
+
+- `sample0` 为预览首样本的十进制字符串。`sample_rate_hz` 为预览口报告的全速采样率。每路 `count=1024`，320 MS/s 下约 3.2 µs。取样在 RFDC 数字处理之后、TIME/SPEC 数字增益之前。`iq` 给出 I/Q 均值、总体标准差、绝对峰值、复峰值、复 RMS 及峰均功率比 dB，单位为数字码值和 dB。全零时 `papr_db=null`，I/Q 未同时启用时 `active=false, iq=null`。
+- `fir_clip_before/after` 为预览调用前后两次快照中该 ADC 的 PFB FIR 饱和分量累计数。两次读数间隔覆盖软件等待及搬运时间，不能除以 1024 当作削波率。`fir_clip_delta` 在无 SPEC、回退、达到 0xffffffff 时为 null。跨请求比较只用同一连续流内的 after 值。停流前取最后一次，重启、换配置、计数回退或封顶后不得直接相减。
+- `rfdc.raw` 使用 [AMD GetIntrStatus 返回掩码](https://github.com/Xilinx/embeddedsw/blob/xilinx_v2022.2/XilinxProcessorIPLib/drivers/rfdc/src/xrfdc_hw.h)。`adc_overrange`、`adc_overvoltage`、`datapath_overflow` 和 `data_overflow` 是中断状态。读取不清除。置位可能早于本次观测，未置位不能排除前端压缩或瞬态削波。驱动读取失败时 `available=false`，标志为 null。不能据此计算 ADC 削波率。
+
+外场由 Hub 在每档衰减和增益稳定后、停流前分别采样，保存请求及响应时间、实际工作点、天线或负载、前端和录制标识。采样与续填共用板端锁，优先续填，避免并发轮询。同一档由 X 记录 SPEC8 的逐路 FIR、FFT、量化受影响谱数及总谱数，保留频谱与丢包统计。用观测身份和时间映射关联，不能把预览首样本直接当作发生溢出的谱号。
+
+上板验收时先比较启用采样前后的续填余量、SPEC 序列连续性及丢包，再核对八路接线与统计、与板上驱动原始读数对照、验证停止后拒绝抓取。未完成实测前不作科学合格判定。
