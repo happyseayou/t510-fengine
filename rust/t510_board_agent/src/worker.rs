@@ -50,6 +50,11 @@ pub fn supported(name: &str) -> bool {
             | "status"
             | "correction-status"
             | "gain-status"
+            | "gain-apply"
+            | "dsa-apply"
+            | "sync-prepare"
+            | "sync-arm"
+            | "sync-abort"
             | "calibration-status"
             | "ocb1-status"
             | "clock-diagnostic-status"
@@ -89,6 +94,7 @@ impl Pool {
             if w.child.try_wait().map_err(|e|e.to_string())?.is_some(){*slot=None;}
         }
         let cold=slot.is_none();
+        tracing::debug!(command, cold, "science worker dispatch");
         let mut worker=if let Some(w)=slot.take(){w}else{
             let mut child=Command::new(&cfg.python_executable).arg(&cfg.helper_path).arg("--worker")
                 .env("PYTHONPATH",&cfg.helper_pythonpath).env("PYTHONDONTWRITEBYTECODE","1").env("PYTHONUNBUFFERED","1").env("XILINX_XRT","/usr")
@@ -152,6 +158,18 @@ for line in sys.stdin:
   let a=pool.invoke(&c,"tracking-status",json!({}),2).await.unwrap();let b=pool.invoke(&c,"tracking-status",json!({}),2).await.unwrap();
   assert_eq!(a.1["result"]["pid"],b.1["result"]["pid"]);assert_eq!(pool.diagnostics().await["spawns"],1);
   pool.invalidate().await;let next=pool.invoke(&c,"tracking-status",json!({}),2).await.unwrap();assert_ne!(a.1["result"]["pid"],next.1["result"]["pid"]);assert_eq!(pool.diagnostics().await["spawns"],2);
+ }
+ #[tokio::test]
+ async fn hot_gain_and_sync_share_the_supervised_worker() {
+    let (_d, c) = fixture();
+    let pool = Pool::default();
+    for name in ["gain-status", "gain-apply", "gain-status", "sync-prepare",
+                 "sync-arm", "independent-receiver-commit", "dsa-apply", "sync-abort"] {
+        assert!(supported(name));
+        pool.invoke(&c, name, json!({}), 2).await.unwrap();
+    }
+    assert_eq!(pool.diagnostics().await["spawns"], 1);
+    assert!(!supported("configure"));
  }
  #[tokio::test]
  async fn maintenance_read_can_warm_once_and_then_reuse_the_worker(){

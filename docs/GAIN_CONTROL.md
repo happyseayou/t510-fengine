@@ -82,3 +82,43 @@ TIME 在分流后、打包前乘增益；SPEC 在 PFB 宽位累加结果量化�
 外场由 Hub 在每档衰减和增益稳定后、停流前分别采样，保存请求及响应时间、实际工作点、天线或负载、前端和录制标识。采样与续填共用板端锁，优先续填，避免并发轮询。同一档由 X 记录 SPEC8 的逐路 FIR、FFT、量化受影响谱数及总谱数，保留频谱与丢包统计。用观测身份和时间映射关联，不能把预览首样本直接当作发生溢出的谱号。
 
 上板验收时先比较启用采样前后的续填余量、SPEC 序列连续性及丢包，再核对八路接线与统计、与板上驱动原始读数对照、验证停止后拒绝抓取。未完成实测前不作科学合格判定。
+
+## 热启动与在线模拟衰减
+
+`GET /api/v2/capabilities` 的 `result.operations.resident_control` 给出常驻控制开关 `enabled` 和热路径命令 `commands`。开启时增益读写、预约准备、ARM、ABORT、接收模型提交和 DSA 共用受监督的串行 Python 进程。完整 configure 仍会失效旧句柄。每次请求检查当前 PL 身份，所有权、时钟和硬件读取不跨请求复用。进程可用不代表已经预热。
+
+停流的 `POST /api/v2/gain` 在 prepared、armed、已选择预约或打流时拒绝。目标与当前有效回读一致时返回 `changed=false`，只读取计数快照。只调整 DSA 时不提交数字增益。切换数字增益仍需停流和解除预约。
+
+### 在线 DSA 请求
+
+当前控制者先核实全部受影响的接收机已隔离，停止发布和录制受影响的数据，再向已预约并正在打流的板卡发起 `POST /api/v2/gain/dsa`。能力见 `result.operations.online_dsa`。F 只验证调用方的显式隔离声明，不能直接验证 X 的状态。接收机不支持事前隔离时，使用停流接口。
+
+请求头为 X-Science-Owner、X-Science-Generation、X-Science-Observation 和 X-Science-Operation。每次新操作分配规范 UUID，沿用当前接收会话和 owner。以下字段中的板号、会话和摘要需要按实测替换。
+
+```json
+{
+  "expected_board_id": 124,
+  "receiver_isolated": true,
+  "session_id": "83",
+  "expected_configuration_sha256": "<GET /api/v2/gain 的 configuration_sha256>",
+  "channels": [{"adc": 0, "dsa_db": 6}, {"adc": 7, "dsa_db": 12}]
+}
+```
+
+每次提交 1～8 路不同 ADC，仅接受 0～27 dB 整数衰减。变更前后均核对接收模型、时钟、硬件采样计数、时间映射和预约身份。板卡逐路写入并回读八路，跨路和跨板不具原子性。回执 `t510.dsa.v1` 包含以下字段。
+
+| 字段 | 含义 |
+|---|---|
+| session_id、time_mapping_id、sync_generation、epoch_raw_sample0 | 同一次预约和接收会话的硬件绑定，64 位值均为十进制字符串 |
+| changed_adc_mask | bit n 对应 ADC n，0 表示未改衰减 |
+| before_configuration_sha256、configuration_sha256、channels | 原摘要、新摘要及八路增益回读 |
+| before_sample0、after_sample0 | PPS 快照中的当前 ADC 计数减去观测 epoch 原始计数，单位为 320 MHz tick。两次锁存覆盖全部 DSA 写入与回读 |
+| effective_sample0、settling_verified、hardware_quality_marker | 分别为 null、false、false。硬件未测量模拟稳定时刻，SPEC8 无 DSA 切换标记 |
+
+禁止直接以 after_sample0 恢复科学积分。需另行验证模拟稳定、在途数据、接收延迟与 PFB 窗口的保护范围，重新绑定增益和标定身份。没有通过这些验证时维持隔离，停流后重新建立观测。超时或回读不符时保持隔离，用 `GET /api/v2/operations/{uuid}` 对账，禁止盲重放。部分写入不回滚，增益状态 FAULT 或 APPLYING 时必须受控停止并完成重新配置。
+
+### 验收
+
+1. 记录冷、热两组 Agent 日志里的命令耗时和 `control_phase`，区分连接、硬件、快照、归档与 Hub 往返时间。单板热增益写入目标 1 秒内，需用实测分位数确定调度裕量。
+2. 四板分别核实 PPS、MTS、参考锁定和预约 generation。ARM 时目标至少领先两个 PPS，首样本按各板共同对齐规则选择，模型必须在释放前提交。遇到超时先核对原操作。
+3. 隔离下切换单路和八路 DSA，确认数字倍率、会话、时间映射、SPEC 序列、模型续填和未改动通道均符合预期。保留 X 实收质量和外部信号阶跃测量，验证完成前不认定在线科学切换合格。

@@ -1448,7 +1448,7 @@ def _status_snapshot(controller: FEngineController) -> dict[str, Any]:
             "fft_shift": status.get("pfb_fft_shift"),
             "actual_packet_identity_observed": False,
         },
-        "gain": _gain_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b) else None,
+        "gain": _gain_snapshot(controller, scaling=digital_scaling) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b) else None,
         "correction": _correction_snapshot(controller) if int(status.get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b) else None,
         "board_id": int(status.get("board_id", 0)),
         "streaming": streaming,
@@ -2125,6 +2125,15 @@ def _load_gain_state() -> dict[str, Any]:
         return {"state": "UNCONFIGURED"}
 
 
+def _timed(phase, fn, *args, **kwargs):
+    started = time.monotonic_ns()
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        elapsed = (time.monotonic_ns() - started) / 1e6
+        print(f'control_phase={phase} elapsed_ms={elapsed:.3f}', file=sys.stderr)
+
+
 def _gain_validated(controller) -> dict[str, Any]:
     core = controller.require_core()
     actual = core.read_gain_settings()
@@ -2132,25 +2141,25 @@ def _gain_validated(controller) -> dict[str, Any]:
     if journal.get("state") != "VALID" or journal.get("settings") != actual or not actual['valid']:
         raise HelperError("GAIN_RECONFIGURE_REQUIRED", "gain transaction incomplete or hardware drifted; full configure required",
                           exit_code=EXIT_STATE_CONFLICT, details={"journal": journal, "actual": actual})
-    core.read_digital_scaling(require=True)
+    core.read_digital_scaling(require=True, gain_settings=actual)
     return actual
 
 
 def _require_gain_start(controller) -> None:
     if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b):
         _gain_validated(controller)
-        if int(controller.require_core().read_status().get('core_version', 0)) in (0x00010038, 0x00010039, 0x0001003b):
-            if not _correction_snapshot(controller)['valid']:
-                raise HelperError('CORRECTION_RECONFIGURE_REQUIRED', 'correction journal or registers are inconsistent', exit_code=EXIT_STATE_CONFLICT)
+        if not _correction_snapshot(controller)['valid']:
+            raise HelperError('CORRECTION_RECONFIGURE_REQUIRED', 'correction journal or registers are inconsistent', exit_code=EXIT_STATE_CONFLICT)
 
 
-def _gain_snapshot(controller) -> dict[str, Any]:
+def _gain_snapshot(controller, *, scaling=None):
     from python.t510_gain import adu_reference, configuration_hash
     core = controller.require_core()
-    settings = core.read_gain_settings()
+    if not isinstance(scaling, dict) or not scaling.get('gain'):
+        scaling = core.read_digital_scaling(require=False)
+    settings = scaling.get('gain') or core.read_gain_settings()
     journal = _load_gain_state()
     valid = journal.get('state') == 'VALID' and journal.get('settings') == settings and settings['valid']
-    scaling = core.read_digital_scaling(require=False)
     channels = [dict(row, time_gain=row['time_code']/4096, spec_gain=row['spec_code']/4096,
                      dsa_db=row['dsa']['Attenuation']) for row in settings['channels']]
     return dict(valid=valid and scaling['ok'], state=journal.get('state'), channels=channels,
@@ -2213,6 +2222,14 @@ def _gain_status(request):
     return _gain_snapshot(_controller(request))
 
 
+def _require_gain_production():
+    if (_load_ocb1_state().get('ocb1_override_state') != OCB1_DYNAMIC or
+        _load_output_load_state().get('state') != OUTPUT_LOAD_PRODUCTION or
+        _load_rfdc_power_state().get('state') != RFDC_POWER_NORMAL or
+        _load_clock_diagnostic_state().get('state') != 'PRODUCTION'):
+        raise HelperError('GAIN_DIAGNOSTIC_CONFLICT', 'finish active diagnostic transactions before gain changes', exit_code=EXIT_STATE_CONFLICT)
+
+
 def _gain_apply(request):
     from python.t510_gain import validate_channels
     body = _body(request)
@@ -2221,31 +2238,129 @@ def _gain_apply(request):
     validate_channels(body['channels'])
     if type(body['expected_board_id']) is not int or not 0 <= body['expected_board_id'] <= 65535:
         raise ValueError('invalid board id')
-    controller = _controller(request)
+    controller = _timed('gain_apply.connect', _controller, request)
     _expected_board(controller, body)
     core = controller.require_core()
     live = core.read_status()
-    if body['receiver_stream_accepting'] is not False or live.get('streaming') or live.get('armed') or core.read_scheduled_sync_status().get('armed') or int(core.ctrl.read(core.regs.CONTROL)) & 1:
+    sync = core.read_scheduled_sync_status()
+    if (body['receiver_stream_accepting'] is not False or live.get('streaming') or live.get('armed')
+            or any(sync.get(k) for k in ('prepared', 'armed', 'selected'))
+            or int(core.ctrl.read(core.regs.CONTROL)) & 1):
         raise HelperError('GAIN_REQUIRES_QUIESCENCE', 'stop and disarm board and receiver before changing gain', exit_code=EXIT_STATE_CONFLICT)
-    if (_load_ocb1_state().get('ocb1_override_state') != OCB1_DYNAMIC or
-        _load_output_load_state().get('state') != OUTPUT_LOAD_PRODUCTION or
-        _load_rfdc_power_state().get('state') != RFDC_POWER_NORMAL or
-        _load_clock_diagnostic_state().get('state') != 'PRODUCTION'):
-        raise HelperError('GAIN_DIAGNOSTIC_CONFLICT', 'finish active diagnostic transactions before gain changes', exit_code=EXIT_STATE_CONFLICT)
-    before = _gain_validated(controller)
+    _require_gain_production()
+    from python.t510_gain import updated_settings
+    before = _timed('gain.validate', _gain_validated, controller)
+    if updated_settings(before, body['channels']) == before:
+        return dict(requested=body['channels'], changed=False, **_gain_snapshot(controller))
     journal = dict(state='APPLYING', transaction_id=secrets.token_hex(16), before=before,
                    requested=body['channels'], started_unix_ms=time.time_ns()//1_000_000)
     # Written before the first hardware mutation. A killed/timed-out helper remains APPLYING.
     _write_json_atomic(GAIN_STATE_PATH, journal)
     try:
-        actual = core.apply_gain_settings(body['channels'])
-        core.read_digital_scaling(require=True)
+        actual = _timed('gain.apply_readback', core.apply_gain_settings, body['channels'])
+        scaling = _timed('gain.scaling', core.read_digital_scaling, require=True, gain_settings=actual)
         _write_json_atomic(GAIN_STATE_PATH, dict(journal, state='VALID', settings=actual))
     except Exception as exc:
         _write_json_atomic(GAIN_STATE_PATH, dict(journal, state='FAULT', error=str(exc)))
         core.stop()
         raise
-    return dict(requested=body['channels'], **_gain_snapshot(controller))
+    return dict(requested=body['channels'], changed=True, **_gain_snapshot(controller, scaling=scaling))
+
+
+def _dsa_conflict(reason):
+    raise HelperError('DSA_CONFLICT', reason, exit_code=EXIT_STATE_CONFLICT)
+
+
+def _dsa_boundary(core, body):
+    """Bracket the software transaction in the scheduled observation's raw ticks."""
+    from python import t510_independent_control as independent
+    status = core.read_status()
+    sync = core.read_scheduled_sync_status()
+    if (status['board_id'] != body['expected_board_id'] or not status['streaming']
+            or not status['rfdc_adc_valid'] or sync['error']
+            or not all(sync[k] for k in ('selected', 'epoch_valid', 'streaming',
+                                        'ref_locked', 'pps_recent', 'rfdc_ready', 'mts_result_valid'))):
+        _dsa_conflict('live scheduled stream and locked RFDC required')
+    rx = independent.status(core, 'receiver')
+    clock = independent.time_context(core)
+    if (not rx['active'] or rx['expired'] or rx['time_invalid'] or rx['cancelled'] or rx['errors']
+            or not clock['valid'] or clock['busy'] or clock['errors']
+            or rx['session_id'] != body['session_id'] or clock['receive_session_id'] != rx['session_id']
+            or rx['time_mapping_id'] == '0' or clock['time_mapping_id'] != rx['time_mapping_id']):
+        _dsa_conflict('receiver or time binding differs')
+    capture = independent.pps_status(core)
+    epoch = sync['actual_epoch_raw_sample0']
+    raw = int(capture['adc_sample0'])
+    if (not capture['recent'] or not capture['reference_locked']
+            or capture['sample0_rate_hz'] != 320000000 or raw < epoch):
+        _dsa_conflict('invalid ADC sample clock')
+    identity = dict(session_id=rx['session_id'], time_mapping_id=rx['time_mapping_id'],
+                    sync_generation=str(sync['active_generation']), epoch_raw_sample0=str(epoch))
+    return identity, raw - epoch
+
+
+def _dsa_plan(request, owner):
+    from python import t510_science_control as science
+    from python.t510_gain import configuration_hash, updated_settings, validate_channels
+    body = _body(request)
+    if (set(body) != {'expected_board_id', 'session_id', 'expected_configuration_sha256',
+                      'receiver_isolated', 'channels'}
+            or type(body['expected_board_id']) is not int or not 0 <= body['expected_board_id'] <= 65535
+            or not isinstance(body['session_id'], str) or not body['session_id'].isascii()
+            or not body['session_id'].isdigit() or not 0 < int(body['session_id']) < 2**64
+            or str(int(body['session_id'])) != body['session_id']):
+        raise ValueError('invalid DSA request or identity')
+    if body['receiver_isolated'] is not True:
+        _dsa_conflict('all consumers must already be isolated')
+    if any(set(row) != {'adc', 'dsa_db'} for row in validate_channels(body['channels'])):
+        raise ValueError('online gain accepts DSA only')
+    receiver = science.load(_independent_path('receiver'))
+    if receiver.get('state') != 'READY' or receiver.get('owner') != dict(owner, session_id=body['session_id']):
+        _dsa_conflict('current receiver owner and session required')
+    _require_gain_production()
+    controller = _controller(request)
+    before = _gain_validated(controller)
+    if configuration_hash(before) != body['expected_configuration_sha256']:
+        _dsa_conflict('gain configuration changed')
+    target = updated_settings(before, body['channels'])
+    identity, start = _dsa_boundary(controller.require_core(), body)
+    return controller, before, target, identity, start
+
+
+def _dsa_apply(request):
+    body = _body(request)
+    controller, before, target, identity, start = request['_dsa_plan']
+    core = controller.require_core()
+    mask = sum(1 << row['adc'] for row in target['channels'] if row != before['channels'][row['adc']])
+    transaction = dict(state='APPLYING', transaction_id=request['science_context']['operation_id'],
+                       requested=body['channels'], before=before, started_unix_ms=time.time_ns()//1_000_000)
+    if mask:
+        _write_json_atomic(GAIN_STATE_PATH, transaction)
+    try:
+        if mask:
+            _timed('dsa.write', core.write_dsa_changes, before, target)
+        actual = core.read_gain_settings()
+        if actual != target:
+            raise RuntimeError('DSA readback mismatch')
+        scaling = core.read_digital_scaling(require=True, gain_settings=actual)
+        current, end = _dsa_boundary(core, body)
+        if current != identity or end <= start:
+            raise RuntimeError('DSA sample interval or observation identity changed')
+        if mask:
+            _write_json_atomic(GAIN_STATE_PATH, dict(transaction, state='VALID', settings=actual))
+        gain = _gain_snapshot(controller, scaling=scaling)
+        if not gain['valid']:
+            raise RuntimeError('DSA journal mismatch')
+    except Exception as exc:
+        if mask:
+            _write_json_atomic(GAIN_STATE_PATH, dict(transaction, state='FAULT', error=str(exc)))
+        raise HelperError('DSA_OUTCOME_UNKNOWN', 'keep receivers isolated and reconcile the board',
+                          exit_code=EXIT_HARDWARE_UNAVAILABLE) from exc
+    return dict(schema='t510.dsa.v1', board_id=body['expected_board_id'], **request['science_context'],
+                **identity, changed_adc_mask=mask, before_sample0=str(start), after_sample0=str(end),
+                sample0_rate_hz=320000000, effective_sample0=None, settling_verified=False,
+                hardware_quality_marker=False, before_configuration_sha256=body['expected_configuration_sha256'],
+                **gain)
 
 
 def _status(request: dict[str, Any]) -> dict[str, Any]:
@@ -3834,16 +3949,16 @@ def _require_external_clock_for_scheduled_sync(
 def _sync_prepare(request: dict[str, Any]) -> dict[str, Any]:
     body = _body(request)
     hot_update = _require_hot_update_ready(_bitstream(request))
-    controller = _controller(request)
+    controller = _timed('sync_prepare.connect', _controller, request)
     _expected_board(controller, body)
-    _require_gain_start(controller)
+    _timed('sync_prepare.gain_check', _require_gain_start, controller)
     ocb1 = _require_ocb1_start_authorization(controller, body)
     clock_diagnostic = _require_clock_start_authorization(controller, body)
     output_load = _require_output_load_start_authorization(controller, body)
     rfdc_power = _require_rfdc_power_start_authorization(controller, body)
     _require_external_clock_for_scheduled_sync(controller)
     core = controller.require_core()
-    status = core.prepare_scheduled_sync(
+    status = _timed('sync_prepare.hardware', core.prepare_scheduled_sync,
         generation=int(body["generation"]),
         target_pps_count=int(body["target_pps_count"]),
         epoch_tai_seconds=int(body["epoch_tai_seconds"]),
@@ -3863,22 +3978,22 @@ def _sync_prepare(request: dict[str, Any]) -> dict[str, Any]:
         "output_load": output_load,
         "rfdc_power": rfdc_power,
         "sync": status,
-        "snapshot": _status_snapshot(controller),
+        "snapshot": _timed('sync_prepare.snapshot', _status_snapshot, controller),
     }
 
 
 def _sync_arm(request: dict[str, Any]) -> dict[str, Any]:
     body = _body(request)
-    controller = _controller(request)
+    controller = _timed('sync_arm.connect', _controller, request)
     _expected_board(controller, body)
-    _require_gain_start(controller)
+    _timed('sync_arm.gain_check', _require_gain_start, controller)
     ocb1 = _require_ocb1_start_authorization(controller, body)
     clock_diagnostic = _require_clock_start_authorization(controller, body)
     output_load = _load_output_load_state()
     rfdc_power = _load_rfdc_power_state()
     _require_external_clock_for_scheduled_sync(controller)
-    watchdog = _require_reference_watchdog_ready(_bitstream(request))
-    status = controller.require_core().arm_scheduled_sync()
+    watchdog = _timed('sync_arm.watchdog', _require_reference_watchdog_ready, _bitstream(request))
+    status = _timed('sync_arm.hardware', controller.require_core().arm_scheduled_sync)
     return {
         "armed": True,
         "reference_watchdog": watchdog,
@@ -3887,23 +4002,23 @@ def _sync_arm(request: dict[str, Any]) -> dict[str, Any]:
         "output_load": output_load,
         "rfdc_power": rfdc_power,
         "sync": status,
-        "snapshot": _status_snapshot(controller),
+        "snapshot": _timed('sync_arm.snapshot', _status_snapshot, controller),
     }
 
 
 def _sync_abort(request: dict[str, Any]) -> dict[str, Any]:
     body = _body(request)
-    controller = _controller(request)
+    controller = _timed('sync_abort.connect', _controller, request)
     _expected_board(controller, body)
     status = controller.require_core().abort_scheduled_sync()
-    return {"aborted": True, "sync": status, "snapshot": _status_snapshot(controller)}
+    return {"aborted": True, "sync": status, "snapshot": _timed('sync_abort.snapshot', _status_snapshot, controller)}
 
 
 def _sync_status(request: dict[str, Any]) -> dict[str, Any]:
-    controller = _controller(request)
+    controller = _timed('sync_status.connect', _controller, request)
     return {
         "sync": controller.require_core().read_scheduled_sync_status(),
-        "snapshot": _status_snapshot(controller),
+        "snapshot": _timed('sync_status.snapshot', _status_snapshot, controller),
     }
 
 
@@ -4011,7 +4126,7 @@ def _independent_operation(request,action):
         if operation_id is not None:
             result['operation']=independent.receipt(_independent_path(kind),operation_id)
         return result
-    return independent.execute(core,_independent_path(kind),kind,operation,_body(request))
+    return _timed(action, independent.execute, core, _independent_path(kind), kind, operation, _body(request))
 
 def _maintenance(request, kind, append):
     from python import t510_independent_control as independent
@@ -4188,7 +4303,7 @@ def _science_operation_status(request):
     if 'action' in record: receipt['action'] = record['action']
     if record['state'] == 'DONE':
         receipt['result'] = science.operation_result(path, record)
-    elif record.get('command') == _FLOW_ROUTING_CONFIGURE or record.get('command') in _RF_WORKPOINT_WRITES:
+    elif record.get('command') in (_FLOW_ROUTING_CONFIGURE, 'dsa-apply') or record.get('command') in _RF_WORKPOINT_WRITES:
         # The shared lock excludes a live writer during receipt reads.
         if receipt['state'] == 'MUTATING':
             receipt['state'] = 'UNKNOWN'
@@ -4223,6 +4338,14 @@ def _science_dispatch(command, request):
     context = request.get('science_context')
     body = _body(request)
     flow_write = command == _FLOW_ROUTING_CONFIGURE
+    dsa_write = command == 'dsa-apply'
+    if dsa_write:
+        import uuid
+        if not context:
+            raise HelperError('SCIENCE_OWNER_REQUIRED', 'DSA requires science headers', exit_code=EXIT_STATE_CONFLICT)
+        op = context.get('operation_id')
+        if not isinstance(op, str) or str(uuid.UUID(op)) != op:
+            raise ValueError('DSA operation requires canonical UUID')
     if command == 'adc-capture' and context is None:
         raise HelperError('SCIENCE_OWNER_REQUIRED', 'ADC preview requires science headers',
                           exit_code=EXIT_STATE_CONFLICT)
@@ -4257,11 +4380,11 @@ def _science_dispatch(command, request):
     if not lookup_flow:
         for queue_kind in ('receiver', 'source'):
             other = science.load(_independent_path(queue_kind))
-            if flow_write and science.store.lookup(_independent_path(queue_kind), other, 'operations', operation_id):
+            if (flow_write or dsa_write) and science.store.lookup(_independent_path(queue_kind), other, 'operations', operation_id):
                 raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to an independent journal', exit_code=EXIT_STATE_CONFLICT)
-            if routing_write and (other.get('state') in ('STARTED', 'MUTATING', 'UNKNOWN', 'FAULT')
+            if (routing_write or dsa_write) and (other.get('state') in ('STARTED', 'MUTATING', 'UNKNOWN', 'FAULT')
                                   or independent.unresolved_append(_independent_path(queue_kind))):
-                raise HelperError('SCIENCE_RECONCILIATION_REQUIRED', 'independent queue has an unresolved operation; reconcile before routing changes', exit_code=EXIT_STATE_CONFLICT)
+                raise HelperError('SCIENCE_RECONCILIATION_REQUIRED', 'independent queue has an unresolved operation; reconcile before routing or DSA changes', exit_code=EXIT_STATE_CONFLICT)
             if other.get('owner') is not None and other.get('state') != 'IDLE':
                 expected = {k: other['owner'].get(k) for k in keys}
                 supplied = owner
@@ -4314,10 +4437,17 @@ def _science_dispatch(command, request):
         if flow_write and previous['state'] == 'REJECTED':
             raise FlowRoutingRejected(previous['error'])
         raise HelperError('OUTCOME_UNKNOWN','interrupted operation requires readback and controlled stop',exit_code=EXIT_STATE_CONFLICT)
-    if flow_write and science.store.lookup(path, journal, 'operations', operation_id):
+    if (flow_write or dsa_write) and science.store.lookup(path, journal, 'operations', operation_id):
         raise HelperError('OPERATION_ID_COLLISION', 'operation UUID already belongs to another journal', exit_code=EXIT_STATE_CONFLICT)
     if journal.get('state') in ('MUTATING','UNKNOWN','FAULT') and command not in ('stop', 'stop-control'):
         raise HelperError('SCIENCE_RECONCILIATION_REQUIRED','read back and stop before another mutation',exit_code=EXIT_STATE_CONFLICT)
+
+    if dsa_write:
+        if journal.get('state') != 'VERIFIED' or journal.get('owner') != owner:
+            _dsa_conflict('verified current stream owner required')
+        if independent.operation_path(_independent_path('receiver'), operation_id).exists():
+            _dsa_conflict('operation UUID already has a model or stop receipt')
+        request['_dsa_plan'] = _timed('dsa.preflight', _dsa_plan, request, owner)
 
     if command == 'adc-capture':
         # A fresh measurement never claims a board or creates a persistent receipt.
@@ -4335,7 +4465,7 @@ def _science_dispatch(command, request):
 
     if command == 'stop-control':
         science.store.admit_receipt(stop_receipt_path, stopping=True)
-    journal = science.store.prepare(path, journal, command)
+    journal = _timed('journal.prepare', science.store.prepare, path, journal, command)
     record = {'sha256': digest, 'command': command, 'request': body, 'state': 'MUTATING'}
     if command in _RF_WORKPOINT_WRITES:
         plan = _rf_workpoint_plan(request, command.split('-')[0])
@@ -4391,6 +4521,7 @@ COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     'receiver-workpoint': lambda request: _rf_workpoint_operation(request, 'receiver'),
     'source-workpoint': lambda request: _rf_workpoint_operation(request, 'source'),
     'adc-capture': _adc_capture,
+    'dsa-apply': _dsa_apply,
     'integrity-status': lambda request: _integrity_snapshot(request),
     'routing-status': lambda request: _routing_operation(request, False),
     'routing-configure': lambda request: _routing_operation(request, True),

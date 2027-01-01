@@ -483,6 +483,16 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
     features["data_origin"] = json!("hardware");
     features["component_contracts_sha256"] = json!(contracts_sha256);
     features["operations"]["common_time"] = common_time;
+    features["operations"]["resident_control"] = json!({
+        "enabled":state.runtime.config.science_worker,
+        "commands":["sync-prepare","sync-arm","sync-abort","gain-apply","dsa-apply","independent-receiver-commit"]
+    });
+    features["operations"]["online_dsa"] = json!({
+        "path":"/api/v2/gain/dsa","method":"POST","supported":true,"schema":"t510.dsa.v1",
+        "requires_receiver_isolation":true,"requires_science_headers":true,
+        "requires_scheduled_stream":true,"sample0_rate_hz":320000000,
+        "hardware_quality_marker":false,"settling_verified":false
+    });
     features["operations"]["adc_diagnostics"] = json!({"path":"/api/v2/diagnostics/adc","method":"POST","schema":"t510.adc.v1","samples_per_adc":1024,"requires_streaming":true,"requires_science_headers":true});
     features["operations"]["integrity_diagnostics"] = json!({"path":"/api/v2/diagnostics/integrity","schema":"t510.integrity.v2","supported_schemas":["t510.integrity.v1","t510.integrity.v2"],"hardware_support":"read_magic_version_capability","science_qualified":false});
     features["diagnostic_only"] = json!(state.runtime.config.diagnostic_only);
@@ -580,7 +590,8 @@ async fn run_hardware_inner(
     let envelope = json!({"bitstream": bitstream, "request": request, "science_context":context});
     if state.runtime.config.science_worker && worker::supported(command_name) {
         let started=std::time::Instant::now();
-        let operation_id=envelope["request"]["operation_id"].as_str().unwrap_or("read").to_owned();
+        let operation_id=envelope["request"]["operation_id"].as_str()
+            .or_else(|| envelope["science_context"]["operation_id"].as_str()).unwrap_or("untracked").to_owned();
         let (code,payload,stderr)=state.worker.invoke(&state.runtime.config,command_name,envelope,timeout_seconds).await.map_err(|error|ApiError::new(state,StatusCode::SERVICE_UNAVAILABLE,"SCIENCE_WORKER_OUTCOME_UNKNOWN",error,Some(json!({"retry_safe":false,"command":command_name}))))?;
         tracing::info!(command=command_name,operation_id=%operation_id,elapsed_ms=started.elapsed().as_millis() as u64,"science worker request completed");
         if !stderr.trim().is_empty(){tracing::info!(command=command_name,stderr=%stderr,"science worker diagnostics");}
@@ -1093,6 +1104,10 @@ async fn correction_apply(State(state): State<AppState>, payload: Result<Json<Co
     request.validate().map_err(|message| ApiError::new(&state,StatusCode::BAD_REQUEST,"SCHEMA_VALIDATION_FAILED",message,None))?;
     run_hardware(&state,"correction-apply",&state.runtime.default_bitstream().helper,
         serde_json::to_value(request).expect("correction request"),state.runtime.config.operation_timeout_seconds).await
+}
+
+async fn dsa_apply(State(s): State<AppState>, payload: Result<Json<Value>, JsonRejection>) -> Result<Json<Value>, ApiError> {
+    science_write(s, "dsa-apply", payload).await
 }
 
 async fn gain_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -1702,6 +1717,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/diagnostics/timing/marker",post(timing_marker))
         .route("/api/v2/diagnostics/timing/qualify",post(timing_qualify))
         .route("/api/v2/diagnostics/timing/reuse",post(timing_reuse))
+        .route("/api/v2/gain/dsa", post(dsa_apply))
         .route("/api/v2/gain", get(gain_status).post(gain_apply))
         .route("/api/v2/rfdc/calibration", get(calibration_status))
         .route("/api/v2/rfdc/calibration/monitor", get(calibration_monitor))
@@ -2449,6 +2465,7 @@ mod tests {
             ("POST","/api/v2/receiver/configuration","independent-receiver-configure"),
             ("GET","/api/v2/time/pps","independent-pps-status"),
             ("GET","/api/v2/time/evidence","time-evidence"),
+            ("POST","/api/v2/gain/dsa","dsa-apply"),
             ("POST","/api/v2/diagnostics/adc","adc-capture"),
             ("GET","/api/v2/diagnostics/integrity","integrity-status"),
             ("GET","/api/v2/routing","routing-status"),
@@ -2534,7 +2551,12 @@ mod tests {
             let router = app(state.clone());
 
             let capabilities = send(&router, read("/api/v2/capabilities"), StatusCode::OK).await;
-            let advertised = &capabilities["result"]["operations"]["flow_routing"];
+            let operations = &capabilities["result"]["operations"];
+            assert_eq!(operations["resident_control"]["enabled"], worker);
+            assert_eq!(operations["online_dsa"]["requires_receiver_isolation"], true);
+            assert_eq!(operations["online_dsa"]["hardware_quality_marker"], false);
+            assert_eq!(operations["gain"]["requires_stopped_unarmed"], true);
+            let advertised = &operations["flow_routing"];
             assert_eq!(advertised["schema"], "t510.flow-routing.v1");
             assert_eq!(advertised["profiles_msps"]["320"], json!(["time_only", "spec_only"]));
             let path = advertised["path"].as_str().unwrap();

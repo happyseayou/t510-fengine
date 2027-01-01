@@ -81,3 +81,22 @@ def test_failed_state_write_keeps_fault_latched_and_no_leaked_temp(tmp_path):
     assert watchdog.state_write_errors == 1
     assert json.loads(path.read_text()) == {'fault_latched':True}
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_first_archive_creates_directory_without_recreating_lost_history(tmp_path, monkeypatch):
+    db = tmp_path / 'state' / 'history.sqlite'
+    monkeypatch.setattr(store, 'archive', lambda root: db)
+    monkeypatch.setattr(store, 'HOT_BYTES', 1)
+    path = tmp_path / 'science.json'
+    journal.save(path, dict(legacy_operations={'op': dict(
+        state='DONE', sha256='a', command='sync-prepare', result={'prepared': True})}))
+    state = store.prepare(path, journal.load(path), 'sync-prepare')
+    assert db.is_file()
+    assert store.lookup(path, state, 'legacy_operations', 'op')['state'] == 'DONE'
+    db.unlink()
+    other = tmp_path / 'receiver-models.json'
+    journal.save(other, dict(operations={'other': dict(state='DONE', sha256='b', result={})}))
+    with pytest.raises(sqlite3.Error):
+        store.prepare(other, journal.load(other), 'sync-prepare')
+    assert not db.exists()
+    assert 'other' in journal.load(other)['operations']

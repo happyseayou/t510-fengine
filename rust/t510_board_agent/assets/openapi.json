@@ -527,6 +527,41 @@
         }
       }
     },
+    "/api/v2/gain/dsa": {
+      "post": {
+        "summary": "Set RF-ADC attenuation on an isolated live scheduled stream",
+        "description": "Current owner only. First isolate all downstream consumers. No digital gain change or SPEC marker. Before and after sample0 bound the control transaction in scheduled raw 320 MHz ticks. Analog settling is unverified. Reconcile unknown outcomes via GET /api/v2/operations/{uuid} while keeping consumers isolated.",
+        "parameters": [
+          {"in":"header","name":"X-Science-Owner","required":true,"schema":{"type":"string"}},
+          {"in":"header","name":"X-Science-Generation","required":true,"schema":{"type":"string","pattern":"^[1-9][0-9]*$"}},
+          {"in":"header","name":"X-Science-Observation","required":true,"schema":{"type":"string"}},
+          {"in":"header","name":"X-Science-Operation","required":true,"schema":{"type":"string","format":"uuid"}}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json":{"schema":{
+            "type":"object","additionalProperties":false,
+            "required":["expected_board_id","receiver_isolated","session_id","expected_configuration_sha256","channels"],
+            "properties":{
+              "expected_board_id":{"type":"integer","minimum":0,"maximum":65535},
+              "receiver_isolated":{"const":true},
+              "session_id":{"type":"string","pattern":"^[1-9][0-9]*$"},
+              "expected_configuration_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "channels":{"type":"array","minItems":1,"maxItems":8,"items":{
+                "type":"object","additionalProperties":false,"required":["adc","dsa_db"],
+                "properties":{"adc":{"type":"integer","minimum":0,"maximum":7},"dsa_db":{"type":"integer","minimum":0,"maximum":27}}
+              }}
+            }
+          }}}
+        },
+        "responses": {
+          "200":{"description":"t510.dsa.v1 verified gain readback, identities, changed_adc_mask and before_sample0/after_sample0 decimal strings. effective_sample0 is null."},
+          "400":{"description":"Invalid request"},
+          "409":{"description":"Isolation, clock, owner, session, gain or hardware conflict"},
+          "503":{"description":"Measurement failed or outcome unknown"}
+        }
+      }
+    },
     "/api/v2/gain": {
       "get": {
         "summary": "Read actual TIME/SPEC gains, DSA, saturation snapshots and historical ADU reference",

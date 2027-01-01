@@ -151,6 +151,7 @@ curl -sS http://192.168.100.117:8010/api/v2/sync/status | jq</pre>
     <p>常见 HTTP 状态：400 schema/JSON，404 unknown bitstream，409 busy/board-state conflict，503 Python/PYNQ/hardware unavailable，504 Python timeout。configure 默认 180 秒，其余硬件请求默认 10 秒。</p>
   </section>
 </main><section><h2>可调增益与 50 Ω ADU</h2>
+<p><code>POST /api/v2/gain/dsa</code> 仅限已隔离全部下游的预约打流，要求当前控制者的四个 X-Science 请求头、接收会话、板号及变更前的增益摘要。只改模拟衰减。前后采样边界为 320 MHz 观测时标，不证明模拟稳定。未提供 SPEC 切换标记，接收端不支持隔离时请停流。</p>
 <p><code>GET /api/v2/gain</code> 回读八路实际倍率、DSA、配置有效状态和饱和计数。
 <code>POST /api/v2/gain</code> 在停流、未 armed、接收机停止接收时批量修改。
 SPEC8 的 <code>spectrum_quality</code> 逐谱报告 FIR 饱和和 FFT 溢出的八路掩码，量化饱和逐谱逐频块报告。结构故障使掩码失效，累计计数仅供诊断。<br>

@@ -145,6 +145,138 @@ class GainJournalTests(unittest.TestCase):
         self.core.ctrl.write.assert_not_called()
 
 
+    def test_stopped_dsa_does_not_commit_digital_gain(self):
+        self.request['request']['channels'] = [dict(adc=3, dsa_db=7)]
+        self.assertEqual(hw._gain_apply(self.request)['channels'][3]['dsa_db'], 7)
+        self.assertEqual([c.args for c in self.core.ctrl.write.call_args_list],
+                         [(self.core.regs.GAIN_COMMAND, 2)])
+
+    def test_noop_gain_and_scheduled_fence(self):
+        self.request['request']['channels'] = [dict(adc=1, spec_gain=1, dsa_db=0)]
+        before = hw.GAIN_STATE_PATH.read_bytes()
+        self.assertFalse(hw._gain_apply(self.request)['changed'])
+        self.assertEqual(hw.GAIN_STATE_PATH.read_bytes(), before)
+        # The counters can still be snapshotted, but never commit a bank.
+        self.assertEqual([c.args for c in self.core.ctrl.write.call_args_list],
+                         [(self.core.regs.GAIN_COMMAND, 2)])
+        self.core.read_scheduled_sync_status.return_value = dict(prepared=True)
+        with self.assertRaises(hw.HelperError):
+            hw._gain_apply(self.request)
+
+    def online(self):
+        from python import t510_independent_control as independent
+        from python import t510_science_control as journal
+        from uuid import uuid4
+        def patched(obj, key, **kwargs):
+            p = patch.object(obj, key, **kwargs)
+            self.addCleanup(p.stop)
+            return p.start()
+        patched(hw, 'CORRECTION_STATE_PATH', new=Path(self.temp.name)/'correction.json')
+        self.owner = dict(owner_id='hub', owner_generation='1', observation_id='obs')
+        self.op = str(uuid4())
+        journal.save(hw._science_path(), dict(owner=self.owner, state='VERIFIED'))
+        journal.save(hw._independent_path('receiver'), dict(
+            owner=dict(self.owner, session_id='83'), state='READY'))
+        self.core.read_status.return_value.update(streaming=True, rfdc_adc_valid=True)
+        epoch = 2**60
+        self.core.read_scheduled_sync_status.return_value = dict(
+            selected=True, streaming=True, epoch_valid=True, error=False, ref_locked=True,
+            pps_recent=True, rfdc_ready=True, mts_result_valid=True, active_generation=2,
+            actual_epoch_raw_sample0=epoch)
+        self.rx = patched(independent, 'status', return_value=dict(
+            active=True, expired=False, time_invalid=False, cancelled=False, errors=0,
+            session_id='83', time_mapping_id='74'))
+        patched(independent, 'time_context', return_value=dict(
+            valid=True, busy=False, errors=0, receive_session_id='83', time_mapping_id='74'))
+        self.ticks = patched(independent, 'pps_status', side_effect=[
+            dict(adc_sample0=str(epoch+t), sample0_rate_hz=320000000, recent=True,
+                 reference_locked=True) for t in (100, 800)])
+        self.write = patched(self.core, 'write_dsa_changes', wraps=self.core.write_dsa_changes)
+        return dict(science_context=dict(self.owner, operation_id=self.op), request=dict(
+            expected_board_id=0, session_id='83', receiver_isolated=True,
+            expected_configuration_sha256=gain.configuration_hash(settings()),
+            channels=[dict(adc=7, dsa_db=13), dict(adc=1, dsa_db=0)]))
+
+    def test_dsa_uses_raw_clock_and_exact_receipt(self):
+        request = self.online()
+        result = hw._science_dispatch('dsa-apply', request)
+        self.assertEqual(result['changed_adc_mask'], 128)
+        self.assertEqual(result['channels'][7]['dsa_db'], 13)
+        self.assertEqual((result['before_sample0'], result['after_sample0']), ('100','800'))
+        self.assertIsNone(result['effective_sample0'])
+        self.assertFalse(result['settling_verified'])
+        self.assertTrue(result['valid'])
+        self.assertEqual([c.args for c in self.core.ctrl.write.call_args_list],
+                         [(self.core.regs.GAIN_COMMAND, 2)])
+        self.assertEqual(hw._science_dispatch('dsa-apply', request), result)
+        self.write.assert_called_once()
+        receipt = hw._science_operation_status(dict(request=dict(operation_id=self.op)))
+        self.assertEqual(receipt['state'], 'DONE')
+        self.assertEqual(receipt['result'], result)
+        self.assertEqual(result['configuration_sha256'], hw._gain_status({})['configuration_sha256'])
+        request['request']['channels'][0]['dsa_db'] = 1
+        with self.assertRaises(hw.HelperError):
+            hw._science_dispatch('dsa-apply', request)
+        self.write.assert_called_once()
+
+    def test_dsa_rejects_unsafe_updates_before_mutation(self):
+        request = self.online()
+        invalid = [
+            dict(receiver_isolated=False), dict(session_id='084'), dict(session_id='84'),
+            dict(expected_configuration_sha256='stale'), dict(expected_board_id=1),
+            dict(channels=[dict(adc=0, dsa_db=1, time_gain=1)]),
+            dict(channels=[dict(adc=0, spec_gain=2)]),
+            dict(channels=[dict(adc=0, dsa_db=28)]),
+        ]
+        for changes in invalid:
+            with self.subTest(changes=changes), self.assertRaises((hw.HelperError, ValueError)):
+                hw._science_dispatch('dsa-apply', dict(request, request=dict(request['request'], **changes)))
+        for ctx in (None, dict(request['science_context'], owner_generation='2')):
+            with self.assertRaises(hw.HelperError):
+                hw._science_dispatch('dsa-apply', dict(request, science_context=ctx))
+        self.rx.return_value['expired'] = True
+        with self.assertRaises(hw.HelperError):
+            hw._science_dispatch('dsa-apply', request)
+        self.core.read_status.return_value.update(streaming=False)
+        with self.assertRaises(hw.HelperError):
+            hw._science_dispatch('dsa-apply', request)
+        self.write.assert_not_called()
+        self.assertEqual(json.loads(hw._science_path().read_text())['state'], 'VERIFIED')
+
+    def test_dsa_noop_skips_writes(self):
+        request = self.online()
+        request['request']['channels'][0]['dsa_db'] = 0
+        self.assertEqual(hw._science_dispatch('dsa-apply', request)['changed_adc_mask'], 0)
+        self.write.assert_not_called()
+
+    def test_dsa_partial_write_is_never_replayed(self):
+        request = self.online()
+        def partial(before, target):
+            self.assertEqual(hw._load_gain_state()['state'], 'APPLYING')
+            self.core.rfdc.adc_tiles[3].blocks[1].DSA = target['channels'][7]['dsa']
+            raise OSError('injected driver failure')
+        self.write.side_effect = partial
+        for _ in range(2):
+            with self.assertRaises(hw.HelperError):
+                hw._science_dispatch('dsa-apply', request)
+        self.write.assert_called_once()
+        self.assertEqual(hw._load_gain_state()['state'], 'FAULT')
+        self.assertFalse(hw._gain_status({})['valid'])
+        self.assertEqual(self.core.read_gain_settings()['channels'][7]['dsa']['Attenuation'], 13)
+
+    def test_dsa_latches_unknown_on_time_change(self):
+        request = self.online()
+        sync = self.core.read_scheduled_sync_status
+        sync.side_effect = [sync.return_value, dict(sync.return_value, active_generation=3)]
+        with self.assertRaisesRegex(hw.HelperError, 'isolated'):
+            hw._science_dispatch('dsa-apply', request)
+        self.assertEqual(hw._load_gain_state()['state'], 'FAULT')
+        self.assertEqual(hw._science_operation_status(dict(request=dict(operation_id=self.op)))['state'], 'UNKNOWN')
+        with self.assertRaises(hw.HelperError):
+            hw._science_dispatch('dsa-apply', request)
+        self.write.assert_called_once()
+
+
 class GainDispatchTests(unittest.TestCase):
     def test_agent_helper_dispatches_gain_commands(self):
         self.assertIs(hw.COMMANDS['gain-status'], hw._gain_status)

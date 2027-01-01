@@ -5,6 +5,14 @@ from python import t510_hw as hw
 from python import t510_science_worker as worker
 
 class WorkerTests(unittest.TestCase):
+ def test_resident_gain_and_scheduled_sync_keep_the_owner_fence(self):
+  for name in ('gain-apply','dsa-apply','sync-prepare','sync-arm','sync-abort'):
+   self.assertIn(name,worker.COMMANDS)
+   self.assertIn(name,hw.COMMANDS)
+   self.assertNotIn(name,hw._SCIENCE_READS)
+   self.assertNotIn(name,hw._SCIENCE_WRITES)
+  self.assertNotIn('configure',worker.COMMANDS)
+
  def tearDown(self):hw._CONTROLLER_CACHE_ENABLED=False;hw._CACHED_CONTROLLER=None
  def test_reuses_controller_but_verifies_actual_identity_on_every_read(self):
   with tempfile.TemporaryDirectory() as d:

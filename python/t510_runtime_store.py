@@ -116,7 +116,16 @@ def compact(path, state, *, force=False):
         if name in state:
             next_state[name] = dict(state[name])
     remove = set()
-    with closing(sqlite3.connect(db)) as conn, conn:
+    # A fresh PYNQ image may lack the archive directory. All journals in
+    # this boot share one database. Never recreate it once indexed.
+    indices = {path.with_suffix('.ids')} | {
+        path.parent / (name + '.ids') for name in ('science', 'receiver-models', 'source-models')
+    }
+    indexed = state.get('archived_operations') or any(index.exists() for index in indices)
+    if not indexed:
+        db.parent.mkdir(mode=0o750, exist_ok=True)
+    mode = 'rw' if indexed else 'rwc'
+    with closing(sqlite3.connect(db.as_uri() + '?mode=' + mode, uri=True)) as conn, conn:
         conn.execute('PRAGMA max_page_count=%d' % (ARCHIVE_LIMIT // conn.execute('PRAGMA page_size').fetchone()[0]))
         conn.execute('CREATE TABLE IF NOT EXISTS receipts(journal,name,id,digest,payload,PRIMARY KEY(journal,name,id)) WITHOUT ROWID')
         for name, op, record in rows:

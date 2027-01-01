@@ -43,6 +43,19 @@ def validate_channels(channels):
     return channels
 
 
+def updated_settings(before, channels):
+    """Compute the exact hardware target without mutating the verified snapshot."""
+    rows = [dict(row, dsa=dict(row['dsa'])) for row in before['channels']]
+    for update in validate_channels(channels):
+        row = rows[update['adc']]
+        for field in ('time', 'spec'):
+            if field+'_gain' in update:
+                row[field+'_code'] = gain_code(update[field+'_gain'])
+        if 'dsa_db' in update:
+            row['dsa'].update(Attenuation=float(update['dsa_db']), DisableRTS=1)
+    return dict(valid=True, channels=rows)
+
+
 def round_saturate(value, code, fractional_bits=0):
     """Signed full-precision model; return IQ16 and actual clipping indicator."""
     product = value * code

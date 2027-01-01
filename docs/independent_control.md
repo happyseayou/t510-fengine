@@ -104,7 +104,7 @@ external／relative绑定，确认ADC域实际应用后cancel/reset临时空模�
   过滤器可能误判，匹配时保守返回 `EXPIRED` 并禁止重复追加。查询返回 `NOT_FOUND` 或
   `EXPIRED` 均不能证明未执行。STOP 原回执仍可通过 `GET /api/v2/operations/{operation}` 查询。
 - 普通控制的每份索引达到 128 条终态记录、4 MiB 证据或 1 MiB 索引时，在下次控制写入前压缩转存到
-  `/var/lib/t510-agent/history-<boot_id>.sqlite`，单次启动归档上限 512 MiB。提交归档后才更换索引。
+  `/var/lib/t510-agent/history-<boot_id>.sqlite`，单次启动归档上限 512 MiB。首次归档创建所需目录；已有归档索引时仅打开现存数据库，缺失时报错。提交归档后才更换索引。
   仅可能命中的 UUID 需要查询冷记录。未决记录、当前 owner、身份计数和校准绑定留在运行检查点。
   归档接近上限时应停流维护并导出证据，禁止直接删除当前启动的归档或过滤器。
 - 新校时采样只保留一份数组，回执按 SHA256 验证后还原。采样目录预算 32 MiB，写前预留 2 MiB。
