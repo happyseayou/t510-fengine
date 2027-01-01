@@ -485,7 +485,7 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
     features["operations"]["common_time"] = common_time;
     features["operations"]["resident_control"] = json!({
         "enabled":state.runtime.config.science_worker,
-        "commands":["sync-prepare","sync-arm","sync-abort","gain-apply","dsa-apply","independent-receiver-commit"]
+        "compact_sync_receipts":true,"commands":["sync-progress","sync-prepare","sync-arm","sync-abort","gain-apply","dsa-apply","independent-receiver-commit"]
     });
     features["operations"]["online_dsa"] = json!({
         "path":"/api/v2/gain/dsa","method":"POST","supported":true,"schema":"t510.dsa.v1",
@@ -1511,6 +1511,17 @@ async fn start(
     .await
 }
 
+async fn sync_progress(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    run_hardware(
+        &state,
+        "sync-progress",
+        &state.runtime.default_bitstream().helper,
+        json!({}),
+        state.runtime.config.operation_timeout_seconds,
+    )
+    .await
+}
+
 async fn sync_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     run_hardware(
         &state,
@@ -1522,8 +1533,23 @@ async fn sync_status(State(state): State<AppState>) -> Result<Json<Value>, ApiEr
     .await
 }
 
+#[derive(serde::Deserialize)]
+struct SyncReplyQuery {
+    #[serde(default)]
+    compact: bool,
+}
+
+fn sync_body(request: impl serde::Serialize, reply: SyncReplyQuery) -> Value {
+    let mut body = serde_json::to_value(request).expect("serializable scheduled sync request");
+    if reply.compact {
+        body["compact_reply"] = json!(true);
+    }
+    body
+}
+
 async fn sync_prepare(
     State(state): State<AppState>,
+    Query(reply): Query<SyncReplyQuery>,
     payload: Result<Json<ScheduledSyncPrepareRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(request) = payload.map_err(|error| json_rejection(&state, error))?;
@@ -1540,7 +1566,7 @@ async fn sync_prepare(
         &state,
         "sync-prepare",
         &state.runtime.default_bitstream().helper,
-        serde_json::to_value(request).expect("serializable scheduled sync request"),
+        sync_body(request, reply),
         state.runtime.config.operation_timeout_seconds,
     )
     .await
@@ -1548,6 +1574,7 @@ async fn sync_prepare(
 
 async fn sync_arm(
     State(state): State<AppState>,
+    Query(reply): Query<SyncReplyQuery>,
     payload: Result<Json<ExpectedBoardRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(request) = payload.map_err(|error| json_rejection(&state, error))?;
@@ -1555,7 +1582,7 @@ async fn sync_arm(
         &state,
         "sync-arm",
         &state.runtime.default_bitstream().helper,
-        serde_json::to_value(request).expect("serializable scheduled arm request"),
+        sync_body(request, reply),
         state.runtime.config.operation_timeout_seconds,
     )
     .await
@@ -1769,6 +1796,7 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/v2/configure", post(configure))
         .route("/api/v2/start", post(start))
+        .route("/api/v2/sync/progress", get(sync_progress))
         .route("/api/v2/sync/status", get(sync_status))
         .route("/api/v2/sync/prepare", post(sync_prepare))
         .route("/api/v2/sync/arm", post(sync_arm))

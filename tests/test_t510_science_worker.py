@@ -5,6 +5,21 @@ from python import t510_hw as hw
 from python import t510_science_worker as worker
 
 class WorkerTests(unittest.TestCase):
+ def test_sync_extra_snapshot_is_opt_out(self):
+  with patch.object(hw,'_status_snapshot',return_value={'ok':True}) as read:
+   for phase in ('prepare','arm'):
+    self.assertEqual(hw._sync_snapshot({'compact_reply':True},None,phase),{})
+    self.assertEqual(hw._sync_snapshot({},None,phase),{'snapshot':{'ok':True}})
+   self.assertEqual(read.call_count,2)
+
+ def test_sync_progress_reads_live_registers_without_snapshot(self):
+  self.assertIn('sync-progress',worker.COMMANDS)
+  with patch.object(hw,'_controller') as ctrl,patch.object(hw,'_status_snapshot') as snapshot:
+   ctrl.return_value.require_core.return_value.read_scheduled_sync_status.side_effect=[{'generation':7},{'generation':8}]
+   for gen in (7,8):
+    self.assertEqual(hw._sync_progress({}),{'sync':{'generation':gen}})
+   snapshot.assert_not_called()
+
  def test_resident_gain_and_scheduled_sync_keep_the_owner_fence(self):
   for name in ('gain-apply','dsa-apply','sync-prepare','sync-arm','sync-abort'):
    self.assertIn(name,worker.COMMANDS)

@@ -1215,6 +1215,22 @@
         }
       }
     },
+    "/api/v2/sync/progress": {
+      "get": {
+        "summary": "Live scheduled-sync registers only, without full hardware snapshot",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Success"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v2/sync/status": {
       "get": {
         "summary": "Scheduled-sync status and commit telemetry",
@@ -1233,6 +1249,7 @@
     },
     "/api/v2/sync/prepare": {
       "post": {
+        "parameters": [{"name":"compact","in":"query","schema":{"type":"boolean","default":false},"description":"Omit only the extra whole-board snapshot. All scheduler checks remain active."}],
         "summary": "Prepare an immutable scheduled-sync generation bundle",
         "requestBody": {
           "required": true,
@@ -1262,6 +1279,7 @@
     },
     "/api/v2/sync/arm": {
       "post": {
+        "parameters": [{"name":"compact","in":"query","schema":{"type":"boolean","default":false},"description":"Omit only the extra whole-board snapshot. All scheduler checks remain active."}],
         "summary": "Arm the previously prepared generation",
         "requestBody": {
           "required": true,

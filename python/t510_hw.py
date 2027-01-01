@@ -3946,6 +3946,12 @@ def _require_external_clock_for_scheduled_sync(
         )
 
 
+def _sync_snapshot(body, controller, phase):
+    if body.get("compact_reply") is True:
+        return {}
+    return {"snapshot": _timed(f"sync_{phase}.snapshot", _status_snapshot, controller)}
+
+
 def _sync_prepare(request: dict[str, Any]) -> dict[str, Any]:
     body = _body(request)
     hot_update = _require_hot_update_ready(_bitstream(request))
@@ -3978,7 +3984,7 @@ def _sync_prepare(request: dict[str, Any]) -> dict[str, Any]:
         "output_load": output_load,
         "rfdc_power": rfdc_power,
         "sync": status,
-        "snapshot": _timed('sync_prepare.snapshot', _status_snapshot, controller),
+        **_sync_snapshot(body, controller, "prepare"),
     }
 
 
@@ -4002,7 +4008,7 @@ def _sync_arm(request: dict[str, Any]) -> dict[str, Any]:
         "output_load": output_load,
         "rfdc_power": rfdc_power,
         "sync": status,
-        "snapshot": _timed('sync_arm.snapshot', _status_snapshot, controller),
+        **_sync_snapshot(body, controller, "arm"),
     }
 
 
@@ -4012,6 +4018,12 @@ def _sync_abort(request: dict[str, Any]) -> dict[str, Any]:
     _expected_board(controller, body)
     status = controller.require_core().abort_scheduled_sync()
     return {"aborted": True, "sync": status, "snapshot": _timed('sync_abort.snapshot', _status_snapshot, controller)}
+
+
+def _sync_progress(request: dict[str, Any]) -> dict[str, Any]:
+    """Read the live scheduler only. Full status remains the MTS evidence."""
+    controller = _controller(request)
+    return {"sync": controller.require_core().read_scheduled_sync_status()}
 
 
 def _sync_status(request: dict[str, Any]) -> dict[str, Any]:
@@ -4321,7 +4333,7 @@ def _science_operation_status(request):
 
 _SCIENCE_READS = {'integrity-status', 'routing-status', 'flow-routing-status', 'time-evidence', 'science-operation-status', 'status', 'correction-status', 'gain-status', 'calibration-status',
     'ocb1-status', 'clock-diagnostic-status', 'output-load-status', 'rfdc-power-status',
-    'sync-status', 'science-status', 'tracking-status', 'source-status', 'timing-status'} | _INDEPENDENT_READS
+    'sync-status', 'sync-progress', 'science-status', 'tracking-status', 'source-status', 'timing-status'} | _INDEPENDENT_READS
 _SCIENCE_WRITES = {'tracking-load', 'tracking-commit', 'tracking-cancel',
     'source-configure', 'timing-marker', 'timing-capture', 'timing-qualify', 'timing-reuse'} | _INDEPENDENT_WRITES
 
@@ -4561,6 +4573,7 @@ COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "sync-arm": _sync_arm,
     "sync-abort": _sync_abort,
     "sync-status": _sync_status,
+    "sync-progress": _sync_progress,
     "stop": _stop,
     "stop-control": _stop_control,
     "maintenance-receiver-status": lambda request: _maintenance(request, 'receiver', False),

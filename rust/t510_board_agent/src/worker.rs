@@ -61,6 +61,7 @@ pub fn supported(name: &str) -> bool {
             | "output-load-status"
             | "rfdc-power-status"
             | "sync-status"
+            | "sync-progress"
             | "science-status"
             | "tracking-status"
             | "source-status"

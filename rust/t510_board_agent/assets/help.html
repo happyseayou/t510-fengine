@@ -73,8 +73,9 @@
       <tr><td><span class="method post">POST</span></td><td><code>/api/v2/clock/diagnostic/restore</code></td><td>恢复最后一次CONFIGURE明确选择的外部10 MHz或板载TCXO生产时钟，并重新reset RFDC和执行MTS。</td></tr>
       <tr><td><span class="method post">POST</span></td><td><code>/api/v2/configure</code></td><td>加载 catalog bitstream，配置 profile/source/24 endpoints/board ID；完成后保持停流。重复调用会真实重配。</td></tr>
       <tr><td><span class="method post">POST</span></td><td><code>/api/v2/start</code></td><td>校验 <code>expected_board_id</code> 后立即启动。</td></tr>
+      <tr><td><span class="method get">GET</span></td><td><code>/api/v2/sync/progress</code></td><td>只读实时同步寄存器，不采集整板快照。MTS 核验使用完整状态。</td></tr>
       <tr><td><span class="method get">GET</span></td><td><code>/api/v2/sync/status</code></td><td>读取 scheduled-sync prepare/arm/commit、generation、sample0 和错误状态。</td></tr>
-      <tr><td><span class="method post">POST</span></td><td><code>/api/v2/sync/prepare</code></td><td>写入并冻结 generation、目标 PPS、TAI epoch、first_sample0、观测/信号链标签及 MTS 结果 ID。</td></tr>
+      <tr><td><span class="method post">POST</span></td><td><code>/api/v2/sync/prepare</code></td><td>写入并冻结 generation、目标 PPS、TAI epoch、first_sample0、观测/信号链标签及 MTS 结果 ID。 Prepare 和 ARM 可加 ?compact=true，仅省略附加整板快照。</td></tr>
       <tr><td><span class="method post">POST</span></td><td><code>/api/v2/sync/arm</code></td><td>仅在所有板 prepare 成功后 arm；板端再次检查时钟、RFDC、PPS 和提前量。</td></tr>
       <tr><td><span class="method post">POST</span></td><td><code>/api/v2/sync/abort</code></td><td>撤销 generation，并清空数据侧与 CMAC 侧流水。</td></tr>
       <tr><td><span class="method post">POST</span></td><td><code>/api/v2/stop</code></td><td>无条件安全停止，双时钟域完整清空，并验证 counters 稳定和流水可恢复；无需请求体。</td></tr>
