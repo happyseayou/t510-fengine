@@ -1,3 +1,5 @@
+mod controller;
+pub mod boot;
 pub mod config;
 pub mod model;
 pub mod system;
@@ -43,6 +45,8 @@ const POWER_THERMAL_TELEMETRY_PATH: &str = "/run/t510-power-thermal.ring";
 
 #[derive(Clone)]
 pub struct AppState {
+    controller: Arc<tokio::sync::RwLock<()>>,
+    booting: Arc<std::sync::atomic::AtomicBool>,
     pub runtime: Arc<RuntimeConfig>,
     hardware: Arc<Mutex<()>>,
     request_counter: Arc<AtomicU64>,
@@ -68,6 +72,8 @@ impl AppState {
         Self {
             runtime: Arc::new(runtime),
             hardware: Arc::new(Mutex::new(())),
+            booting: Default::default(),
+            controller: Default::default(),
             request_counter: Arc::new(AtomicU64::new(1)),
             worker: Arc::new(worker::Pool::default()),
         }
@@ -493,6 +499,15 @@ async fn capabilities(State(state): State<AppState>) -> Json<Value> {
         "requires_scheduled_stream":true,"sample0_rate_hz":320000000,
         "hardware_quality_marker":false,"settling_verified":false
     });
+    features["operations"]["boot"] = json!({
+        "status":"/api/v2/boot/status","profile":"/api/v2/boot/profile",
+        "prepare":"/api/v2/boot/prepare","automatic_streaming":false
+    });
+    features["operations"]["controller"] = json!({
+        "binding":"/api/v2/controller","check":"/api/v2/controller/check",
+        "transfer":"/api/v2/controller/transfer","generation_encoding":"decimal_string"
+    });
+    features["operations"]["adc_idle"] = json!({"path":"/api/v2/diagnostics/adc-idle","method":"POST","schema":"t510.adc.v1","samples_per_adc":1024,"requires_streaming":false,"requires_science_headers":true});
     features["operations"]["adc_diagnostics"] = json!({"path":"/api/v2/diagnostics/adc","method":"POST","schema":"t510.adc.v1","samples_per_adc":1024,"requires_streaming":true,"requires_science_headers":true});
     features["operations"]["integrity_diagnostics"] = json!({"path":"/api/v2/diagnostics/integrity","schema":"t510.integrity.v2","supported_schemas":["t510.integrity.v1","t510.integrity.v2"],"hardware_support":"read_magic_version_capability","science_qualified":false});
     features["diagnostic_only"] = json!(state.runtime.config.diagnostic_only);
@@ -558,12 +573,15 @@ async fn run_hardware(
     // lifetime of its HTTP connection. Keep the exclusive lock and bounded
     // helper alive when a client disconnects; its original journal receipt is
     // authoritative. Never cancel an MMIO write just because its reply is lost.
+    let admission = state.controller.clone().try_read_owned().map_err(|_|ApiError::new(state,
+        StatusCode::CONFLICT,"CONTROLLER_FENCE","controller transfer in progress",None))?;
     let owned = state.clone();
     let command = command_name.to_owned();
     let bitstream = bitstream.clone();
     let context = SCIENCE_CONTEXT.try_with(Clone::clone).ok().flatten();
     let request_id = request_log::current_id();
     tokio::spawn(async move {
+        let _admission = admission;
         request_log::scope(request_id,
             SCIENCE_CONTEXT.scope(context, run_hardware_inner(&owned, &command, &bitstream, request, timeout_seconds))).await
     }.instrument(tracing::Span::current())).await.map_err(|e| ApiError::new(state, StatusCode::SERVICE_UNAVAILABLE,
@@ -604,6 +622,9 @@ async fn run_hardware_inner(
     let mut child = Command::new(&state.runtime.config.python_executable)
         .arg(&state.runtime.config.helper_path)
         .arg(command_name)
+        .env("T510_BOOT_LOCK_WAIT_SECONDS",if command_name=="configure" && state.booting.load(Ordering::Acquire){
+            timeout_seconds.saturating_sub(75).min(90)
+        }else{0}.to_string())
         .env("PYTHONPATH", &state.runtime.config.helper_pythonpath)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONUNBUFFERED", "1")
@@ -882,6 +903,7 @@ async fn receiver_workpoint(State(s):State<AppState>,p:Result<Json<Value>,JsonRe
 async fn source_workpoint(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"source-workpoint",p).await}
 async fn independent_pps_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"independent-pps-status").await}
 async fn time_evidence(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"time-evidence").await}
+async fn adc_idle(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"adc-idle",p).await}
 async fn adc_capture(State(s):State<AppState>,p:Result<Json<Value>,JsonRejection>)->Result<Json<Value>,ApiError>{science_write(s,"adc-capture",p).await}
 async fn integrity_snapshot(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"integrity-status").await}
 async fn routing_status(State(s):State<AppState>)->Result<Json<Value>,ApiError>{science_read(s,"routing-status").await}
@@ -1713,6 +1735,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v2/source/prepare", post(independent_source_prepare))
         .route("/api/v2/time/pps", get(independent_pps_status))
         .route("/api/v2/time/evidence", get(time_evidence))
+        .route("/api/v2/diagnostics/adc-idle", post(adc_idle))
         .route("/api/v2/diagnostics/adc", post(adc_capture))
         .route("/api/v2/diagnostics/integrity", get(integrity_snapshot))
         .route(
@@ -1794,6 +1817,13 @@ pub fn app(state: AppState) -> Router {
             "/api/v2/rfdc/calibration/train-freeze",
             post(calibration_train_freeze),
         )
+        .route("/api/v2/controller",get(controller::current))
+        .route("/api/v2/controller/check",post(controller::transfer))
+        .route("/api/v2/controller/transfer",post(controller::transfer))
+        .route("/api/v2/boot/prepare", post(boot::prepare))
+        .route("/api/v2/boot/status", get(boot::snapshot))
+        .route("/api/v2/boot/profile", get(boot::profile).put(boot::save))
+        .route("/api/v2/readiness", get(status))
         .route("/api/v2/configure", post(configure))
         .route("/api/v2/start", post(start))
         .route("/api/v2/sync/progress", get(sync_progress))
@@ -1807,6 +1837,8 @@ pub fn app(state: AppState) -> Router {
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn(science_context))
+        .layer(middleware::from_fn_with_state(state.clone(),controller::gate))
+        .layer(middleware::from_fn_with_state(state.clone(),boot::gate))
         .layer(middleware::from_fn(request_log::observe))
         .with_state(state)
 }

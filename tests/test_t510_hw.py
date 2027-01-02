@@ -1151,3 +1151,19 @@ class T510HelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_cold_start_reference_reads_without_reprogramming(monkeypatch):
+    from python import t510_hw
+    from unittest.mock import Mock
+    monkeypatch.setattr(t510_hw.time, "sleep", lambda _: None)
+    core = Mock()
+    stages = []
+    clock = {"configured": False}
+    core.read_lmk_status.side_effect = [
+        {"configured": False},
+        {"configured": True, "selected_ref": "external_10mhz", "pll1_lock": 1, "pll2_lock": 1}]
+    assert t510_hw._await_boot_reference(core, clock, stages.append, 0) is clock
+    assert t510_hw._await_boot_reference(core, clock, stages.append, 1)["configured"]
+    assert stages == ["WAIT_REFERENCE", "REFERENCE_LOCKED"]
+    core.configure_clock.assert_not_called()

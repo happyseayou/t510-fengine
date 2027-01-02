@@ -14,6 +14,8 @@ pub fn supported(name: &str) -> bool {
     matches!(
         name,
         "integrity-status"
+            | "controller-idle"
+            | "adc-idle"
             | "adc-capture"
             | "receiver-workpoint"
             | "source-workpoint"

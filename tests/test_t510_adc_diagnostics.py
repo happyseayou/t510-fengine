@@ -92,3 +92,29 @@ def test_partial_capture(capture):
     core.capture_preview_fast.return_value['iq'][0] = [(0, 0)]
     with pytest.raises(RuntimeError, match='incomplete'):
         hw._science_dispatch('adc-capture', request)
+
+
+def test_isolated_capture_checks_idle_guards_and_receipt(capture, monkeypatch):
+    from python import t510_independent_control as independent
+    import uuid
+    request, core = capture
+    request['science_context']['operation_id'] = str(uuid.uuid4())
+    with pytest.raises(hw.HelperError):
+        hw._science_dispatch('adc-idle', request)
+    hw._science_path().unlink()
+    core.read_status.return_value['streaming'] = False
+    core.read_scheduled_sync_status.return_value = {}
+    preview = core.capture_preview_fast.return_value.copy()
+    preview['calibration_dry_run'] = dict(science_udp_stopped=True, science_control_restored=True,
+        tx_control_restored=True, packet_counter_deltas=dict(time_packet_count=0,spec_packet_count=0,tx_frame_sent_count=0))
+    core.capture_preview_calibration_quiescent.return_value = preview
+    queue = dict(armed=False, active=False, publishing=False, staged=1)
+    monkeypatch.setattr(independent,'status',lambda *_:queue)
+    with pytest.raises(hw.HelperError):
+        hw._science_dispatch('adc-idle',request)
+    queue['staged'] = 0
+    result = hw._science_dispatch('adc-idle',request)
+    assert result['mode']=='idle' and 'rail_fraction' in result['channels'][0]['iq']
+    assert hw._science_dispatch('adc-idle',request)==result
+    core.capture_preview_calibration_quiescent.assert_called_once()
+    assert json.loads(hw._science_path().read_text())['owner'] is None

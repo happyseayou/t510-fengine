@@ -11,7 +11,7 @@ LIMIT = 8 * 1024 * 1024
 # START/STOP only gate the receive stream. They retain driver handles and still
 # pass through the legacy owner fence and durable operation journal in main().
 COMMANDS = hw._SCIENCE_READS | hw._SCIENCE_WRITES | {
-    'adc-capture', 'gain-apply', 'dsa-apply', 'sync-prepare', 'sync-arm', 'sync-abort',
+    'controller-idle', 'adc-idle', 'adc-capture', 'gain-apply', 'dsa-apply', 'sync-prepare', 'sync-arm', 'sync-abort',
     'start', 'stop', 'stop-control', 'routing-configure', hw._FLOW_ROUTING_CONFIGURE, *hw._RF_WORKPOINT_WRITES,
 }
 

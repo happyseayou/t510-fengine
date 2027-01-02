@@ -1708,6 +1708,23 @@ def _load_saved_configure_request() -> dict[str, Any]:
     return value
 
 
+def _await_boot_reference(core, clock, checkpoint, wait_seconds):
+    """Read the already programmed LMK. Never repeat a configure transaction."""
+    if clock.get("configured") or wait_seconds <= 0:
+        return clock
+    checkpoint("WAIT_REFERENCE")
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        live = core.read_lmk_status(include_registers=True)
+        if (live.get("selected_ref") == "external_10mhz" and live.get("configured")
+                and live.get("pll1_lock") == 1 and live.get("pll2_lock") == 1):
+            checkpoint("REFERENCE_LOCKED")
+            core.clock_status = {**clock, **live}
+            return core.clock_status
+    return clock
+
+
 def _apply_clock_profile(
     controller: FEngineController,
     saved_request: dict[str, Any],
@@ -1749,6 +1766,10 @@ def _apply_clock_profile(
     pre_overlay_clock = old_core.configure_clock(
         ref=profile_meta[0], profile=profile_id
     )
+    if profile_meta[0] == "external_10mhz":
+        pre_overlay_clock = _await_boot_reference(
+            old_core, pre_overlay_clock, checkpoint,
+            int(os.environ.get("T510_BOOT_LOCK_WAIT_SECONDS", "0")))
     if not pre_overlay_clock.get("configured"):
         raise RuntimeError("CLOCK_HANDOFF_LOCK_FAILED: clock did not lock before PL reload")
     time.sleep(float(old_core.RFDC_CLOCK_RECOVERY_SETTLE_SECONDS))
@@ -4240,7 +4261,7 @@ def _adc_events(core, adc):
                 datapath_overflow=bool(bits & 0x00000ff0), data_overflow=bool(bits & 0x40000000))
 
 
-def _adc_capture(request):
+def _adc_capture(request, *, idle=False):
     body = _body(request)
     if set(body) != {'expected_board_id'} or type(body['expected_board_id']) is not int:
         raise ValueError('expected_board_id required')
@@ -4251,14 +4272,27 @@ def _adc_capture(request):
     if board != body['expected_board_id']:
         raise HelperError('BOARD_ID_MISMATCH', 'ADC diagnostic board mismatch',
                           exit_code=EXIT_STATE_CONFLICT)
-    if not status['streaming'] or not status['rfdc_adc_valid']:
+    if idle:
+        sync = core.read_scheduled_sync_status()
+        if status["streaming"] or status.get("armed") or any(sync.get(k) for k in ("prepared","armed","selected")):
+            raise HelperError('ADC_IDLE_REQUIRED', 'stop stream before isolated capture',
+                              exit_code=EXIT_STATE_CONFLICT)
+    elif not status['streaming'] or not status['rfdc_adc_valid']:
         raise HelperError('ADC_STREAM_REQUIRED', 'ADC preview needs live RFDC data',
                           exit_code=EXIT_STATE_CONFLICT)
     active = (status['rfdc_active_mask'] & 0xffff) or 0xffff
     profile = _profile_name(status)
     gain = _gain_snapshot(controller)
     before = gain['saturation']['spec']
-    preview = core.capture_preview_fast(n=1024, input_mask=0xff, timeout=1.0)
+    if idle:
+        preview = core.capture_preview_calibration_quiescent(n=1024, input_mask=0xff, timeout=1.0)
+        proof = preview["calibration_dry_run"]
+        if (not all(proof.get(k) is True for k in ("science_udp_stopped", "science_control_restored", "tx_control_restored"))
+                or any(proof["packet_counter_deltas"].get(k) != 0 for k in
+                       ("time_packet_count", "spec_packet_count", "tx_frame_sent_count"))):
+            raise RuntimeError("idle preview failed isolation or restoration checks")
+    else:
+        preview = core.capture_preview_fast(n=1024, input_mask=0xff, timeout=1.0)
     after = core.read_gain_counters()['spec']
     if (preview['count'] != 1024 or preview['input_mask'] != 0xff or
             preview['sample_rate_hz'] <= 0 or
@@ -4272,9 +4306,19 @@ def _adc_capture(request):
         delta = end - start if spec and start <= end < 0xffffffff else None
         enabled = ((active >> (2*a)) & 3) == 3
         iq = _adc_iq_stats(preview['iq'][a]) if enabled else None
+        if idle and enabled:
+            import numpy as np
+            pairs = np.asarray(preview["iq"][a], dtype=float)
+            iq["rail_fraction"] = float(np.mean(np.any((pairs == -32768) | (pairs == 32767), axis=1)))
+            samples = pairs[:, 0] + 1j * pairs[:, 1]
+            power = abs(np.fft.fft((samples - samples.mean()) * np.hanning(len(samples)))) ** 2
+            peak = int(np.argmax(power))
+            iq["peak_offset_hz"] = float(np.fft.fftfreq(len(samples))[peak] * preview["sample_rate_hz"]) if power.sum() else None
+            iq["peak_fraction"] = float(power[peak] / power.sum()) if power.sum() else None
         channels.append(dict(adc=a, active=enabled, iq=iq, rfdc=events[a],
                              fir_clip_before=start, fir_clip_after=end, fir_clip_delta=delta))
-    return dict(schema='t510.adc.v1', board_id=board, **request['science_context'],
+    return dict(schema='t510.adc.v1', board_id=board,
+                **({'isolation': proof, 'mode':'idle'} if idle else {}), **request['science_context'],
                 sample0=str(preview['sample0']), sample_rate_hz=preview['sample_rate_hz'],
                 count=preview['count'], profile=profile, tap='post_rfdc_pre_gain', gain_valid=gain['valid'],
                 gain_sha256=gain['configuration_sha256'], gains=gain['channels'], channels=channels)
@@ -4338,12 +4382,37 @@ _SCIENCE_WRITES = {'tracking-load', 'tracking-commit', 'tracking-cancel',
     'source-configure', 'timing-marker', 'timing-capture', 'timing-qualify', 'timing-reuse'} | _INDEPENDENT_WRITES
 
 
+def _controller_idle(request):
+    from python import t510_science_control as science, t510_independent_control as independent
+    core = _controller(request).require_core()
+    status = core.read_status()
+    sync = core.read_scheduled_sync_status()
+    if (status["board_id"] != _body(request)["expected_board_id"] or status["streaming"]
+            or status.get("armed") or any(sync[k] for k in ("selected","prepared","armed"))
+            or int(core.ctrl.read(core.regs.CONTROL)) & 1):
+        raise ValueError("controller transfer requires stopped, disarmed hardware")
+    for path in (_science_path(), _independent_path("receiver"), _independent_path("source")):
+        state = science.load(path)
+        if state.get("owner") or state.get("state") not in ("EMPTY","IDLE","CANCELLED"):
+            raise ValueError("unreleased owner or unresolved journal")
+    for kind in ("receiver","source"):
+        q = independent.status(core,kind)
+        if (independent.unresolved_append(_independent_path(kind)) or q["active"]
+                or q["armed"] or q["publishing"] or q["staged"]):
+            raise ValueError("model queue not idle")
+    if _load_gain_state().get("state") in ("APPLYING","CONFIGURING","UNKNOWN"):
+        raise ValueError("unresolved gain operation")
+    return {"idle": True}
+
+
 def _science_dispatch(command, request):
     """Apply owner fencing inside the same exclusive lock as every hardware write.
 
     Legacy JSON bodies remain unchanged; the HTTP bridge carries owner context
     separately. Unknown outcomes stay in the journal and are never replayed.
     """
+    if command == 'controller-idle':
+        return _controller_idle(request)
     if command in _SCIENCE_READS:
         return COMMANDS[command](request)
     from python import t510_science_control as science
@@ -4358,7 +4427,7 @@ def _science_dispatch(command, request):
         op = context.get('operation_id')
         if not isinstance(op, str) or str(uuid.UUID(op)) != op:
             raise ValueError('DSA operation requires canonical UUID')
-    if command == 'adc-capture' and context is None:
+    if command in ('adc-capture', 'adc-idle') and context is None:
         raise HelperError('SCIENCE_OWNER_REQUIRED', 'ADC preview requires science headers',
                           exit_code=EXIT_STATE_CONFLICT)
     if command in _RF_WORKPOINT_WRITES and context is None:
@@ -4461,6 +4530,22 @@ def _science_dispatch(command, request):
             _dsa_conflict('operation UUID already has a model or stop receipt')
         request['_dsa_plan'] = _timed('dsa.preflight', _dsa_plan, request, owner)
 
+    if command == 'adc-idle':
+        import uuid
+        if str(uuid.UUID(operation_id)) != operation_id or journal.get("owner") is not None:
+            raise HelperError('SCIENCE_OWNED', 'isolated capture requires an idle board', exit_code=EXIT_STATE_CONFLICT)
+        core = _controller(request).require_core()
+        if core.read_status()['streaming'] or core.read_status()['board_id'] != body.get('expected_board_id'):
+            raise HelperError('ADC_IDLE_REQUIRED', 'wrong board or still streaming', exit_code=EXIT_STATE_CONFLICT)
+        for kind in ('receiver', 'source'):
+            path_q = _independent_path(kind)
+            other = science.load(path_q)
+            q = independent.status(core, kind)
+            if (other.get('owner') or other['state'] not in ('EMPTY','IDLE','CANCELLED')
+                    or independent.unresolved_append(path_q) or q['armed'] or q['active']
+                    or q['publishing'] or q['staged']):
+                raise HelperError('SCIENCE_OWNED', 'queue not idle', exit_code=EXIT_STATE_CONFLICT)
+
     if command == 'adc-capture':
         # A fresh measurement never claims a board or creates a persistent receipt.
         if journal.get('owner') != owner or journal.get('state') != 'VERIFIED':
@@ -4504,6 +4589,8 @@ def _science_dispatch(command, request):
         completed = science.load(path)
         completed['legacy_operations'][operation_id].update(state='DONE', result=result)
         completed['state'] = 'VERIFIED'
+        if command == 'adc-idle':
+            completed.update(owner=None, state=journal['state'])
         if command in ('configure', 'set-dac'):
             completed['state'] = 'EMPTY'
             completed.pop('plan_tag', None)
@@ -4532,7 +4619,9 @@ def _science_dispatch(command, request):
 COMMANDS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     'receiver-workpoint': lambda request: _rf_workpoint_operation(request, 'receiver'),
     'source-workpoint': lambda request: _rf_workpoint_operation(request, 'source'),
+    'controller-idle': _controller_idle,
     'adc-capture': _adc_capture,
+    'adc-idle': lambda request: _adc_capture(request, idle=True),
     'dsa-apply': _dsa_apply,
     'integrity-status': lambda request: _integrity_snapshot(request),
     'routing-status': lambda request: _routing_operation(request, False),
